@@ -14,6 +14,7 @@ function targetFor(path: unknown[], type: WidgetType): PropertyTarget {
   const [field] = path;
   if (field === 'interaction' || field === 'targetWidgetIds') return type === 'record-filter' ? 'data' : 'interaction';
   if (['width', 'height', 'heightPercent', 'customWidth', 'customHeight', 'appearance', 'presentation'].includes(String(field))) return 'appearance';
+  if ((type === 'metric' || type === 'chart') && ['format', 'unit', 'threshold'].includes(String(field))) return 'data';
   if (['title', 'type', 'chartType', 'roleIds', 'accessGroups', 'format', 'unit', 'threshold', 'workspaceModule'].includes(String(field))) return 'basic';
   return 'data';
 }

@@ -1278,30 +1278,73 @@ async def list_record_actor_options(
 
 
 @router.get('/{form_id}/records-export')
-async def export_records_page(form_id:int,page:int=Query(1,ge=1),page_size:int=Query(20,ge=1,le=200),search:Optional[str]=None,filters_json:Optional[str]=Query(None,alias='filters'),sort_field:Optional[str]=None,sort_order:str=Query('desc',pattern='^(asc|desc)$'),db:AsyncSession=Depends(get_db),user:dict=Depends(get_current_user)):
-    import csv,io
+async def export_records_page(
+    form_id: int,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=200),
+    search: Optional[str] = None,
+    filters_json: Optional[str] = Query(None, alias='filters'),
+    sort_field: Optional[str] = None,
+    sort_order: str = Query('desc', pattern='^(asc|desc)$'),
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(get_current_user),
+):
+    import csv
+    import io
+
     from fastapi.responses import Response
-    from app.services import records
+
     from app.models.relational import Form
-    form=await db.get(Form,form_id)
-    if not form or form.tenant_id!=current_tenant_id(user):raise HTTPException(404,'Form not found')
-    await records.require_form_permission(db,user,form_id,'export')
-    result=await records.list_records(form_id,db,user,page=page,page_size=page_size,search=search,filters_json=filters_json,sort_field=sort_field,sort_order=sort_order)
-    fields=await records.runtime_fields(db,form)
-    columns=[field for field in fields if not field.archived]
-    stream=io.StringIO();writer=csv.writer(stream)
+    from app.services import records
+
+    tenant_id = current_tenant_id(user)
+    form = await db.get(Form, form_id)
+    if not form or form.tenant_id != tenant_id:
+        raise HTTPException(404, 'Form not found')
+    actor_id = current_user_id(user)
+    try:
+        await records.require_form_permission(db, user, form_id, 'export')
+        result = await records.list_records(
+            form_id, db, user, page=page, page_size=page_size, search=search,
+            filters_json=filters_json, sort_field=sort_field, sort_order=sort_order,
+        )
+    except HTTPException as exc:
+        if exc.status_code == 403:
+            await records.change_audit(
+                db, action='export_denied', resource_type='form', resource_id=form_id,
+                tenant_id=tenant_id, user_id=actor_id,
+                new_values={'format': 'csv', 'reason': 'permission_denied'},
+            )
+            await db.commit()
+        raise
+
+    fields = await records.runtime_fields(db, form)
+    columns = [field for field in fields if not field.archived]
+    stream = io.StringIO()
+    writer = csv.writer(stream)
     writer.writerow([field.label for field in columns])
+    row_count = 0
     for row in result['data']:
-        if not await records.record_allowed(db,user,form,'export',row):continue
-        allowed=await allowed_form_fields(user,form_id,'export',fields,db,record_data=records.policy_data(row))
-        values=[]
+        if not await records.record_allowed(db, user, form, 'export', row):
+            continue
+        allowed = await allowed_form_fields(
+            user, form_id, 'export', fields, db, record_data=records.policy_data(row),
+        )
+        values = []
         for field in columns:
-            value=(row.get('data') or {}).get(field.field_name,'') if field.field_name in allowed else ''
-            value=json.dumps(value,ensure_ascii=False) if isinstance(value,(dict,list)) else str(value) if value is not None else ''
+            value = (row.get('data') or {}).get(field.field_name, '') if field.field_name in allowed else ''
+            value = json.dumps(value, ensure_ascii=False) if isinstance(value, (dict, list)) else str(value) if value is not None else ''
             # Keep spreadsheet software from evaluating formula-like cell content.
-            values.append("'"+value if value.startswith(('=','+','-','@','\t','\r')) else value)
+            values.append("'" + value if value.startswith(('=', '+', '-', '@', '\t', '\r')) else value)
         writer.writerow(values)
-    return Response('\ufeff'+stream.getvalue(),media_type='text/csv; charset=utf-8')
+        row_count += 1
+    response = Response('\ufeff' + stream.getvalue(), media_type='text/csv; charset=utf-8')
+    await records.change_audit(
+        db, action='export', resource_type='form', resource_id=form_id,
+        tenant_id=tenant_id, user_id=actor_id, new_values={'format': 'csv', 'row_count': row_count},
+    )
+    await db.commit()
+    return response
 
 
 @router.post('/{form_id}/imports/preview')

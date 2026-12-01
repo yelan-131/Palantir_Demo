@@ -52,7 +52,7 @@
 .tech-white-shell .app-content .ant-table-tbody > tr > td.ant-table-cell-row-hover {
   background: var(--mf-hover);
 }
-.tech-white-shell .app-content .ant-table-tbody > :is(.ant-table-row-selected, .app-business-row-selected, .user-row-selected, .role-row-selected, .org-row-selected, .workflow-selected-row) > td {
+.tech-white-shell .app-content .ant-table-tbody > :is(.ant-table-row-selected, .app-business-row-selected, .user-row-selected, .role-row-selected, .workflow-selected-row) > td {
   background: var(--mf-selected) !important;
 }
 .tech-white-shell .app-content .app-business-data-table .ant-table {

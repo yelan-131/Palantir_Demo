@@ -2,20 +2,21 @@
 from __future__ import annotations
 
 import secrets
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import current_tenant_id, current_user_id, get_current_user, get_db
+from app.api.deps import allow_password_change_pending, current_tenant_id, current_user_id, get_current_user, get_db
 from app.config import settings
 from app.core.audit import write_audit_log
 from app.core.logging import get_logger
 from app.core.security import create_access_token, hash_password, verify_password
-from app.core.production_errors import database_unavailable
+from app.core.production_errors import coded_error, database_unavailable
+from app.services.field_uniqueness import lock as lock_tenant_writes
 from app.services.iam import (
     add_password_history,
     build_oidc_login_url,
@@ -45,17 +46,22 @@ class LoginRequest(BaseModel):
     username: str
     password: str
     tenant_id: Optional[int] = None
+    tenant_slug: Optional[str] = None
     mfa_code: Optional[str] = None
 
 
-class InviteAcceptRequest(BaseModel):
+class InvitePreviewRequest(BaseModel):
     token: str
+
+
+class InviteAcceptRequest(InvitePreviewRequest):
     password: str
     display_name: Optional[str] = None
 
 
 class PasswordResetRequest(BaseModel):
     email: str
+    tenant_slug: Optional[str] = None
 
 
 class PasswordResetConfirmRequest(BaseModel):
@@ -105,13 +111,14 @@ def _build_token_and_user(
     user_payload: dict,
     *,
     tenant_id: int,
+    tenant_slug: str,
     session_id: Optional[str] = None,
 ) -> dict:
     extra = {"uid": uid, "is_admin": is_admin, "tenant_id": tenant_id}
     if session_id:
         extra["sid"] = session_id
     token = create_access_token(subject=username, extra=extra)
-    user = {**user_payload, "tenant_id": tenant_id}
+    user = {**user_payload, "tenant_id": tenant_id, "tenant_slug": tenant_slug}
     return {
         "token": token,
         "user": user,
@@ -160,20 +167,23 @@ async def _ensure_active_tenant(db: AsyncSession, tenant_id: int):
     return tenant
 
 
+async def _active_tenant_by_slug(db: AsyncSession, slug: str):
+    from app.models.relational import Tenant
+
+    tenant = await db.scalar(select(Tenant).where(Tenant.slug == slug.strip().lower()))
+    if not tenant:
+        raise HTTPException(404, "Tenant not found")
+    if tenant.status != "active":
+        raise HTTPException(403, "Tenant is not active")
+    return tenant
+
+
 async def _resolve_oidc_login_tenant(db: AsyncSession, body: OidcLoginRequest):
     if body.tenant_id is not None:
         return await _ensure_active_tenant(db, body.tenant_id)
 
     if body.tenant_slug:
-        from app.models.relational import Tenant
-
-        slug = body.tenant_slug.strip().lower()
-        tenant = await db.scalar(select(Tenant).where(Tenant.slug == slug))
-        if not tenant:
-            raise HTTPException(404, "Tenant not found")
-        if tenant.status != "active":
-            raise HTTPException(403, "Tenant is not active")
-        return tenant
+        return await _active_tenant_by_slug(db, body.tenant_slug)
 
     if body.login_hint:
         return await resolve_tenant_by_email(db, body.login_hint)
@@ -194,26 +204,29 @@ async def _db_login(db: AsyncSession, body: LoginRequest, request: Request) -> O
     try:
         login_name = body.username.strip().lower()
         username = body.username.strip()
-        tenant_id: int | None = None
-        if body.tenant_id is not None:
-            tenant = await _ensure_active_tenant(db, body.tenant_id)
-            tenant_id = tenant.id
+        tenant = None
+        if body.tenant_id is not None or body.tenant_slug is not None:
+            if body.tenant_id is not None:
+                tenant = await _ensure_active_tenant(db, body.tenant_id)
+                if body.tenant_slug is not None and tenant.slug != body.tenant_slug.strip().lower():
+                    raise HTTPException(422, "Tenant identifiers do not match")
+            else:
+                tenant = await _active_tenant_by_slug(db, body.tenant_slug)
             user = await db.scalar(
                 select(User).where(
-                    User.tenant_id == tenant_id,
+                    User.tenant_id == tenant.id,
                     (User.email == login_name) | (User.username == username),
                 )
             )
         elif "@" in login_name:
             tenant = await resolve_tenant_by_email(db, login_name)
-            tenant_id = tenant.id
             user = await db.scalar(
-                select(User).where(User.tenant_id == tenant_id, (User.email == login_name) | (User.username == login_name))
+                select(User).where(User.tenant_id == tenant.id, (User.email == login_name) | (User.username == login_name))
             )
         else:
             users = (await db.execute(select(User).where(User.username == username).limit(2))).scalars().all()
             if len(users) > 1:
-                raise HTTPException(400, "Username login is ambiguous; use email address or tenant_id")
+                raise HTTPException(400, "Username login is ambiguous; use email address or specify the tenant")
             user = users[0] if users else None
     except Exception as exc:
         if isinstance(exc, HTTPException):
@@ -222,10 +235,12 @@ async def _db_login(db: AsyncSession, body: LoginRequest, request: Request) -> O
 
     if not user:
         return None
-    tenant_id = tenant_id or getattr(user, "tenant_id", None)
-    if not isinstance(tenant_id, int) or tenant_id <= 0:
-        raise HTTPException(403, "Tenant context required")
-    await _ensure_active_tenant(db, tenant_id)
+    if tenant is None:
+        tenant_id = user.tenant_id
+        if not isinstance(tenant_id, int) or tenant_id <= 0:
+            raise HTTPException(403, "Tenant context required")
+        tenant = await _ensure_active_tenant(db, tenant_id)
+    tenant_id = tenant.id
     if not user.is_active:
         raise HTTPException(401, "Invalid credentials")
     if getattr(user, "locked_until", None) and user.locked_until > datetime.utcnow():
@@ -269,6 +284,7 @@ async def _db_login(db: AsyncSession, body: LoginRequest, request: Request) -> O
         user.is_admin,
         _user_payload(user, roles),
         tenant_id=tenant_id,
+        tenant_slug=tenant.slug,
         session_id=sid,
     )
 
@@ -301,6 +317,7 @@ async def login(
 
 
 @router.post("/logout")
+@allow_password_change_pending
 async def logout(
     response: Response,
     user: dict = Depends(get_current_user),
@@ -321,6 +338,7 @@ async def logout(
 
 
 @router.get("/me")
+@allow_password_change_pending
 async def get_me(user: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     username = user.get("sub")
     try:
@@ -340,6 +358,7 @@ async def get_me(user: dict = Depends(get_current_user), db: AsyncSession = Depe
             payload = _user_payload(row, roles)
             payload["tenant_id"] = tenant_id
             payload["tenant_name"] = tenant.name if tenant else ""
+            payload["tenant_slug"] = tenant.slug if tenant else None
             payload["tenant_status"] = tenant.status if tenant else "unknown"
             payload["org_unit_ids"] = [int(item[0]) for item in org_rows.fetchall()]
             return payload
@@ -350,6 +369,7 @@ async def get_me(user: dict = Depends(get_current_user), db: AsyncSession = Depe
 
 
 @router.post("/change-password")
+@allow_password_change_pending
 async def change_password(
     body: ChangePasswordRequest,
     user: dict = Depends(get_current_user),
@@ -358,12 +378,15 @@ async def change_password(
     from app.models.relational import User
 
     tenant_id = current_tenant_id(user)
-    row = await db.get(User, current_user_id(user))
+    row = await db.get(User, current_user_id(user), with_for_update=True)
     if not row or row.tenant_id != tenant_id:
         raise HTTPException(404, "User not found")
     if not verify_password(body.old_password, row.hashed_password):
-        raise HTTPException(401, "Old password is incorrect")
+        raise coded_error(401, "AUTH_CURRENT_PASSWORD_INCORRECT", "Old password is incorrect")
+    await load_iam_settings(db)
     validate_password_policy(body.new_password)
+    if verify_password(body.new_password, row.hashed_password):
+        raise HTTPException(422, "Password was used recently")
     await ensure_password_not_reused(db, row.id, body.new_password, tenant_id)
     row.hashed_password = hash_password(body.new_password)
     row.force_password_change = False
@@ -373,6 +396,34 @@ async def change_password(
     return {"ok": True}
 
 
+def _valid_invite(token_hash: str, now: datetime):
+    from app.models.relational import TenantInvite
+
+    return (
+        TenantInvite.token_hash == token_hash,
+        TenantInvite.accepted_at.is_(None),
+        TenantInvite.revoked_at.is_(None),
+        TenantInvite.replaced_by_invite_id.is_(None),
+        TenantInvite.expires_at > now,
+    )
+
+
+@router.post("/invite/preview")
+async def preview_invite(body: InvitePreviewRequest, db: AsyncSession = Depends(get_db)):
+    from app.models.relational import TenantInvite
+
+    invite = await db.scalar(select(TenantInvite).where(*_valid_invite(hash_token(body.token), datetime.utcnow())))
+    if not invite:
+        raise HTTPException(400, "Invalid or expired invite")
+    tenant = await _ensure_active_tenant(db, invite.tenant_id)
+    return {"data": {
+        "tenantName": tenant.name,
+        "tenantSlug": tenant.slug,
+        "email": invite.email,
+        "expiresAt": invite.expires_at.replace(tzinfo=timezone.utc).isoformat(),
+    }}
+
+
 @router.post("/invite/accept")
 async def accept_invite(
     body: InviteAcceptRequest,
@@ -380,23 +431,32 @@ async def accept_invite(
     request: Request,
     db: AsyncSession = Depends(get_db),
 ):
-    from app.models.relational import Role, Tenant, TenantInvite, User, UserRole
+    from app.models.relational import Role, TenantInvite, User, UserRole
 
-    invite = await db.scalar(select(TenantInvite).where(TenantInvite.token_hash == hash_token(body.token)))
-    if (
-        not invite
-        or invite.accepted_at is not None
-        or getattr(invite, "revoked_at", None) is not None
-        or getattr(invite, "replaced_by_invite_id", None) is not None
-        or invite.expires_at < datetime.utcnow()
-    ):
+    token_hash = hash_token(body.token)
+    tenant_id = await db.scalar(select(TenantInvite.tenant_id).where(*_valid_invite(token_hash, datetime.utcnow())))
+    if tenant_id is None:
         raise HTTPException(400, "Invalid or expired invite")
-    tenant = await db.get(Tenant, invite.tenant_id)
-    if not tenant or tenant.status != "active":
-        raise HTTPException(403, "Tenant is not active")
+    await lock_tenant_writes(db, tenant_id)
+    now = datetime.utcnow()
+    # Claim the invite in the same transaction that activates the account.
+    invite = await db.scalar(
+        update(TenantInvite)
+        .where(*_valid_invite(token_hash, now))
+        .values(accepted_at=now)
+        .returning(TenantInvite)
+    )
+    if not invite:
+        raise HTTPException(400, "Invalid or expired invite")
+    tenant = await _ensure_active_tenant(db, invite.tenant_id)
     validate_password_policy(body.password)
     email = invite.email.strip().lower()
-    user = await db.scalar(select(User).where(User.tenant_id == invite.tenant_id, User.email == email))
+    user = await db.scalar(
+        select(User).where(User.tenant_id == invite.tenant_id, User.email == email).with_for_update()
+    )
+    is_admin = invite.role == "admin"
+    if user and (user.is_active or user.mfa_enabled or (user.is_admin and not is_admin)):
+        raise HTTPException(409, "Account is not eligible for this invite")
     if not user:
         user = User(
             tenant_id=invite.tenant_id,
@@ -405,7 +465,7 @@ async def accept_invite(
             display_name=body.display_name or email,
             hashed_password=hash_password(body.password),
             is_active=True,
-            is_admin=invite.role == "admin",
+            is_admin=is_admin,
         )
         db.add(user)
         await db.flush()
@@ -414,28 +474,31 @@ async def accept_invite(
         user.display_name = body.display_name or user.display_name or email
         user.is_active = True
         user.force_password_change = False
-        if invite.role == "admin":
-            user.is_admin = True
-    role_name = "admin" if invite.role == "admin" else "member"
+        user.is_admin = is_admin
+    role_name = "admin" if is_admin else "member"
     role = await db.scalar(select(Role).where(Role.tenant_id == invite.tenant_id, Role.name == role_name))
     if role:
         existing_role = await db.scalar(select(UserRole.id).where(UserRole.tenant_id == invite.tenant_id, UserRole.user_id == user.id, UserRole.role_id == role.id))
         if not existing_role:
             db.add(UserRole(tenant_id=invite.tenant_id, user_id=user.id, role_id=role.id))
-    invite.accepted_at = datetime.utcnow()
     invite.user_id = user.id
+    user.last_login_at = now
+    user.last_login_ip = request.client.host if request.client else None
     await add_password_history(db, user.id, invite.tenant_id, user.hashed_password)
     sid = await create_user_session(
         db,
         user_id=user.id,
         tenant_id=invite.tenant_id,
         login_method="invite",
-        ip_address=request.client.host if request.client else None,
+        ip_address=user.last_login_ip,
         user_agent=request.headers.get("user-agent"),
     )
     await db.commit()
     roles = await _roles_for_user(db, user.id, invite.tenant_id)
-    payload = _build_token_and_user(user.id, user.username, user.is_admin, _user_payload(user, roles), tenant_id=invite.tenant_id, session_id=sid)
+    payload = _build_token_and_user(
+        user.id, user.username, user.is_admin, _user_payload(user, roles),
+        tenant_id=tenant.id, tenant_slug=tenant.slug, session_id=sid,
+    )
     _set_auth_cookie(response, payload["token"])
     await write_audit_log(
         action="accept_invite",
@@ -452,7 +515,10 @@ async def accept_invite(
 async def request_password_reset(body: PasswordResetRequest, db: AsyncSession = Depends(get_db)):
     from app.models.relational import User
 
-    tenant = await resolve_tenant_by_email(db, body.email)
+    tenant = (
+        await _active_tenant_by_slug(db, body.tenant_slug)
+        if body.tenant_slug is not None else await resolve_tenant_by_email(db, body.email)
+    )
     email = body.email.strip().lower()
     user = await db.scalar(select(User).where(User.tenant_id == tenant.id, User.email == email))
     if not user or not user.is_active:
@@ -469,21 +535,34 @@ async def request_password_reset(body: PasswordResetRequest, db: AsyncSession = 
 async def confirm_password_reset(body: PasswordResetConfirmRequest, db: AsyncSession = Depends(get_db)):
     from app.models.relational import PasswordResetToken, User
 
-    row = await db.scalar(select(PasswordResetToken).where(PasswordResetToken.token_hash == hash_token(body.token)))
-    if not row or row.used_at is not None or row.expires_at < datetime.utcnow():
+    now = datetime.utcnow()
+    row = await db.scalar(
+        update(PasswordResetToken)
+        .where(
+            PasswordResetToken.token_hash == hash_token(body.token),
+            PasswordResetToken.used_at.is_(None),
+            PasswordResetToken.expires_at > now,
+        )
+        .values(used_at=now)
+        .returning(PasswordResetToken)
+    )
+    if not row:
         raise HTTPException(400, "Invalid or expired password reset token")
-    user = await db.get(User, row.user_id)
-    if not user or user.tenant_id != row.tenant_id or not user.is_active:
+    tenant = await _ensure_active_tenant(db, row.tenant_id)
+    user = await db.get(User, row.user_id, with_for_update=True)
+    if not user or user.tenant_id != tenant.id or not user.is_active:
         raise HTTPException(400, "Invalid password reset token")
+    await load_iam_settings(db)
     validate_password_policy(body.new_password)
+    if verify_password(body.new_password, user.hashed_password):
+        raise HTTPException(422, "Password was used recently")
     await ensure_password_not_reused(db, user.id, body.new_password, row.tenant_id)
     user.hashed_password = hash_password(body.new_password)
     user.force_password_change = False
-    row.used_at = datetime.utcnow()
     await add_password_history(db, user.id, row.tenant_id, user.hashed_password)
     await db.commit()
     await write_audit_log(action="password_reset_confirmed", resource_type="auth", user_id=user.id, tenant_id=row.tenant_id)
-    return {"ok": True}
+    return {"ok": True, "data": {"tenantSlug": tenant.slug}}
 
 
 @router.post("/mfa/setup")
@@ -571,6 +650,7 @@ async def oidc_callback(
     tenant_id = state.tenant_id
     if not isinstance(tenant_id, int) or tenant_id <= 0:
         raise HTTPException(400, "OIDC state is missing tenant context")
+    tenant = await _ensure_active_tenant(db, tenant_id)
     user = await db.scalar(select(User).where(User.tenant_id == tenant_id, User.sso_subject == subject))
     username = claim_value(claims, config["username_claim"], subject)
     email = claim_value(claims, config["email_claim"])
@@ -613,7 +693,10 @@ async def oidc_callback(
     user.last_login_at = datetime.utcnow()
     user.last_login_ip = request.client.host if request.client else None
     await db.commit()
-    payload = _build_token_and_user(user.id, user.username, user.is_admin, _user_payload(user, roles), tenant_id=tenant_id, session_id=sid)
+    payload = _build_token_and_user(
+        user.id, user.username, user.is_admin, _user_payload(user, roles),
+        tenant_id=tenant.id, tenant_slug=tenant.slug, session_id=sid,
+    )
     _set_auth_cookie(response, payload["token"])
     await write_audit_log(
         action="login_success",

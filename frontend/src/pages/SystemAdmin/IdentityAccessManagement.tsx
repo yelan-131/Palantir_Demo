@@ -10,6 +10,7 @@ import {
 } from '@/components/Icon/ant';
 import { Button, Card, Form, Input, InputNumber, Space, Statistic, Switch, Typography, message } from 'antd';
 import { adminGetIamSettings, adminUpdateIamSettings } from '@/services/api';
+import { isPlatformAdmin, useAuthStore } from '@/stores/authStore';
 import OrganizationManagement from './OrganizationManagement';
 import RoleManagement from './RoleManagement';
 import TenantManagement from './TenantManagement';
@@ -22,11 +23,13 @@ interface IdentityAccessManagementProps {
 }
 
 export default function IdentityAccessManagement({ defaultActiveKey = 'overview', onTabChange }: IdentityAccessManagementProps) {
-  const [activeKey, setActiveKey] = useState(defaultActiveKey);
+  const canManageTenants = useAuthStore(state => isPlatformAdmin(state.user));
+  const initialKey = !canManageTenants && defaultActiveKey === 'tenants' ? 'overview' : defaultActiveKey;
+  const [activeKey, setActiveKey] = useState(initialKey);
 
   useEffect(() => {
-    setActiveKey(defaultActiveKey);
-  }, [defaultActiveKey]);
+    setActiveKey(initialKey);
+  }, [initialKey]);
 
   return (
     <div className="identity-access-workspace">
@@ -38,8 +41,8 @@ export default function IdentityAccessManagement({ defaultActiveKey = 'overview'
           onTabChange?.(key);
         }}
         items={[
-          { key: 'tenants', label: <span><BankOutlined /> 租户管理</span>, children: <TenantManagement /> },
-          { key: 'overview', label: <span><AuditOutlined /> 访问控制总览</span>, children: <IdentityOverview /> },
+          ...(canManageTenants ? [{ key: 'tenants', label: <span><BankOutlined /> 租户管理</span>, children: <TenantManagement /> }] : []),
+          { key: 'overview', label: <span><AuditOutlined /> 访问控制总览</span>, children: <IdentityOverview canEditPolicy={canManageTenants} /> },
           { key: 'users', label: <span><TeamOutlined /> 用户管理</span>, children: <UserManagement /> },
           { key: 'roles', label: <span><SafetyCertificateOutlined /> 角色管理</span>, children: <RoleManagement /> },
           { key: 'orgs', label: <span><UserSwitchOutlined /> 组织管理</span>, children: <OrganizationManagement /> },
@@ -49,7 +52,7 @@ export default function IdentityAccessManagement({ defaultActiveKey = 'overview'
   );
 }
 
-function IdentityOverview() {
+function IdentityOverview({ canEditPolicy }: { canEditPolicy: boolean }) {
   const [settings, setSettings] = useState<any>(null);
   const [saving, setSaving] = useState(false);
   const [form] = Form.useForm();
@@ -147,9 +150,9 @@ function IdentityOverview() {
 
       <Card title="账号安全策略">
         <Typography.Paragraph type="secondary" style={{ marginTop: 0 }}>
-          控制账号密码、失败锁定和 SSO 后是否继续要求平台 MFA。生产环境建议开启复杂度、历史密码和失败锁定。
+          {canEditPolicy ? '控制账号密码、失败锁定和 SSO 后是否继续要求平台 MFA。生产环境建议开启复杂度、历史密码和失败锁定。' : '账号安全策略由平台管理员统一维护。'}
         </Typography.Paragraph>
-        <Form form={form} layout="vertical">
+        <Form form={form} layout="vertical" disabled={!canEditPolicy}>
           <Space wrap align="start">
             <Form.Item name="password_min_length" label="密码最小长度" rules={[{ required: true }]}>
               <InputNumber min={6} max={64} />
@@ -178,9 +181,9 @@ function IdentityOverview() {
 
       <Card title="企业 SSO / OIDC">
         <Typography.Paragraph type="secondary" style={{ marginTop: 0 }}>
-          如果公司有统一身份平台，就在这里填写 OIDC 参数。未配置时，系统仍可使用账号密码登录。
+          {canEditPolicy ? '如果公司有统一身份平台，就在这里填写 OIDC 参数。未配置时，系统仍可使用账号密码登录。' : '企业单点登录配置由平台管理员统一维护。'}
         </Typography.Paragraph>
-        <Form form={form} layout="vertical">
+        <Form form={form} layout="vertical" disabled={!canEditPolicy}>
           <Space wrap align="start" style={{ width: '100%' }}>
             <Form.Item name="oidc_enabled" label="启用企业 SSO" valuePropName="checked">
               <Switch checkedChildren="启用" unCheckedChildren="关闭" />
@@ -191,9 +194,9 @@ function IdentityOverview() {
             <Form.Item name="oidc_client_id" label="Client ID">
               <Input style={{ width: 220 }} />
             </Form.Item>
-            <Form.Item name="oidc_client_secret" label="Client Secret">
+            {canEditPolicy && <Form.Item name="oidc_client_secret" label="Client Secret">
               <Input.Password style={{ width: 220 }} placeholder="留空则不修改" />
-            </Form.Item>
+            </Form.Item>}
             <Form.Item name="oidc_redirect_uri" label="Redirect URI">
               <Input style={{ width: 320 }} placeholder="http://localhost:3000/login" />
             </Form.Item>
@@ -214,7 +217,7 @@ function IdentityOverview() {
             </Form.Item>
           </Space>
         </Form>
-        <Button type="primary" onClick={saveSettings} loading={saving}>保存登录与安全配置</Button>
+        {canEditPolicy && <Button type="primary" onClick={saveSettings} loading={saving}>保存登录与安全配置</Button>}
       </Card>
     </Space>
   );

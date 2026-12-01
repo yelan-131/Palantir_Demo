@@ -1,8 +1,8 @@
 # AI 技能与工具契约
 
-更新日期：2026-11-17（对应代码版本 0.3.22 草稿）
+更新日期：2026-12-01（注册表版本、应用范围与确认流程核对至 0.3.27 草稿）
 
-本文说明 AI 技能与工具的定义方式、注册表的校验与生命周期、当前工具与技能清单、技能版本与 `platform.skills.read`、权限判定、写操作的确认与幂等规则、确认令牌存储，以及页面联动工具与数据库处理器的区别。这里只记录代码中实际执行的规则。
+本文说明 AI 技能与工具的定义、注册表的校验与版本、工具与技能清单、`platform.skills.read`、权限、写入确认与幂等规则，以及页面联动工具和数据库处理器的职责。
 运行时如何启动 Harness、如何按需加载工具见 [DeepSeek Harness 运行时](harness-runtime.md)；能力分类与入口见 [AI 能力概览](README.md)。
 
 ## 1. 概念
@@ -49,7 +49,13 @@
 - 删除技能或工具前，必须先把它保存为停用状态。
 - 处理器为 `not_implemented` 的工具不能启用。
 - 启用技能时，它的 `default_tool` 和全部 `allowed_tools` 都必须已启用且有实现的处理器。只修改已启用技能的标题、说明或正文时不重复检查。
-- 从种子导入时不做以上状态检查。
+- 从种子导入时跳过启用检查。删除仍需要先停用。
+
+### 2.4 注册表版本
+
+「工具与技能」显示各条目的 `release_version`。每个租户内的技能和工具条目各自计算版本，新建条目从 `1.0` 开始。修改定义内容后，小更新递增第二段，例如 `1.0` 升至 `1.1`。选择大更新（`version_bump: "major"`）时，第一段加一，第二段归零，例如 `1.1` 升至 `2.0`。只切换启用状态或原样保存时，版本保持原值。版本由后端计算，提交的 `version` 或 `release_version` 不参与计算。
+
+历史条目只保存整数修订号时，修订号 1 显示为 `1.0`，修订号 4 显示为 `1.3`。旧的三段版本保留首段和末段，并把版本记录后增加的整数修订数计入第二段。这套规则用于租户注册表。技能文件有独立的 [`metadata.version`](#52-内置技能与版本)。
 
 ## 3. 工具定义
 
@@ -76,7 +82,8 @@
 | --- | --- | --- |
 | `knowledge.search` | `rag` | 知识检索，返回证据 |
 | `forms.query_records`、`forms.get_record` | `business_query` | 查询业务记录，按表单、字段权限和数据范围过滤 |
-| `platform.form_settings.query`、`platform.application_settings.query`、`platform.identity_settings.query` | `config` | 查询表单、应用与菜单、身份配置，由 `platform.query` 处理器实现。应用设置和角色目录查询要求管理员。表单查询只返回用户可见的字段。角色目录接受 `subject=roles`，可按名称或编码精确查找并返回角色 ID。 |
+| `graph.query_object_relationships` | `business_query` | 定位已发布的对象记录，读取用户可见的一层关系及证据。执行时还校验对应技能是否启用及当前用户的技能权限 |
+| `platform.form_settings.query`、`platform.application_settings.query`、`platform.identity_settings.query` | `config` | 由 `platform.query` 处理器读取表单、应用菜单和身份配置。应用设置和角色目录查询要求管理员。使用 `subject=roles` 可按角色名称或编码查询 ID。[按应用查找表单](#45-在应用范围内查找表单) |
 | `ai.semantic_plan_low_code_form` | `qa` | 根据描述生成表单规划建议 |
 | `forms.preview_publish`、`forms.list_versions`、`forms.get_version`、`forms.get_layouts`、`forms.evaluate_rules` | `config` | 表单发布检查、版本、布局与规则试算 |
 | `forms.list_actions`、`forms.list_permissions`、`forms.list_workflow_bindings` | `config` | 读取表单动作、权限、流程绑定 |
@@ -92,7 +99,7 @@
 | --- | --- | --- |
 | `forms.create_dynamic_record_draft` | `draft_write`，风险中 | 在目标表单中新增一条 `draft` 状态的记录，需要对该表单有新增权限 |
 | `forms.update_record` | `record_write`，风险高 | 修改已有记录的指定字段 |
-| `forms.create_form_definition`、`forms.add_form_field` | `configuration_write`，风险高 | 新建表单草稿、加字段 |
+| `forms.create_form_definition`、`forms.add_form_field` | `configuration_write`，风险高 | 调用表单服务创建表单草稿或添加字段。新建可关联已核实的应用。[草稿保存与交付](#86-表单草稿的保存与交付) |
 | `forms.update_field`、`forms.archive_field`、`forms.save_layout`、`forms.publish`、`forms.restore_draft`、`forms.update_definition`、`forms.copy`、`forms.delete` | 同上 | 表单设计操作，处理器要求管理员 |
 | `forms.save_workflow_draft`、`forms.publish_workflow_draft` | 同上 | 保存完整的流程设计，或发布已复核的流程草稿及当前表单配置。两步分别确认并校验版本 |
 | `forms.create_actions`、`forms.update_actions`、`forms.delete_actions` 及 `_permissions`、`_workflow_bindings` 的对应工具 | 同上 | 表单动作、权限、流程绑定的增改删 |
@@ -112,6 +119,12 @@
 ### 4.4 未实现的工具
 
 以下工具在种子中有定义，但处理器为 `not_implemented`，不能启用，也不会出现在模型可见的工具列表中（未实现）：`knowledge.ingest_document`、`knowledge.convert_to_markdown`、`knowledge.chunk_markdown`、`knowledge.embed_chunks`、`knowledge.extract_ontology_candidates`、`knowledge.approve_ontology_candidates`、`knowledge.commit_ontology_to_graph`、`workflow.start`、`notifications.create`、`inventory.get_stock`、`quality.get_event`、`graph.query_impact`。
+
+### 4.5 在应用范围内查找表单
+
+AI 先以用户明确指定的应用定位表单，其次使用与请求相关的当前应用。有多个合理候选时，由用户选择。用户明确要求跨应用查询时，可以在当前租户内扩大范围。
+
+`platform.form_settings.query` 接收已核实的 `application_id`。查找范围包括应用直接绑定的表单、旧版表单菜单，以及应用菜单关联的已发布组件页面中引用的表单。页面的默认来源和组件各自绑定的来源都会纳入查找。按 `form_name` 搜索名称，按 `form_id` 或 `form_code` 查询指定表单及其可见字段。使用 `subject=layouts` 时须传入表单 ID 或编码，返回已保存的布局。默认的表单清单只返回基础信息。
 
 ## 5. 技能
 
@@ -134,21 +147,9 @@
 
 ### 5.2 内置技能与版本
 
-内置技能位于 `backend/app/services/ai/business_skills/<技能名>/SKILL.md`，按 [Agent Skills 格式规范](https://agentskills.io/specification) 编写。目录名与 YAML 的 `name` 一致。内部注册表 ID 由 `metadata.manufoundry-registry-id` 对应，技能目录和 `platform.skills.read` 返回包的 `metadata.version`。
+内置技能位于 `backend/app/services/ai/business_skills/<技能名>/SKILL.md`。目录名与 YAML 的 `name` 一致，`metadata.manufoundry-registry-id` 对应内部注册表 ID。技能目录和 `platform.skills.read` 使用技能包 YAML 中的 `metadata.version`。没有包元数据时，读取接口使用默认值 `1.0.0`。
 
-| 技能 | 版本 | 打包正文 |
-| --- | --- | --- |
-| `low_code.create_form_definition` | 1.1.0 | `low-code-create-form-definition/SKILL.md` |
-| `low_code.manage_component_page` | 1.0.0 | `low-code-manage-component-page/SKILL.md` |
-| `low_code.manage_application` | 1.0.0 | `low-code-manage-application/SKILL.md` |
-| `low_code.manage_workflow_design` | 1.0.0 | `low-code-manage-workflow-design/SKILL.md` |
-| `analysis.manage_dashboard` | 1.1.0 | `analysis-manage-dashboard/SKILL.md` |
-| `analysis.query_dashboard` | 1.1.0 | `analysis-query-dashboard/SKILL.md` |
-| `low_code.publish_form_to_menu` | 1.1.0 | `low-code-publish-form-to-menu/SKILL.md` |
-| `workflow.submit_after_confirmation` | 1.0.1 | `workflow-submit-after-confirmation/SKILL.md` |
-| 其余 12 个 | 1.0.0 | `<技能名>/SKILL.md` |
-
-`workflow.submit_after_confirmation` 和其余 12 个打包技能属于 `NATIVE_ONLY_SKILLS`。`platform.skills.read` 可读取上表的七个设计和查询技能，以及数据库中填写了正文的技能。
+`skill_loader.py` 的 `PLATFORM_READABLE_SKILLS` 列出支持按需读取的内置技能，包括表单创建、加字段、检查、发布挂载、记录查询与起草、应用和页面管理、流程设计、看板管理与查询，以及对象关系查询。其余打包技能由 `NATIVE_ONLY_SKILLS` 列出，在原生模式下投放。数据库中填写了正文的技能也可进入按需读取目录，仍需通过技能调用与权限条件。
 
 其中 `knowledge.ingest_for_rag`、`knowledge.intake_document_ontology`、`workflow.submit_after_confirmation` 的默认工具是未实现的工具。内置注册表中它们默认启用，可能出现在技能目录中，但无法完成实际操作；停用后再次启用会被第 2.3 节的规则拒绝。
 
@@ -163,7 +164,7 @@
 - 原生技能模式或知识中心对话中调用会被拒绝。
 - 返回技能名、版本、正文的 SHA-256 摘要和正文；同时在本轮执行步骤中记录一条“已读取业务技能”，包含名称、版本和摘要。
 
-原生技能模式下，平台不记录模型读取了哪些技能。
+原生模式按 Harness 的成功技能调用事件记录技能名和标题。执行记录不包含该事件的正文或摘要。
 
 ## 7. 权限判定
 
@@ -231,9 +232,11 @@
 
 运行结束后，`ai_assistant.create_agent_run` 对全部待确认动作调用 `agent_validation_service.validate_confirmation` 再校验一次，并生成确认载荷：令牌格式为 `confirm-` 加 24 位十六进制，有效期 30 分钟，绑定当前用户和租户。令牌写入进程内的 `CONFIRMATIONS`（最多 2000 条）；持久化的运行同时把确认载荷保存在 `ai_agent_runs` 行中。
 
-### 8.3 修改“新建表单”卡片
+### 8.3 修改待确认卡片
 
-`POST /ai/agent-runs/{run_id}/configuration-review`（`configuration_review.py`）只支持 `forms.create_form_definition` 动作，只能修改表单名称、字段名称和是否必填，不接受其他参数、工具名或内部字段。要求运行已持久化、仍在等待确认、令牌有效且未过期；修改后重新做权限判定和参数校验，生成新令牌，旧令牌失效。
+- 「新建表单」卡片通过 `configuration-review` 修改表单名称、字段名称和是否必填。
+- 「新增记录草稿」和「修改记录」卡片通过 `record-review` 查询可编辑的原提案字段，再通过 `record-review/revise` 提交修改。后端按表单和记录权限、字段规则和流程节点权限复核。修改既有记录时还会比对待改字段的原值。
+- 两条路径都要求运行已持久化、仍待确认，且当前用户持有有效确认令牌。保存提案后会换发确认令牌。业务写入仍需确认。
 
 ### 8.4 确认
 
@@ -258,6 +261,12 @@
 | `forms.update_record` | 在同一事务中锁定记录，重新检查字段权限，待改字段的当前值与准备时的原值不同则返回 409 |
 | `forms.update_record`、`forms.create_dynamic_record_draft` | 执行时带上运行 ID 和动作序号；写入与执行回执在同一事务中提交，同一动作再次执行时直接返回回执中的结果 |
 
+### 8.6 表单草稿的保存与交付
+
+`forms.create_form_definition` 调用业务表单共用的 `stage_form_definition` 保存草稿、字段和布局，可同时带上流程草稿。传入 `form.application_id` 时，表单服务校验目标应用并建立关联。写入回执包含真实表单 ID、草稿状态、已保存的应用关联，以及表单设计器入口。表单发布或挂载菜单需要使用保存后的真实表单 ID 另行确认。
+
+页面联动准备的新表单先留在浏览器草稿中。用户在浮窗确认创建后，前端调用设计器的保存逻辑。如果预先指定了菜单交付目标，保存成功后可用实际表单 ID 准备 `forms.publish_to_menu` 卡片。交付进度以执行回执为准。
+
 ## 9. 确认令牌存储
 
 `services/ai/confirmation_store.py` 定义了 `ConfirmationStore` 接口，以及内存实现 `InMemoryConfirmationStore` 和数据库实现 `DatabaseConfirmationStore`（`ai_confirmation_tokens` 表，用条件更新保证只消费一次）。安全设置 `persistConfirmations`（默认 `false`）决定 `confirmations.py` 中异步接口（`async_create_confirmation_payload` 等）使用哪种实现。
@@ -268,9 +277,9 @@
 
 | 方面 | 数据库处理器工具 | 页面联动工具（`ui.form_designer`、`ui.component_page.*`） |
 | --- | --- | --- |
-| 执行位置 | 后端处理器调用业务服务 | 浏览器中当前页面注册的控制器，后端只转发指令并等待回执 |
+| 执行位置 | 后端处理器调用业务服务 | 后端检查请求并转发指令，浏览器中当前页面注册的控制器执行后返回回执 |
 | 写入结果 | 确认后写入数据库 | 只改页面上未保存的草稿，用户在页面上保存后才经页面自己的接口写入 |
-| 确认卡片 | 有 | 没有；表单设计器草稿完成后由浮窗提示用户检查并保存 |
+| 确认方式 | 后端生成待执行卡片 | 联动指令只更新浏览器草稿。浮窗可在草稿准备完成后请用户复核并保存 |
 | 可用条件 | 第 7 节的权限判定 | 管理员；浏览器声明支持页面联动；画布工具还要求当前打开组件页面。`ui.component_page.*` 仍经过 `decide_tool_permission`，`ui.form_designer` 经过 `designer_permission_error`（`config` 能力、`low-code` 业务域、管理员、规则未拒绝） |
 | 注册表 | 在注册表中，绑定各自的业务处理器 | 画布工具在注册表中，处理器是 `browser_required`，被后端直接调用时只返回“请在目标业务页面的 AI 助手中调用”；`ui.form_designer` 不在注册表中 |
 
@@ -287,12 +296,11 @@
 - 修改内置种子后运行 `scripts/sync_ai_assets.py`；已部署租户的注册表不会自动更新，需要迁移或增量脚本补装。
 - 后端开发约定见[后端开发指南](../../development/backend.md)。
 
-相关测试：`test_ai_registry_tenants.py`、`test_ai_registry_lifecycle.py`、`test_ai_skill_loading.py`、`test_ai_configuration.py`、`test_ai_configuration_review.py`、`test_ai_configuration_completion.py`、`test_confirmation_store.py`、`test_ai_form_design_tools.py`、`test_ai_form_menu_tools.py`、`test_ai_dashboard_tools.py`、`test_ai_application_admin_tools.py`、`test_ai_menu_admin_tools.py`、`test_ai_application_menu_integration.py`、`test_ai_page_controls.py`、`test_ai_component_page_controls.py`，均在 `backend/tests/` 下。
+相关测试：`test_ai_registry_tenants.py`、`test_ai_registry_lifecycle.py`、`test_ai_registry_versions.py`、`test_ai_skill_loading.py`、`test_ai_configuration.py`、`test_ai_configuration_review.py`、`test_ai_configuration_completion.py`、`test_confirmation_store.py`、`test_ai_form_design_tools.py`、`test_ai_form_menu_tools.py`、`test_ai_dashboard_tools.py`、`test_ai_application_admin_tools.py`、`test_ai_menu_admin_tools.py`、`test_ai_application_menu_integration.py`、`test_ai_page_controls.py`、`test_ai_component_page_controls.py`，均在 `backend/tests/` 下。
 
 ## 12. 边界与未实现
 
-- 技能的 `allowed_tools` 只在保存和启用时校验，运行时不限制模型在使用某个技能时只调用这些工具（`tool_registry.validate_tool_call` 未被调用）。
+- 工具调用一般按工具自身的权限规则处理。对象关系查询还会在执行时复核技能的 `allowed_tools` 和技能权限。
 - 待确认动作的 `skill` 字段记录的是工具名，不记录模型依据的技能，所以确认记录无法追溯到技能及其版本。
-- 原生技能模式下不记录技能读取。
 - 确认令牌的进程内副本不跨进程共享，未持久化的运行在重启或多 worker 下无法确认。
 - 依赖未实现工具的技能（知识导入、本体抽取、提交审批）无法完成实际操作（未实现）。

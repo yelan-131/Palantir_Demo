@@ -1,4 +1,4 @@
-export type NavigationArea = 'business' | 'studio' | 'data' | 'admin' | 'plugins';
+export type NavigationArea = 'business' | 'studio' | 'data' | 'admin';
 export interface NavigationEntry {
   path: string;
   label: string;
@@ -10,7 +10,6 @@ export interface NavigationEntry {
 export const NAVIGATION_AREAS = [
   { key: 'business' as const, label: '业务工作台', home: '/' },
   { key: 'studio' as const, label: '应用配置', home: '/studio' },
-  { key: 'plugins' as const, label: '插件与扩展', home: '/plugins' },
   { key: 'data' as const, label: '数据中心', home: '/data-center' },
   { key: 'admin' as const, label: '后台设置', home: '/admin', adminOnly: true },
 ];
@@ -19,7 +18,7 @@ export const ADMIN_NAVIGATION_GROUPS = [
   { key: 'admin-data', label: '数据与集成', description: '连接数据源，管理数据资产与对象关系。' },
   { key: 'admin-analysis', label: '分析与追溯', description: '追踪实体变更，分析质量与关联影响。' },
   { key: 'admin-development', label: '开发与配置', description: '设计模型与页面，管理配置和模块能力。' },
-  { key: 'admin-platform', label: '平台管理', description: '管理组织权限、AI 服务与平台审计。' },
+  { key: 'admin-platform', label: '平台管理', description: '管理组织权限、AI 服务、插件与审计。' },
 ] as const;
 
 export const NAVIGATION_ENTRIES: NavigationEntry[] = [
@@ -29,7 +28,6 @@ export const NAVIGATION_ENTRIES: NavigationEntry[] = [
   { path: '/studio/applications', label: '应用与菜单', area: 'studio', adminOnly: true },
   { path: '/studio/business-data', label: '业务数据', area: 'studio', adminOnly: true },
   { path: '/studio/templates', label: '模板中心', area: 'studio' },
-  { path: '/plugins', label: '插件与扩展', area: 'plugins' },
   { path: '/data-center/assets', label: '数据资产', area: 'data', group: '数据治理' },
   { path: '/data-center/reference', label: '基础数据', area: 'data', group: '数据治理', adminOnly: true },
   { path: '/data-center/objects', label: '对象与关系', area: 'data', group: '数据探索' },
@@ -50,6 +48,7 @@ export const NAVIGATION_ENTRIES: NavigationEntry[] = [
   { path: '/admin/readiness', label: '模块成熟度', area: 'admin', adminOnly: true, group: '开发与配置' },
   { path: '/admin/identity', label: '组织、身份与权限', area: 'admin', adminOnly: true, group: '平台管理' },
   { path: '/admin/ai', label: 'AI 与平台设置', area: 'admin', adminOnly: true, group: '平台管理' },
+  { path: '/admin/plugins', label: '插件与扩展', area: 'admin', adminOnly: true, group: '平台管理' },
   { path: '/admin/audit', label: '审计与日志', area: 'admin', adminOnly: true, group: '平台管理' },
 ];
 
@@ -59,6 +58,7 @@ export const LEGACY_ROUTES: Record<string, string> = {
   '/ontology': '/data-center/entities', '/graph': '/data-center/graph',
   '/system-admin': '/studio/applications', '/studio/page-design': '/studio/applications',
   '/pages': '/studio/applications', '/pages/new': '/studio/applications',
+  '/plugins': '/admin/plugins',
 };
 
 export const LEGACY_ACCOUNT_SECTIONS: Record<string, string> = {
@@ -76,7 +76,6 @@ export const LEGACY_ACCOUNT_SECTIONS: Record<string, string> = {
 
 export function navigationAreaForPath(path: string): NavigationArea {
   const canonical = LEGACY_ROUTES[path] || path;
-  if (canonical === '/plugins') return 'plugins';
   if (canonical === '/studio' || canonical.startsWith('/studio/') || path.startsWith('/form-settings/')) return 'studio';
   if (canonical === '/data-center' || canonical.startsWith('/data-center/')) return 'data';
   if (canonical === '/admin' || canonical.startsWith('/admin/')) return 'admin';
@@ -102,17 +101,16 @@ export function normalizedWorkflowView(tab: string | null): 'pending' | 'initiat
 export const PERSONAL_SETTINGS_ENTRIES = [
   { path: '/account-center', label: '账号与安全' },
   { path: '/account-center?tab=preferences', label: '工作偏好' },
-  { path: '/plugins', label: '插件与扩展' },
 ];
 
 /** Shared by the account popup and settings sidebar. */
 export function settingsNavigationGroups(isAdmin: boolean) {
   const adminEntries = visibleNavigationEntries('admin', isAdmin);
   return [
-    { key: 'settings-personal', label: '个人设置', description: '账号安全、工作偏好与个人扩展', icon: 'personal', entries: PERSONAL_SETTINGS_ENTRIES },
+    { key: 'settings-personal', label: '个人设置', description: '账号安全与工作偏好', icon: 'personal', entries: PERSONAL_SETTINGS_ENTRIES },
     { key: 'settings-applications', label: '应用配置', description: '应用、表单、看板与模板', icon: 'applications', entries: visibleNavigationEntries('studio', isAdmin) },
     { key: 'settings-data', label: '数据中心', description: '数据资产、对象与关系和知识库', icon: 'data', entries: visibleNavigationEntries('data', isAdmin) },
-    { key: 'settings-platform', label: '平台管理', description: '组织权限、AI 服务与审计日志', icon: 'platform', entries: adminEntries.filter(entry => entry.group === '平台管理') },
+    { key: 'settings-platform', label: '平台管理', description: '组织权限、AI 服务、插件与审计日志', icon: 'platform', entries: adminEntries.filter(entry => entry.group === '平台管理') },
     { key: 'settings-advanced', label: '高级工具', description: '分析追溯、旧版工具与配置迁移', icon: 'advanced', entries: adminEntries.filter(entry => ['分析与追溯', '开发与配置'].includes(entry.group || '')) },
   ].filter(group => group.entries.length);
 }

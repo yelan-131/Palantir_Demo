@@ -1,39 +1,45 @@
-import SettingsTabs from '@/components/SettingsTabs';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { PropertyGroup, PropertyInspectorHeader } from '@/components/PropertyInspector';
+import InspectorTabs from '@/components/PropertyInspector/InspectorTabs';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Alert,
   Button,
-  Descriptions,
+  Collapse,
   Drawer,
   Form,
   Input,
   InputNumber,
   Modal,
-  Popconfirm,
   Progress,
   Select,
   Space,
+  Spin,
   Table,
   Tag,
   Tooltip,
   Typography,
   message,
 } from 'antd';
+import type { FormInstance, TableColumnsType } from 'antd';
 import {
+  AppstoreOutlined,
+  CloseOutlined,
   CopyOutlined,
+  DatabaseOutlined,
   EditOutlined,
   LinkOutlined,
+  MailOutlined,
   PlusOutlined,
   ReloadOutlined,
-  SafetyCertificateOutlined,
+  SaveOutlined,
   SendOutlined,
+  TeamOutlined,
 } from '@/components/Icon/ant';
 import {
   PlatformTenantDetail,
   PlatformTenantInvite,
-  PlatformTenantInviteItem,
   PlatformTenantItem,
-  PlatformTenantUserSummary,
+  PlatformTenantUpdatePayload,
   TenantStatus,
   platformCreateTenant,
   platformCreateTenantInvite,
@@ -45,6 +51,9 @@ import {
   platformUpdateTenant,
 } from '@/services/api';
 import { formatServerDateTime } from '@/utils/dateTime';
+import { inviteStatusLabel, TenantAuditGroups, TenantMembersGroups } from './TenantActivityPanels';
+import './tenantFormDialog.css';
+import './tenantConfiguration.css';
 
 const statusColor: Record<TenantStatus, string> = {
   active: 'green',
@@ -58,20 +67,16 @@ const statusLabel: Record<TenantStatus, string> = {
   archived: '归档',
 };
 
-const inviteStatusColor: Record<string, string> = {
-  pending: 'blue',
-  accepted: 'green',
-  revoked: 'red',
-  replaced: 'purple',
-  expired: 'default',
+const onboardingLabel: Record<PlatformTenantItem['onboardingStatus'], string> = {
+  uninvited: '未邀请',
+  pending: '待管理员激活',
+  ready: '已开通',
 };
 
-const inviteStatusLabel: Record<string, string> = {
-  pending: '待接受',
-  accepted: '已接受',
-  revoked: '已撤销',
-  replaced: '已重发',
-  expired: '已过期',
+const lifecycleLabel: Record<TenantStatus, string> = {
+  active: '恢复使用',
+  suspended: '停用租户',
+  archived: '归档租户',
 };
 
 const splitDomains = (value?: string): string[] =>
@@ -82,51 +87,163 @@ const splitDomains = (value?: string): string[] =>
 
 const formatTime = (value?: string | null) => formatServerDateTime(value);
 
+const tenantErrors: Record<string, string> = {
+  'Tenant slug already exists': '租户标识已被使用，请换一个',
+  'Duplicate tenant domain': '邮箱域名重复，请检查后提交',
+  'Invalid tenant email domain': '请输入有效的邮箱域名',
+  'Admin email domain must belong to the tenant': '首位管理员的邮箱须使用已填写的租户域名',
+  'Enter a valid invite email address': '请输入有效的邀请邮箱',
+  'User already exists': '该邮箱在此租户已有启用的账号',
+  'Use the latest invite to resend': '该邀请已被替换，请刷新后重发最新邀请',
+  'The platform tenant cannot be suspended or archived': '平台租户受保护，无法停用或归档',
+  'A reason is required to change the tenant status': '请填写操作原因',
+};
+
 const getApiError = (error: unknown, fallback: string) => {
   const detail = (error as any)?.response?.data?.detail;
-  return typeof detail === 'string' ? detail : fallback;
+  if (typeof detail !== 'string') return fallback;
+  const domainConflict = detail.match(/^Tenant domain already exists: (.+)$/);
+  return domainConflict ? `邮箱域名 ${domainConflict[1]} 已被其他租户使用` : tenantErrors[detail] || fallback;
 };
+
+const loginPath = (slug: string) => `/login?tenant=${encodeURIComponent(slug)}`;
+
+function OnboardingTag({ tenant }: { tenant: PlatformTenantItem }) {
+  const status = tenant.onboardingStatus;
+  return <Tag color={status === 'ready' ? 'green' : status === 'pending' ? 'blue' : undefined}>{onboardingLabel[status]}</Tag>;
+}
 
 const limitValue = (value: unknown): number | null | undefined => {
   if (value === null) return null;
-  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined;
 };
+
+const tenantQuotas = [
+  { key: 'users', label: '用户', fieldLabel: '用户上限', max: 100000, icon: TeamOutlined },
+  { key: 'applications', label: '应用', fieldLabel: '应用上限', max: 10000, icon: AppstoreOutlined },
+  { key: 'dynamicRecords', label: '动态记录', fieldLabel: '动态记录上限', max: 100000000, icon: DatabaseOutlined },
+] as const;
+
+const tenantLanguages = [
+  { label: '简体中文', value: 'zh-CN' },
+  { label: 'English', value: 'en-US' },
+];
+
+type TenantQuotaKey = (typeof tenantQuotas)[number]['key'];
+type TenantDetailTab = 'overview' | 'configuration' | 'members' | 'audit';
+
+const tenantEditLabels: Partial<Record<TenantDetailTab, string>> = {
+  overview: '编辑租户属性',
+  configuration: '编辑配置',
+};
+
+const tenantLimit = (tenant: PlatformTenantItem, key: TenantQuotaKey) =>
+  limitValue((tenant.effectiveLimits ?? tenant.limits)?.[key]);
+
+const formatCount = new Intl.NumberFormat('zh-CN').format;
+
+interface TenantFormValues {
+  name: string;
+  slug?: string;
+  admin_email?: string;
+  domains?: string;
+  config_brandName?: string;
+  config_defaultLanguage?: string;
+  limits?: Partial<Record<TenantQuotaKey, number | null>>;
+}
+
+function tenantEditValues(tenant: PlatformTenantDetail): TenantFormValues {
+  return {
+    name: tenant.name,
+    domains: tenant.domains?.map(({ domain }) => domain).join('\n'),
+    config_brandName: typeof tenant.config?.brandName === 'string' ? tenant.config.brandName : undefined,
+    config_defaultLanguage: typeof tenant.config?.defaultLanguage === 'string' ? tenant.config.defaultLanguage : undefined,
+    limits: {
+      users: tenantLimit(tenant, 'users'),
+      applications: tenantLimit(tenant, 'applications'),
+      dynamicRecords: tenantLimit(tenant, 'dynamicRecords'),
+    },
+  };
+}
+
+function tenantSettingsChanges(values: TenantFormValues, initial: TenantFormValues): PlatformTenantUpdatePayload {
+  const changes: PlatformTenantUpdatePayload = {};
+  const name = values.name?.trim() ?? '';
+  const brandName = (values.config_brandName ?? '').trim();
+  const defaultLanguage = values.config_defaultLanguage;
+  const domains = splitDomains(values.domains);
+
+  if (name !== initial.name.trim()) changes.name = name;
+  if (brandName !== (initial.config_brandName ?? '').trim()) changes.config = { brandName };
+  if (defaultLanguage !== undefined && defaultLanguage !== initial.config_defaultLanguage) {
+    changes.config = { ...changes.config, defaultLanguage };
+  }
+  if (domains.join('\n') !== splitDomains(initial.domains).join('\n')) changes.domains = domains;
+
+  for (const { key } of tenantQuotas) {
+    const value = values.limits?.[key] ?? null;
+    if (value !== (initial.limits?.[key] ?? null)) changes.limits = { ...changes.limits, [key]: value };
+  }
+  return changes;
+}
 
 export default function TenantManagement() {
   const [tenants, setTenants] = useState<PlatformTenantItem[]>([]);
   const [selectedTenantId, setSelectedTenantId] = useState<number | null>(null);
+  const [dockDetail, setDockDetail] = useState(false);
   const [detail, setDetail] = useState<PlatformTenantDetail | null>(null);
   const [loading, setLoading] = useState(true);
+  const [listError, setListError] = useState('');
   const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState('');
+  const [detailTab, setDetailTab] = useState<TenantDetailTab>('overview');
   const [createOpen, setCreateOpen] = useState(false);
-  const [editOpen, setEditOpen] = useState(false);
+  const [editBaseline, setEditBaseline] = useState<TenantFormValues | null>(null);
+  const [editDirty, setEditDirty] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
+  const [lifecycleTarget, setLifecycleTarget] = useState<TenantStatus | null>(null);
+  const [inviteAction, setInviteAction] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
-  const [createForm] = Form.useForm();
-  const [editForm] = Form.useForm();
+  const [recentInvite, setRecentInvite] = useState<PlatformTenantInvite>();
+  const workbench = useRef<HTMLDivElement>(null);
+  const dockedDetail = useRef<HTMLElement>(null);
+  const detailTrigger = useRef<HTMLElement | null>(null);
+  const currentTenantId = useRef<number | null>(null);
+  const defaultSelectionHandled = useRef(false);
+  const detailRequest = useRef(0);
+  const detailInspector = useRef<HTMLDivElement>(null);
+  const editButton = useRef<HTMLButtonElement | HTMLAnchorElement>(null);
+  const slugTouched = useRef(false);
+  const fallbackSlug = useRef('');
+  const [createForm] = Form.useForm<TenantFormValues>();
+  const [editForm] = Form.useForm<TenantFormValues>();
   const [inviteForm] = Form.useForm();
+  const [lifecycleForm] = Form.useForm<{ reason: string }>();
 
   const loadTenants = useCallback(async () => {
     setLoading(true);
+    setListError('');
     try {
       const res = await platformListTenants();
       setTenants(res.data?.data || []);
     } catch (error) {
-      message.error(getApiError(error, '加载租户列表失败'));
+      setListError(getApiError(error, '加载租户列表失败'));
     } finally {
       setLoading(false);
     }
   }, []);
 
   const loadDetail = useCallback(async (tenantId: number) => {
+    const request = ++detailRequest.current;
     setDetailLoading(true);
+    setDetailError('');
     try {
       const res = await platformGetTenant(tenantId);
-      setDetail(res.data?.data || null);
+      if (request === detailRequest.current) setDetail(res.data?.data || null);
     } catch (error) {
-      message.error(getApiError(error, '加载租户详情失败'));
+      if (request === detailRequest.current) setDetailError(getApiError(error, '加载租户详情失败'));
     } finally {
-      setDetailLoading(false);
+      if (request === detailRequest.current) setDetailLoading(false);
     }
   }, []);
 
@@ -134,14 +251,66 @@ export default function TenantManagement() {
     void loadTenants();
   }, [loadTenants]);
 
-  const openDetail = (tenant: PlatformTenantItem) => {
-    setSelectedTenantId(tenant.id);
-    void loadDetail(tenant.id);
+  useEffect(() => {
+    const element = workbench.current;
+    if (!element) return;
+    const update = () => setDockDetail(element.clientWidth >= 720);
+    const observer = new ResizeObserver(update);
+    update();
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
+  const firstTenantId = tenants[0]?.id;
+  useEffect(() => {
+    if (!dockDetail || firstTenantId === undefined || defaultSelectionHandled.current) return;
+    defaultSelectionHandled.current = true;
+    currentTenantId.current = firstTenantId;
+    setSelectedTenantId(firstTenantId);
+    void loadDetail(firstTenantId);
+  }, [dockDetail, firstTenantId, loadDetail]);
+
+  useEffect(() => {
+    if (dockDetail && selectedTenantId !== null && detailTrigger.current) dockedDetail.current?.focus();
+  }, [dockDetail, selectedTenantId]);
+
+  const leaveDetail = (action: () => void, content: string) => {
+    if (saving) return;
+    if (!editDirty) {
+      action();
+      return;
+    }
+    Modal.confirm({ title: '放弃未保存的修改？', content, okText: '放弃修改', cancelText: '继续编辑', onOk: action });
+  };
+
+  const changeDetailTab = (tab: TenantDetailTab) => {
+    detailInspector.current?.querySelector('.ant-tabs-content-holder')?.scrollTo({ top: 0 });
+    setDetailTab(tab);
+  };
+
+  const openDetail = (tenant: PlatformTenantItem, tab: TenantDetailTab = 'overview') => {
+    if (tenant.id === currentTenantId.current) {
+      changeDetailTab(tab);
+      return;
+    }
+    const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    leaveDetail(() => {
+      defaultSelectionHandled.current = true;
+      detailTrigger.current = trigger;
+      currentTenantId.current = tenant.id;
+      setEditBaseline(null);
+      setEditDirty(false);
+      setDetail(null);
+      setRecentInvite(tenant.adminInvite);
+      setDetailTab(tab);
+      setSelectedTenantId(tenant.id);
+      void loadDetail(tenant.id);
+    }, '切换租户会丢弃当前详情中尚未保存的修改。');
   };
 
   const refreshCurrent = async () => {
-    await loadTenants();
-    if (selectedTenantId) await loadDetail(selectedTenantId);
+    const tenantId = currentTenantId.current;
+    await Promise.all([loadTenants(), tenantId !== null ? loadDetail(tenantId) : undefined]);
   };
 
   const copyText = async (text: string) => {
@@ -154,7 +323,8 @@ export default function TenantManagement() {
   };
 
   const showInviteLink = (invite?: PlatformTenantInvite) => {
-    if (!invite?.inviteUrl) return;
+    const url = invite?.inviteUrl;
+    if (!invite || !url) return;
     Modal.info({
       title: '邀请链接已生成',
       width: 720,
@@ -163,7 +333,7 @@ export default function TenantManagement() {
           <Typography.Text type="secondary">
             {invite.email} / {invite.role}，邮件{invite.emailDelivered ? '已发送' : '未发送，开发环境可复制链接'}。
           </Typography.Text>
-          <Input value={invite.inviteUrl} readOnly suffix={<Button size="small" icon={<CopyOutlined />} onClick={() => copyText(invite.inviteUrl)} />} />
+          <Input value={url} aria-label="邀请链接" readOnly suffix={<Button size="small" aria-label="复制邀请链接" icon={<CopyOutlined />} onClick={() => copyText(url)} />} />
         </Space>
       ),
     });
@@ -184,52 +354,75 @@ export default function TenantManagement() {
   };
 
   const openCreate = () => {
+    slugTouched.current = false;
+    fallbackSlug.current = `workspace-${Date.now().toString(36)}`;
     createForm.resetFields();
     createForm.setFieldsValue({
       config_brandName: 'ManuFoundry',
       config_defaultLanguage: 'zh-CN',
-      limit_users: 50,
-      limit_applications: 20,
-      limit_dynamicRecords: 100000,
     });
     setCreateOpen(true);
   };
 
-  const fillEditForm = (tenant: PlatformTenantDetail | PlatformTenantItem) => {
-    editForm.setFieldsValue({
-      name: tenant.name,
-      status: tenant.status,
-      domains: tenant.domains?.map((item) => item.domain).join('\n'),
-      suspended_reason: tenant.suspendedReason,
-      config_brandName: tenant.config?.brandName,
-      config_defaultLanguage: tenant.config?.defaultLanguage,
-      limit_users: tenant.limits?.users,
-      limit_applications: tenant.limits?.applications,
-      limit_dynamicRecords: tenant.limits?.dynamicRecords,
-    });
-    setEditOpen(true);
+  const suggestSlug = (changes: { name?: string; slug?: string }) => {
+    if ('slug' in changes) slugTouched.current = true;
+    if (changes.name === undefined || slugTouched.current) return;
+    const name = changes.name.trim();
+    const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 100).replace(/^-+|-+$/g, '');
+    createForm.setFieldValue('slug', name ? slug || fallbackSlug.current : undefined);
   };
 
-  const createTenant = async () => {
-    const values = await createForm.validateFields();
+  const openEdit = (tenant: PlatformTenantDetail) => {
+    const initialValues = tenantEditValues(tenant);
+    editForm.resetFields();
+    editForm.setFieldsValue(initialValues);
+    setEditBaseline(initialValues);
+    changeDetailTab('configuration');
+    requestAnimationFrame(() => detailInspector.current?.querySelector<HTMLElement>('.ant-tabs-tabpane-active .ant-form-item input')?.focus());
+  };
+
+  const closeEdit = () => {
+    setEditBaseline(null);
+    setEditDirty(false);
+    requestAnimationFrame(() => {
+      const focusTarget = editButton.current ?? detailInspector.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+      focusTarget?.focus();
+    });
+  };
+
+  const closeDetail = () => {
+    leaveDetail(() => {
+      const focusTarget = detailTrigger.current?.isConnected
+        ? detailTrigger.current
+        : workbench.current?.querySelector<HTMLButtonElement>('.is-selected-tenant button');
+      detailRequest.current += 1;
+      currentTenantId.current = null;
+      setSelectedTenantId(null);
+      setDetail(null);
+      setRecentInvite(undefined);
+      setEditBaseline(null);
+      setEditDirty(false);
+      if (dockDetail) requestAnimationFrame(() => focusTarget?.focus());
+    }, '关闭租户详情会丢弃尚未保存的修改。');
+  };
+
+  const createTenant = async (values: TenantFormValues) => {
+    if (saving || !values.slug || !values.admin_email) return;
     setSaving(true);
     try {
       const res = await platformCreateTenant({
-        name: values.name,
+        name: values.name.trim(),
         slug: values.slug,
         domains: splitDomains(values.domains),
-        admin_email: values.admin_email || undefined,
+        admin_email: values.admin_email.trim(),
         config: { brandName: values.config_brandName, defaultLanguage: values.config_defaultLanguage },
-        limits: {
-          users: limitValue(values.limit_users),
-          applications: limitValue(values.limit_applications),
-          dynamicRecords: limitValue(values.limit_dynamicRecords),
-        },
       });
-      message.success('租户已创建');
+      const tenant = res.data.data;
       setCreateOpen(false);
-      await refreshCurrent();
-      showInviteLink(res.data?.data?.adminInvite);
+      openDetail(tenant);
+      void loadTenants();
+      if (tenant.adminInvite?.emailDelivered === false) message.warning('租户已创建，邀请邮件发送失败');
+      else message.success('租户已创建，管理员邀请已发送');
     } catch (error) {
       message.error(getApiError(error, '创建租户失败'));
     } finally {
@@ -237,33 +430,37 @@ export default function TenantManagement() {
     }
   };
 
-  const updateTenant = async () => {
-    if (!detail && !selectedTenantId) return;
-    const tenantId = detail?.id || selectedTenantId!;
-    const values = await editForm.validateFields();
-    if (values.status !== 'active' && !values.suspended_reason) {
-      message.error('停用或归档租户必须填写原因');
+  const updateTenant = async (values: TenantFormValues) => {
+    if (saving || !detail || !editBaseline) return;
+    const changes = tenantSettingsChanges(values, editBaseline);
+    if (!Object.keys(changes).length) {
+      closeEdit();
       return;
     }
+
     setSaving(true);
     try {
-      await platformUpdateTenant(tenantId, {
-        name: values.name,
-        status: values.status,
-        domains: splitDomains(values.domains),
-        suspended_reason: values.suspended_reason || '',
-        config: { brandName: values.config_brandName, defaultLanguage: values.config_defaultLanguage },
-        limits: {
-          users: limitValue(values.limit_users),
-          applications: limitValue(values.limit_applications),
-          dynamicRecords: limitValue(values.limit_dynamicRecords),
-        },
-      });
+      await platformUpdateTenant(detail.id, changes);
       message.success('租户配置已更新');
-      setEditOpen(false);
+      closeEdit();
       await refreshCurrent();
     } catch (error) {
       message.error(getApiError(error, '更新租户失败'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const changeLifecycle = async ({ reason }: { reason: string }) => {
+    if (saving || !detail || !lifecycleTarget) return;
+    setSaving(true);
+    try {
+      await platformUpdateTenant(detail.id, { status: lifecycleTarget, suspended_reason: reason.trim() });
+      setLifecycleTarget(null);
+      message.success(`租户已${statusLabel[lifecycleTarget]}`);
+      await refreshCurrent();
+    } catch (error) {
+      message.error(getApiError(error, '更新租户状态失败'));
     } finally {
       setSaving(false);
     }
@@ -276,19 +473,20 @@ export default function TenantManagement() {
       message.warning('停用或归档租户不能生成邀请');
       return;
     }
-    setSelectedTenantId(target.id);
+    if (selectedTenantId !== target.id) return;
     inviteForm.resetFields();
-    inviteForm.setFieldsValue({ role: 'member' });
+    inviteForm.setFieldsValue({ role: target.onboardingStatus === 'ready' ? 'member' : 'admin' });
     setInviteOpen(true);
   };
 
-  const createInvite = async () => {
-    if (!selectedTenantId) return;
-    const values = await inviteForm.validateFields();
+  const sendInvite = async (values: { email: string; role: 'admin' | 'member' }) => {
+    if (saving || !selectedTenantId) return;
     setSaving(true);
     try {
       const res = await platformCreateTenantInvite(selectedTenantId, { email: values.email, role: values.role });
-      message.success('邀请已生成');
+      const invite = res.data.data;
+      if (invite.emailDelivered === false) message.warning('邀请已创建，邮件发送失败');
+      else message.success('邀请邮件已发送');
       setInviteOpen(false);
       showInviteLink(res.data?.data);
       await refreshCurrent();
@@ -300,25 +498,36 @@ export default function TenantManagement() {
   };
 
   const revokeInvite = async (inviteId: number) => {
-    if (!selectedTenantId) return;
+    if (!selectedTenantId || inviteAction !== null) return;
+    setInviteAction(inviteId);
     try {
       await platformRevokeTenantInvite(selectedTenantId, inviteId);
+      if (currentTenantId.current === selectedTenantId && recentInvite?.id === inviteId) setRecentInvite(undefined);
       message.success('邀请已撤销');
       await refreshCurrent();
     } catch (error) {
       message.error(getApiError(error, '撤销邀请失败'));
+    } finally {
+      setInviteAction(null);
     }
   };
 
   const resendInvite = async (inviteId: number) => {
-    if (!selectedTenantId) return;
+    if (!selectedTenantId || inviteAction !== null) return;
+    setInviteAction(inviteId);
     try {
       const res = await platformResendTenantInvite(selectedTenantId, inviteId);
-      message.success('邀请已重发');
-      showInviteLink(res.data?.data);
+      if (currentTenantId.current === selectedTenantId) {
+        if (detailTab === 'overview') setRecentInvite(res.data.data);
+        else showInviteLink(res.data.data);
+      }
+      if (res.data.data.emailDelivered === false) message.warning('邀请已更新，邮件发送失败');
+      else message.success('邀请邮件已重发');
       await refreshCurrent();
     } catch (error) {
       message.error(getApiError(error, '重发邀请失败'));
+    } finally {
+      setInviteAction(null);
     }
   };
 
@@ -326,6 +535,7 @@ export default function TenantManagement() {
     if (!selectedTenantId || detail?.status !== 'active') return;
     try {
       const res = await platformCreateTenantPasswordReset(selectedTenantId, userId);
+      if (currentTenantId.current !== selectedTenantId) return;
       message.success('重置链接已生成');
       showResetLink(res.data?.data?.resetUrl, res.data?.data?.emailDelivered);
     } catch (error) {
@@ -333,16 +543,149 @@ export default function TenantManagement() {
     }
   };
 
-  const tenantOptions = useMemo(
-    () => tenants.map((tenant) => ({ label: `${tenant.name} / ${tenant.slug}`, value: tenant.id })),
-    [tenants],
+  const selectedTenant = detail ?? tenants.find((tenant) => tenant.id === selectedTenantId);
+  const detailDocked = dockDetail && selectedTenantId !== null;
+  const lifecycleTitle = lifecycleTarget === 'suspended' && detail?.status === 'archived'
+    ? '取消归档' : lifecycleTarget && lifecycleLabel[lifecycleTarget];
+
+  const listSummaryColumns: TableColumnsType<PlatformTenantItem> = [
+    {
+      title: '邮箱域名',
+      width: 150,
+      render: (_value, record) => record.domains?.length
+        ? record.domains.map((item) => <Tag key={item.id || item.domain} icon={<LinkOutlined />}>{item.domain}</Tag>)
+        : <Typography.Text type="secondary">未绑定</Typography.Text>,
+    },
+    {
+      title: '运营摘要',
+      width: 200,
+      render: (_value, record) => (
+        <Space size={6} wrap>
+          <Tag>用户 {record.usage?.users ?? 0}</Tag>
+          <Tag>应用 {record.usage?.applications ?? 0}</Tag>
+          <Tag>记录 {record.usage?.dynamicRecords ?? 0}</Tag>
+          <Tag color={record.pendingInvitesCount ? 'blue' : 'default'}>待邀 {record.pendingInvitesCount ?? 0}</Tag>
+        </Space>
+      ),
+    },
+    { title: '最近登录', dataIndex: 'lastLoginAt', width: 155, render: (value: string | null) => formatTime(value) },
+  ];
+
+  const detailTitle = selectedTenant?.name ?? '租户详情';
+  const detailActions = (
+    <>
+      {editBaseline ? (
+        <>
+          <Button size="small" type="text" icon={<CloseOutlined />} aria-label="取消更改" title="取消更改" disabled={saving} onClick={closeEdit} />
+          <Button size="small" type="primary" icon={<SaveOutlined />} aria-label="保存租户属性" title="保存租户属性" loading={saving} onClick={() => editForm.submit()} />
+        </>
+      ) : (
+        <>
+          {detail && tenantEditLabels[detailTab] && (
+            <Button ref={editButton} size="small" type="text" icon={<EditOutlined />} aria-label={tenantEditLabels[detailTab]} title={tenantEditLabels[detailTab]} onClick={() => openEdit(detail)} />
+          )}
+          <Button size="small" type="text" aria-label="刷新租户详情" title="刷新租户详情" icon={<ReloadOutlined />} loading={detailLoading} onClick={() => selectedTenantId && loadDetail(selectedTenantId)} />
+        </>
+      )}
+    </>
+  );
+  const detailContent = (
+    <>
+      {detailError && <Alert className="tenant-detail-feedback" type="error" showIcon message={detailError} action={<Button onClick={() => selectedTenantId && loadDetail(selectedTenantId)}>重试</Button>} />}
+      {detailLoading && !detail && <Spin className="tenant-detail-feedback" aria-label="加载租户详情" />}
+      {detail && (
+        <div ref={detailInspector} className="tenant-detail-inspector property-inspector" aria-busy={saving}>
+          <Form
+            name="tenant-properties"
+            className="tenant-properties-form"
+            form={editForm}
+            layout="horizontal"
+            colon={false}
+            size="small"
+            disabled={saving}
+            onValuesChange={(_changed, values) => {
+              if (editBaseline) setEditDirty(Boolean(Object.keys(tenantSettingsChanges(values, editBaseline)).length));
+            }}
+            onFinish={updateTenant}
+            onFinishFailed={({ errorFields }) => {
+              const field = errorFields[0]?.name;
+              if (!field) return;
+              const groupName = field[0] === 'domains' ? 'domains' : field[0] === 'limits' ? 'limits' : 'profile';
+              setDetailTab('configuration');
+              requestAnimationFrame(() => {
+                const group = detailInspector.current?.querySelector<HTMLDetailsElement>(`details[data-property-section="${groupName}"]`);
+                if (group) group.open = true;
+                editForm.scrollToField(field, { focus: true, block: 'nearest' });
+              });
+            }}
+          >
+            <InspectorTabs
+              className="tenant-detail-inspector-tabs"
+              aria-label="租户详情分类"
+              animated={false}
+              activeKey={detailTab}
+              onChange={(key) => changeDetailTab(key as TenantDetailTab)}
+              items={[
+                {
+                  key: 'overview', label: '概览', children: <OverviewTab
+                    tenant={detail}
+                    recentInvite={recentInvite}
+                    inviteAction={inviteAction}
+                    onCopy={copyText}
+                    onInvite={() => openInvite()}
+                    onResend={resendInvite}
+                    onLifecycle={(status) => { lifecycleForm.resetFields(); setLifecycleTarget(status); }}
+                  />,
+                },
+                {
+                  key: 'configuration', label: '配置', forceRender: Boolean(editBaseline), children: (
+                    <>
+                      <TenantProfileGroup tenant={detail} editing={Boolean(editBaseline)} />
+                      <TenantDomainGroup tenant={detail} editing={Boolean(editBaseline)} />
+                      <TenantLimitGroups tenant={detail} editing={Boolean(editBaseline)} />
+                    </>
+                  ),
+                },
+                {
+                  key: 'members', label: '成员', children: (
+                    <TenantMembersGroups
+                      tenant={detail}
+                      onCreate={() => openInvite(detail)}
+                      onRevoke={revokeInvite}
+                      onResend={resendInvite}
+                      inviteAction={inviteAction}
+                      onReset={createPasswordReset}
+                    />
+                  ),
+                },
+                {
+                  key: 'audit', label: '审计', children: (
+                    <>
+                      <TenantAuditGroups tenant={detail} />
+                      <PropertyGroup title="记录信息" defaultOpen={false}>
+                        <dl className="tenant-detail-values">
+                          <div><dt>租户标识</dt><dd>{detail.slug}</dd></div>
+                          <div><dt>创建时间</dt><dd>{formatTime(detail.createdAt)}</dd></div>
+                          <div><dt>更新时间</dt><dd>{formatTime(detail.updatedAt)}</dd></div>
+                          <div><dt>审计记录总数</dt><dd>{formatCount(detail.usage?.auditLogs ?? 0)}</dd></div>
+                        </dl>
+                      </PropertyGroup>
+                    </>
+                  ),
+                },
+              ].map((item) => ({ ...item, disabled: saving }))}
+            />
+          </Form>
+        </div>
+      )}
+    </>
   );
 
   return (
-    <Space direction="vertical" style={{ width: '100%' }} size={16}>
+    <div className="tenant-management">
       <div style={{ display: 'flex', justifyContent: 'space-between', gap: 16, alignItems: 'flex-start' }}>
         <div>
-          <Typography.Text type="secondary">管理租户状态、邮箱域名与资源配额。</Typography.Text>
+          <Typography.Text type="secondary">开通租户、交接管理员并管理工作区的可用状态。</Typography.Text>
         </div>
         <Space>
           <Tooltip title="刷新">
@@ -352,112 +695,115 @@ export default function TenantManagement() {
         </Space>
       </div>
 
-      <Table
-        rowKey="id"
-        size="small"
-        loading={loading}
-        dataSource={tenants}
-        columns={[
-          {
-            title: '租户',
-            width: 230,
-            render: (_value, record) => (
-              <Space direction="vertical" size={0}>
-                <Button type="link" style={{ padding: 0 }} onClick={() => openDetail(record)}>{record.name}</Button>
-                <Typography.Text type="secondary">{record.slug}</Typography.Text>
-              </Space>
-            ),
-          },
-          {
-            title: '状态',
-            dataIndex: 'status',
-            width: 90,
-            render: (status: TenantStatus) => <Tag color={statusColor[status]}>{statusLabel[status] || status}</Tag>,
-          },
-          {
-            title: '邮箱域名',
-            width: 260,
-            render: (_value, record) => record.domains?.length
-              ? record.domains.map((item) => <Tag key={item.id || item.domain} icon={<LinkOutlined />}>{item.domain}</Tag>)
-              : <Tag color="orange">未绑定</Tag>,
-          },
-          {
-            title: '运营摘要',
-            width: 280,
-            render: (_value, record) => (
-              <Space size={6} wrap>
-                <Tag>用户 {record.usage?.users ?? 0}</Tag>
-                <Tag>应用 {record.usage?.applications ?? 0}</Tag>
-                <Tag>记录 {record.usage?.dynamicRecords ?? 0}</Tag>
-                <Tag color={record.pendingInvitesCount ? 'blue' : 'default'}>待邀 {record.pendingInvitesCount ?? 0}</Tag>
-              </Space>
-            ),
-          },
-          { title: '最近登录', dataIndex: 'lastLoginAt', width: 170, render: (value: string | null) => formatTime(value) },
-          {
-            title: '操作',
-            width: 210,
-            render: (_value, record) => (
-              <Space size={6}>
-                <Button size="small" onClick={() => openDetail(record)}>详情</Button>
-                <Button size="small" icon={<EditOutlined />} onClick={() => { setSelectedTenantId(record.id); fillEditForm(record); }}>配置</Button>
-                <Button size="small" icon={<SendOutlined />} disabled={record.status !== 'active'} onClick={() => openInvite(record)}>邀请</Button>
-              </Space>
-            ),
-          },
-        ]}
-      />
-
-      <Drawer
-        title={detail ? `${detail.name} / ${detail.slug}` : '租户详情'}
-        open={!!selectedTenantId}
-        width={980}
-        onClose={() => { setSelectedTenantId(null); setDetail(null); }}
-        extra={<Button icon={<ReloadOutlined />} loading={detailLoading} onClick={() => selectedTenantId && loadDetail(selectedTenantId)} />}
-      >
-        {detail && (
-          <SettingsTabs
-            items={[
-              { key: 'overview', label: '概览', children: <OverviewTab tenant={detail} onEdit={() => fillEditForm(detail)} /> },
-              { key: 'config', label: '配置与限额', children: <ConfigTab tenant={detail} onEdit={() => fillEditForm(detail)} /> },
-              { key: 'domains', label: '域名', children: <DomainsTab tenant={detail} onEdit={() => fillEditForm(detail)} /> },
+      <div ref={workbench} className={`tenant-workbench${detailDocked ? ' is-docked' : ''}`}>
+        <section className="tenant-workbench-list" aria-label="租户列表">
+          {listError && <Alert type="error" showIcon message={listError} action={<Button onClick={loadTenants}>重试</Button>} />}
+          <Table
+            rowKey="id"
+            size="small"
+            loading={loading}
+            dataSource={tenants}
+            columns={[
               {
-                key: 'invites',
-                label: '邀请',
-                children: (
-                  <InvitesTab
-                    tenant={detail}
-                    onCreate={() => openInvite(detail)}
-                    onRevoke={revokeInvite}
-                    onResend={resendInvite}
-                  />
+                title: '租户',
+                width: detailDocked ? undefined : 190,
+                render: (_value, record) => (
+                  <Space direction="vertical" size={0}>
+                    <Button type="link" style={{ padding: 0 }} onClick={() => openDetail(record)}>{record.name}</Button>
+                    <Typography.Text type="secondary">{record.slug}{record.id === 1 && ' · 平台租户'}</Typography.Text>
+                  </Space>
                 ),
               },
-              { key: 'users', label: '用户安全', children: <UsersTab tenant={detail} onReset={createPasswordReset} /> },
-              { key: 'audit', label: '审计', children: <AuditTab tenant={detail} /> },
+              {
+                title: '可用状态',
+                dataIndex: 'status',
+                width: detailDocked ? 76 : 90,
+                render: (status: TenantStatus) => <Tag color={statusColor[status]}>{statusLabel[status] || status}</Tag>,
+              },
+              {
+                title: '开通进度',
+                width: detailDocked ? 106 : 132,
+                render: (_value, record) => <OnboardingTag tenant={record} />,
+              },
+              ...(detailDocked ? [] : listSummaryColumns),
+              {
+                title: '操作',
+                width: detailDocked ? 132 : 146,
+                fixed: detailDocked ? undefined : 'right',
+                render: (_value, record) => (
+                  <Space size={6}>
+                    <Button size="small" onClick={() => openDetail(record)}>详情</Button>
+                    <Button size="small" icon={<SendOutlined />} onClick={() => openDetail(record, 'members')}>邀请</Button>
+                  </Space>
+                ),
+              },
             ]}
+            pagination={{ hideOnSinglePage: true }}
+            scroll={{ x: detailDocked ? 400 : 950 }}
+            rowClassName={(record) => record.id === selectedTenantId ? 'is-selected-tenant' : ''}
           />
+        </section>
+        {detailDocked && (
+          <aside
+            ref={dockedDetail}
+            className="tenant-workbench-detail property-inspector"
+            aria-label={`租户详情 ${detailTitle}`}
+            tabIndex={-1}
+          >
+            <PropertyInspectorHeader
+              title={detailTitle}
+              context={selectedTenant?.slug}
+              className="property-inspector-header-compact"
+              actions={<>
+                {detailActions}
+                <Button size="small" type="text" icon={<CloseOutlined />} aria-label="关闭租户详情" title="关闭租户详情" disabled={saving} onClick={closeDetail} />
+              </>}
+            />
+            {detailContent}
+          </aside>
         )}
-      </Drawer>
+      </div>
 
-      <Modal title="新建租户" open={createOpen} onOk={createTenant} confirmLoading={saving} onCancel={() => setCreateOpen(false)} destroyOnClose width={720}>
-        <TenantForm form={createForm} includeSlug includeAdminEmail />
+      {!dockDetail && (
+        <Drawer
+          rootClassName="tenant-detail-drawer"
+          title={<PropertyInspectorHeader title={detailTitle} context={selectedTenant?.slug} className="property-inspector-header-compact" />}
+          open={selectedTenantId !== null}
+          width="min(400px, 100vw)"
+          onClose={closeDetail}
+          maskClosable={!editBaseline}
+          extra={<div className="property-inspector-header-actions">{detailActions}</div>}
+        >
+          {detailContent}
+        </Drawer>
+      )}
+
+      <Modal
+        className="tenant-form-dialog"
+        title="新建租户"
+        open={createOpen}
+        width={720}
+        centered
+        destroyOnHidden
+        cancelText="取消"
+        cancelButtonProps={{ autoInsertSpace: false, disabled: saving }}
+        okText="创建并发送邀请"
+        okButtonProps={{ icon: <SendOutlined /> }}
+        onOk={() => createForm.submit()}
+        confirmLoading={saving}
+        onCancel={() => { if (!saving) setCreateOpen(false); }}
+      >
+        <TenantCreateForm form={createForm} onFinish={createTenant} onValuesChange={suggestSlug} />
       </Modal>
 
-      <Modal title="租户配置" open={editOpen} onOk={updateTenant} confirmLoading={saving} onCancel={() => setEditOpen(false)} destroyOnClose width={720}>
-        <TenantForm form={editForm} includeStatus />
-      </Modal>
-
-      <Modal title="邀请租户用户" open={inviteOpen} onOk={createInvite} confirmLoading={saving} onCancel={() => setInviteOpen(false)} destroyOnClose>
-        <Form form={inviteForm} layout="vertical">
-          <Form.Item label="租户">
-            <Select disabled value={selectedTenantId || undefined} options={tenantOptions} />
-          </Form.Item>
+      <Modal title="邀请租户用户" open={inviteOpen} okText="发送邀请" onOk={() => inviteForm.submit()} confirmLoading={saving} onCancel={() => { if (!saving) setInviteOpen(false); }} destroyOnClose>
+        <Form form={inviteForm} layout="vertical" onFinish={sendInvite}>
+          <Form.Item label="租户">{selectedTenant?.name}</Form.Item>
           <Form.Item label="邮箱" name="email" rules={[{ required: true, type: 'email', message: '请输入有效邮箱' }]}>
             <Input placeholder="user@example.com" />
           </Form.Item>
           <Form.Item label="角色" name="role" rules={[{ required: true }]}>
-            <Select
+            <Select disabled={selectedTenant?.onboardingStatus !== 'ready'}
               options={[
                 { label: '租户管理员', value: 'admin' },
                 { label: '普通成员', value: 'member' },
@@ -466,243 +812,295 @@ export default function TenantManagement() {
           </Form.Item>
         </Form>
       </Modal>
-    </Space>
+
+      <Modal
+        title={lifecycleTitle}
+        open={Boolean(lifecycleTarget)}
+        okText={lifecycleTitle || undefined}
+        okButtonProps={{ danger: lifecycleTarget === 'archived' || (lifecycleTarget === 'suspended' && detail?.status === 'active') }}
+        onOk={() => lifecycleForm.submit()}
+        confirmLoading={saving}
+        onCancel={() => { if (!saving) setLifecycleTarget(null); }}
+        destroyOnClose
+      >
+        <Typography.Paragraph>
+          {lifecycleTarget === 'active'
+            ? `${detail?.name ?? ''}的成员可以重新登录，系统将恢复邀请和密码重置。`
+            : detail?.status === 'archived'
+              ? `${detail.name}将从归档转为停用。成员仍无法登录，可在核对配置后恢复使用。`
+              : `${detail?.name ?? ''}的成员将无法登录，现有会话停止使用。业务数据和审计记录会保留。`}
+        </Typography.Paragraph>
+        <Form form={lifecycleForm} layout="vertical" onFinish={changeLifecycle} preserve={false}>
+          <Form.Item label="操作原因" name="reason" rules={[{ required: true, whitespace: true, message: '请填写操作原因' }]}>
+            <Input.TextArea rows={3} maxLength={500} />
+          </Form.Item>
+        </Form>
+      </Modal>
+    </div>
   );
 }
 
-function OverviewTab({ tenant, onEdit }: { tenant: PlatformTenantDetail; onEdit: () => void }) {
+function OverviewTab({ tenant, recentInvite, inviteAction, onCopy, onInvite, onResend, onLifecycle }: {
+  tenant: PlatformTenantDetail;
+  recentInvite?: PlatformTenantInvite;
+  inviteAction: number | null;
+  onCopy: (text: string) => void;
+  onInvite: () => void;
+  onResend: (inviteId: number) => void;
+  onLifecycle: (status: TenantStatus) => void;
+}) {
+  const invite = tenant.latestAdminInvite;
+  const inviteUrl = invite?.status === 'pending' && recentInvite?.id === invite.id ? recentInvite.inviteUrl : undefined;
+  const canResend = invite?.status === 'pending' || invite?.status === 'expired';
+  const adminNotice = invite?.status === 'expired' ? '管理员邀请已过期'
+    : invite?.status === 'revoked' ? '管理员邀请已撤销'
+    : invite?.status === 'accepted' ? '当前没有可用管理员' : onboardingLabel[tenant.onboardingStatus];
   return (
-    <Space direction="vertical" style={{ width: '100%' }} size={16}>
+    <div className="tenant-detail-overview">
       {tenant.status !== 'active' && (
         <Alert type="warning" showIcon message="租户当前不可用" description={tenant.suspendedReason || '停用或归档后用户无法登录，邀请和密码重置也会被禁止。'} />
       )}
-      <Descriptions bordered size="small" column={2}>
-        <Descriptions.Item label="租户名称">{tenant.name}</Descriptions.Item>
-        <Descriptions.Item label="租户标识">{tenant.slug}</Descriptions.Item>
-        <Descriptions.Item label="状态"><Tag color={statusColor[tenant.status]}>{statusLabel[tenant.status]}</Tag></Descriptions.Item>
-        <Descriptions.Item label="最近登录">{formatTime(tenant.lastLoginAt)}</Descriptions.Item>
-        <Descriptions.Item label="创建时间">{formatTime(tenant.createdAt)}</Descriptions.Item>
-        <Descriptions.Item label="更新时间">{formatTime(tenant.updatedAt)}</Descriptions.Item>
-        <Descriptions.Item label="停用原因" span={2}>{tenant.suspendedReason || '-'}</Descriptions.Item>
-      </Descriptions>
-      <Space wrap>
-        <UsageTag label="用户" used={tenant.usage?.users} limit={tenant.limits?.users} />
-        <UsageTag label="应用" used={tenant.usage?.applications} limit={tenant.limits?.applications} />
-        <UsageTag label="动态记录" used={tenant.usage?.dynamicRecords} limit={tenant.limits?.dynamicRecords} />
-        <Tag>表单 {tenant.usage?.forms ?? 0}</Tag>
-        <Tag>报表 {tenant.usage?.reports ?? 0}</Tag>
-        <Tag>审计 {tenant.usage?.auditLogs ?? 0}</Tag>
-      </Space>
-      <Button icon={<EditOutlined />} onClick={onEdit}>编辑租户配置</Button>
-    </Space>
+      {tenant.onboardingStatus !== 'ready' && (
+        <Alert
+          type={invite?.emailDelivered === false || invite?.status === 'expired' ? 'warning' : 'info'}
+          showIcon
+          message={adminNotice}
+          description={(
+            <Space direction="vertical" size={8}>
+              <Typography.Text>
+                {invite ? `${invite.email} · ${inviteStatusLabel[invite.status]}` : '发送邀请，让首位管理员激活账号并接手工作区。'}
+              </Typography.Text>
+              {invite?.status === 'pending' && (
+                <Typography.Text type="secondary">
+                  {invite.emailDelivered === false ? '邮件发送失败，可重发邀请。' : invite.emailDelivered ? '邀请邮件已发送。' : '邀请已生成。'}
+                  {invite.expiresAt && `有效至 ${formatTime(invite.expiresAt)}`}
+                </Typography.Text>
+              )}
+              {tenant.status === 'active' && (
+                <Space wrap>
+                  {canResend ? (
+                    <Button size="small" loading={inviteAction === invite.id} onClick={() => onResend(invite.id)}>重发邀请</Button>
+                  ) : <Button size="small" onClick={onInvite}>邀请管理员</Button>}
+                  {inviteUrl && <Button size="small" icon={<CopyOutlined />} onClick={() => onCopy(inviteUrl)}>复制邀请链接</Button>}
+                </Space>
+              )}
+            </Space>
+          )}
+        />
+      )}
+      <PropertyGroup title="状态与访问">
+        <dl className="tenant-detail-values">
+          <div><dt>可用状态</dt><dd><Tag color={statusColor[tenant.status]}>{statusLabel[tenant.status]}</Tag></dd></div>
+          <div><dt>开通进度</dt><dd><OnboardingTag tenant={tenant} /></dd></div>
+          <div><dt>登录入口</dt><dd>
+            <Space wrap size={6}>
+              <Typography.Link href={loginPath(tenant.slug)} target="_blank" rel="noopener noreferrer">打开登录页</Typography.Link>
+              <Button type="text" size="small" aria-label="复制租户登录入口" icon={<CopyOutlined />} onClick={() => onCopy(new URL(loginPath(tenant.slug), window.location.origin).href)} />
+            </Space>
+          </dd></div>
+          <div><dt>最近登录</dt><dd>{formatTime(tenant.lastLoginAt)}</dd></div>
+        </dl>
+        {tenant.id !== 1 && (
+          <div className="tenant-detail-group-body">
+            <Space wrap>
+              {tenant.status === 'active' && <Button danger onClick={() => onLifecycle('suspended')}>停用租户</Button>}
+              {tenant.status === 'suspended' && <Button onClick={() => onLifecycle('active')}>恢复使用</Button>}
+              {tenant.status === 'archived' ? <Button onClick={() => onLifecycle('suspended')}>取消归档</Button>
+                : <Button danger onClick={() => onLifecycle('archived')}>归档租户</Button>}
+            </Space>
+          </div>
+        )}
+      </PropertyGroup>
+      <PropertyGroup title="资源概况">
+        <dl className="tenant-overview-counts">
+          {tenantQuotas.map(({ key, label }) => <div key={key}><dt>{label}</dt><dd>{formatCount(tenant.usage?.[key] ?? 0)}</dd></div>)}
+          <div><dt>表单</dt><dd>{formatCount(tenant.usage?.forms ?? 0)}</dd></div>
+          <div><dt>报表</dt><dd>{formatCount(tenant.usage?.reports ?? 0)}</dd></div>
+        </dl>
+      </PropertyGroup>
+    </div>
   );
 }
 
-function ConfigTab({ tenant, onEdit }: { tenant: PlatformTenantDetail; onEdit: () => void }) {
+function TenantProfileGroup({ tenant, editing }: { tenant: PlatformTenantDetail; editing: boolean }) {
+  const brandName = typeof tenant.config?.brandName === 'string' ? tenant.config.brandName.trim() : '';
+  const language = typeof tenant.config?.defaultLanguage === 'string' ? tenant.config.defaultLanguage : '';
+  const languageLabel = tenantLanguages.find(({ value }) => value === language)?.label ?? language;
+
   return (
-    <Space direction="vertical" style={{ width: '100%' }} size={16}>
-      <Descriptions bordered size="small" column={2}>
-        <Descriptions.Item label="品牌名">{String(tenant.config?.brandName ?? '-')}</Descriptions.Item>
-        <Descriptions.Item label="默认语言">{String(tenant.config?.defaultLanguage ?? '-')}</Descriptions.Item>
-      </Descriptions>
-      <LimitProgress label="用户上限" used={tenant.usage?.users ?? 0} limit={tenant.limits?.users} />
-      <LimitProgress label="应用上限" used={tenant.usage?.applications ?? 0} limit={tenant.limits?.applications} />
-      <LimitProgress label="动态记录软上限" used={tenant.usage?.dynamicRecords ?? 0} limit={tenant.limits?.dynamicRecords} />
-      <Button type="primary" icon={<EditOutlined />} onClick={onEdit}>编辑配置与限额</Button>
-    </Space>
+    <PropertyGroup title="基本资料" section="profile">
+      {editing ? <><TenantNameField /><TenantProfileFields /></> : (
+        <dl className="tenant-detail-values">
+          <div><dt>租户名称</dt><dd>{tenant.name}</dd></div>
+          <div><dt>品牌名</dt><dd>{brandName || <span className="tenant-config-muted">未设置</span>}</dd></div>
+          <div><dt>默认语言</dt><dd>{languageLabel || <span className="tenant-config-muted">未设置</span>}</dd></div>
+        </dl>
+      )}
+    </PropertyGroup>
   );
 }
 
-function DomainsTab({ tenant, onEdit }: { tenant: PlatformTenantDetail; onEdit: () => void }) {
+function TenantLimitGroups({ tenant, editing }: { tenant: PlatformTenantDetail; editing: boolean }) {
   return (
-    <Space direction="vertical" style={{ width: '100%' }} size={16}>
-      {!tenant.domains?.length && <Alert type="warning" showIcon message="未绑定邮箱域名" description="该租户用户无法通过邮箱域名自动解析登录。" />}
-      <Space wrap>
-        {tenant.domains?.map((item) => <Tag key={item.id} icon={<LinkOutlined />} color={item.isPrimary ? 'blue' : 'default'}>{item.domain}</Tag>)}
-      </Space>
-      <Button icon={<EditOutlined />} onClick={onEdit}>编辑域名</Button>
-    </Space>
+    <>
+      {editing && (
+        <PropertyGroup title="资源限额" section="limits" hint="清空一项并保存可设为不限。调低限额会限制后续新增，已有数据仍可使用。">
+          {tenantQuotas.map(({ key, fieldLabel, max }) => (
+            <Form.Item key={key} label={fieldLabel} name={['limits', key]}>
+              <InputNumber min={1} max={max} precision={0} placeholder="不限" className="tenant-config-limit-input" />
+            </Form.Item>
+          ))}
+        </PropertyGroup>
+      )}
+      <PropertyGroup title={editing ? '当前用量与已生效上限' : '资源限额'}>
+        <ul className="tenant-config-quotas">
+          {tenantQuotas.map(({ key, label, icon: QuotaIcon }) => (
+            <li className="tenant-config-quota" key={key}>
+              <h4><QuotaIcon />{label}</h4>
+              <QuotaUsage label={label} used={tenant.usage?.[key] ?? 0} limit={tenantLimit(tenant, key)} />
+            </li>
+          ))}
+        </ul>
+      </PropertyGroup>
+    </>
   );
 }
 
-function InvitesTab({
-  tenant,
-  onCreate,
-  onRevoke,
-  onResend,
-}: {
-  tenant: PlatformTenantDetail;
-  onCreate: () => void;
-  onRevoke: (inviteId: number) => void;
-  onResend: (inviteId: number) => void;
-}) {
-  const disabled = tenant.status !== 'active';
+function QuotaUsage({ label, used, limit }: { label: string; used: number; limit?: number | null }) {
+  const remaining = typeof limit === 'number' ? limit - used : null;
+  const ratio = typeof limit === 'number' ? used / limit : null;
+  const status = remaining === null ? undefined : remaining <= 0 ? 'danger' : ratio !== null && ratio >= 0.8 ? 'warning' : undefined;
+  const statusText = status === 'danger' ? (remaining === 0 ? '已达上限' : '已超上限') : '接近上限';
+
   return (
-    <Space direction="vertical" style={{ width: '100%' }} size={12}>
-      {disabled && <Alert type="warning" showIcon message="租户不可用，不能创建或重发邀请。" />}
-      <Button type="primary" icon={<SendOutlined />} disabled={disabled} onClick={onCreate}>创建邀请</Button>
-      <Table
-        rowKey="id"
-        size="small"
-        dataSource={tenant.recentInvites || []}
-        columns={[
-          { title: '邮箱', dataIndex: 'email', ellipsis: true },
-          { title: '角色', dataIndex: 'role', width: 110 },
-          { title: '状态', dataIndex: 'status', width: 110, render: (value) => <Tag color={inviteStatusColor[value]}>{inviteStatusLabel[value] || value}</Tag> },
-          { title: '过期时间', dataIndex: 'expiresAt', width: 170, render: (value: string | null) => formatTime(value) },
-          { title: '创建时间', dataIndex: 'createdAt', width: 170, render: (value: string | null) => formatTime(value) },
-          {
-            title: '操作',
-            width: 150,
-            render: (_value, record: PlatformTenantInviteItem) => (
-              <Space size={6}>
-                <Button size="small" disabled={disabled || record.status === 'accepted'} onClick={() => onResend(record.id)}>重发</Button>
-                <Popconfirm title="确定撤销该邀请？" onConfirm={() => onRevoke(record.id)}>
-                  <Button size="small" danger disabled={record.status !== 'pending'}>撤销</Button>
-                </Popconfirm>
-              </Space>
-            ),
-          },
-        ]}
-      />
-    </Space>
+    <>
+      <dl className="tenant-config-figures">
+        <div><dt>已使用</dt><dd className="ui-num">{formatCount(used)}</dd></div>
+        <div><dt>上限</dt><dd className={typeof limit === 'number' ? 'ui-num' : undefined}>
+          {typeof limit === 'number' ? formatCount(limit) : limit === null ? '不限' : '按平台默认'}
+        </dd></div>
+      </dl>
+      {remaining !== null && ratio !== null && (
+        <div className="tenant-config-meter" data-status={status}>
+          <div className="tenant-config-meter-caption">
+            <span>{remaining < 0 ? `超出 ${formatCount(-remaining)}` : `剩余 ${formatCount(remaining)}`}</span>
+            {status && <span className="tenant-config-status">{statusText}</span>}
+          </div>
+          <Progress
+            aria-label={`${label}限额使用率`}
+            percent={Math.min(100, Math.floor(ratio * 100))}
+            showInfo={false}
+            size={['100%', 4]}
+            strokeColor={status ? `var(--canon-${status})` : 'var(--canon-info)'}
+            trailColor="var(--canon-fill)"
+          />
+        </div>
+      )}
+    </>
   );
 }
 
-function UsersTab({ tenant, onReset }: { tenant: PlatformTenantDetail; onReset: (userId: number) => void }) {
-  const disabled = tenant.status !== 'active';
+function TenantDomainGroup({ tenant, editing }: { tenant: PlatformTenantDetail; editing: boolean }) {
   return (
-    <Space direction="vertical" style={{ width: '100%' }} size={12}>
-      {disabled && <Alert type="warning" showIcon message="租户不可用，不能生成密码重置链接。" />}
-      <Table
-        rowKey="id"
-        size="small"
-        dataSource={tenant.users || []}
-        columns={[
-          { title: '用户', dataIndex: 'displayName', render: (_value, record: PlatformTenantUserSummary) => record.displayName || record.username },
-          { title: '邮箱', dataIndex: 'email', ellipsis: true },
-          { title: '角色', render: (_value, record: PlatformTenantUserSummary) => <Space wrap>{record.isAdmin && <Tag color="gold">管理员</Tag>}{record.roles?.map((role) => <Tag key={role.id}>{role.label}</Tag>)}</Space> },
-          { title: '状态', width: 110, render: (_value, record: PlatformTenantUserSummary) => record.isActive ? <Tag color="green">启用</Tag> : <Tag>停用</Tag> },
-          { title: '最近登录', dataIndex: 'lastLoginAt', width: 170, render: (value: string | null) => formatTime(value) },
-          {
-            title: '操作',
-            width: 130,
-            render: (_value, record: PlatformTenantUserSummary) => (
-              <Button size="small" icon={<SafetyCertificateOutlined />} disabled={disabled || !record.isActive || !record.email} onClick={() => onReset(record.id)}>重置密码</Button>
-            ),
-          },
-        ]}
-      />
-    </Space>
+    <PropertyGroup title="邮箱域名" section="domains" className="tenant-properties-stacked">
+      {editing ? <TenantDomainField /> : (
+        <div className="tenant-detail-group-body">
+          {tenant.domains?.length ? (
+            <Space wrap>
+              {tenant.domains.map((item) => <Tag key={item.id} icon={<LinkOutlined />} color={item.isPrimary ? 'blue' : 'default'}>{item.domain}</Tag>)}
+            </Space>
+          ) : <p className="tenant-config-muted tenant-domain-empty">未绑定。成员可通过租户专属入口登录。</p>}
+        </div>
+      )}
+    </PropertyGroup>
   );
 }
 
-function AuditTab({ tenant }: { tenant: PlatformTenantDetail }) {
+function TenantNameField() {
   return (
-    <Table
-      rowKey="id"
-      size="small"
-      dataSource={tenant.recentAuditLogs || []}
-      columns={[
-        { title: '时间', dataIndex: 'timestamp', width: 170, render: (value: string | null) => formatTime(value) },
-        { title: '动作', dataIndex: 'action', width: 180 },
-        { title: '资源', dataIndex: 'resourceType', width: 160 },
-        { title: '摘要', dataIndex: 'newValues', ellipsis: true },
-      ]}
-    />
+    <Form.Item label="租户名称" name="name" rules={[{ required: true, whitespace: true, message: '请输入租户名称' }]}>
+      <Input maxLength={200} placeholder="例如华东精密制造" />
+    </Form.Item>
   );
 }
 
-function UsageTag({ label, used, limit }: { label: string; used?: number; limit?: unknown }) {
-  const displayLimit = limit === null || limit === undefined ? '不限' : String(limit);
-  return <Tag>{label} {used ?? 0}/{displayLimit}</Tag>;
-}
-
-function LimitProgress({ label, used, limit }: { label: string; used: number; limit?: unknown }) {
-  if (limit === null || limit === undefined) {
-    return <Progress percent={0} format={() => `${label}: ${used}/不限`} />;
-  }
-  const numericLimit = Number(limit);
-  const percent = numericLimit > 0 ? Math.round((used / numericLimit) * 100) : 0;
-  const status = percent >= 100 ? 'exception' : percent >= 80 ? 'normal' : 'success';
-  return <Progress percent={Math.min(percent, 100)} status={status} format={() => `${label}: ${used}/${numericLimit}`} />;
-}
-
-function TenantForm({
-  form,
-  includeSlug = false,
-  includeAdminEmail = false,
-  includeStatus = false,
-}: {
-  form: ReturnType<typeof Form.useForm>[0];
-  includeSlug?: boolean;
-  includeAdminEmail?: boolean;
-  includeStatus?: boolean;
-}) {
+function TenantDomainField() {
   return (
-    <Form form={form} layout="vertical">
-      <Form.Item label="租户名称" name="name" rules={[{ required: true, message: '请输入租户名称' }]}>
-        <Input placeholder="例如：华东制造事业部" />
+    <Form.Item label="邮箱域名" name="domains" extra="选填。配置后可按邮箱域名识别租户，多个域名用换行或逗号分隔。">
+      <Input.TextArea rows={2} placeholder="example.com" />
+    </Form.Item>
+  );
+}
+
+function TenantProfileFields() {
+  return (
+    <>
+      <Form.Item label="品牌名" name="config_brandName">
+        <Input placeholder="ManuFoundry" />
       </Form.Item>
-      {includeSlug && (
+      <Form.Item label="默认语言" name="config_defaultLanguage">
+        <Select options={tenantLanguages} placeholder="选择默认语言" />
+      </Form.Item>
+    </>
+  );
+}
+
+function TenantCreateForm({
+  form,
+  onFinish,
+  onValuesChange,
+}: {
+  form: FormInstance<TenantFormValues>;
+  onFinish: (values: TenantFormValues) => void;
+  onValuesChange: (changes: Partial<TenantFormValues>) => void;
+}) {
+  return (
+    <Form
+      form={form}
+      layout="vertical"
+      onFinish={onFinish}
+      onValuesChange={onValuesChange}
+      scrollToFirstError={{ focus: true, block: 'nearest' }}
+    >
+      <section aria-labelledby="tenant-create-workspace">
+        <h3 className="tenant-create-section-title" id="tenant-create-workspace">工作区信息</h3>
+        <div className="tenant-create-workspace-fields">
+          <TenantNameField />
+          <Form.Item
+            label="租户标识"
+            name="slug"
+            extra="用于专属登录地址，创建前可修改。"
+            rules={[
+              { required: true, message: '请输入租户标识' },
+              { pattern: /^[a-z0-9]+(?:-[a-z0-9]+)*$/, message: '请使用小写字母、数字或单个连字符分隔' },
+            ]}
+          >
+            <Input maxLength={100} placeholder="east-manufacturing" />
+          </Form.Item>
+        </div>
+      </section>
+      <section className="tenant-create-invitation" aria-labelledby="tenant-create-invitation">
+        <div>
+          <h3 className="tenant-create-section-title" id="tenant-create-invitation"><MailOutlined /> 管理员邀请</h3>
+          <p id="tenant-create-invitation-description">首位管理员收到邮件后，自行设置密码并激活账号。</p>
+        </div>
         <Form.Item
-          label="租户标识"
-          name="slug"
+          label="首位管理员邮箱"
+          name="admin_email"
           rules={[
-            { required: true, message: '请输入租户标识' },
-            { pattern: /^[a-z0-9-]+$/, message: '仅支持小写字母、数字和中划线' },
+            { required: true, whitespace: true, message: '请输入首位管理员邮箱' },
+            { type: 'email', transform: (value) => value?.trim(), message: '请输入有效邮箱' },
           ]}
         >
-          <Input placeholder="east-manufacturing" />
+          <Input type="email" autoComplete="off" placeholder="admin@example.com" aria-describedby="tenant-create-invitation-description" />
         </Form.Item>
-      )}
-      {includeStatus && (
-        <Form.Item label="状态" name="status" rules={[{ required: true }]}>
-          <Select
-            options={[
-              { label: '启用', value: 'active' },
-              { label: '停用', value: 'suspended' },
-              { label: '归档', value: 'archived' },
-            ]}
-          />
-        </Form.Item>
-      )}
-      <Form.Item label="邮箱域名" name="domains" tooltip="支持逗号、空格或换行分隔；为空时该租户不能通过邮箱域名自动登录。">
-        <Input.TextArea rows={3} placeholder="example.com&#10;factory.example.com" />
-      </Form.Item>
-      {includeAdminEmail && (
-        <Form.Item label="首个管理员邮箱" name="admin_email" rules={[{ type: 'email', message: '请输入有效邮箱' }]}>
-          <Input placeholder="admin@example.com" />
-        </Form.Item>
-      )}
-      {includeStatus && (
-        <Form.Item label="停用/归档原因" name="suspended_reason">
-          <Input.TextArea rows={2} placeholder="停用或归档时必填" />
-        </Form.Item>
-      )}
-      <Space wrap align="start" style={{ width: '100%' }}>
-        <Form.Item label="品牌名" name="config_brandName">
-          <Input style={{ width: 220 }} placeholder="ManuFoundry" />
-        </Form.Item>
-        <Form.Item label="默认语言" name="config_defaultLanguage">
-          <Select
-            style={{ width: 160 }}
-            options={[
-              { label: '简体中文', value: 'zh-CN' },
-              { label: 'English', value: 'en-US' },
-            ]}
-          />
-        </Form.Item>
-        <Form.Item label="用户上限" name="limit_users" tooltip="留空表示保持/不限额；输入数字必须大于 0。">
-          <InputNumber min={1} max={100000} style={{ width: 140 }} />
-        </Form.Item>
-        <Form.Item label="应用上限" name="limit_applications">
-          <InputNumber min={1} max={10000} style={{ width: 140 }} />
-        </Form.Item>
-        <Form.Item label="动态记录软上限" name="limit_dynamicRecords">
-          <InputNumber min={1} max={100000000} style={{ width: 160 }} />
-        </Form.Item>
-      </Space>
+      </section>
+      <Collapse className="tenant-create-advanced" items={[{
+        key: 'advanced',
+        label: <span className="tenant-create-advanced-label">高级设置 <span>域名、品牌与语言</span></span>,
+        forceRender: true,
+        children: <><TenantDomainField /><div className="tenant-create-options"><TenantProfileFields /></div></>,
+      }]} />
     </Form>
   );
 }

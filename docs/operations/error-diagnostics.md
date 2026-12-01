@@ -28,6 +28,7 @@
 | 遇到的情况 | 可以查的错误码 |
 | --- | --- |
 | 登录失效、没权限、找不到页面或数据 | `HTTP_401`、`HTTP_403`、`HTTP_404` |
+| 登录后要求先修改密码，或提交时提示当前密码不正确 | `AUTH_PASSWORD_CHANGE_REQUIRED`（403）、`AUTH_CURRENT_PASSWORD_INCORRECT`（401） |
 | 表单校验、版本冲突、附件过大、频率受限 | `HTTP_400`、`HTTP_422`、`HTTP_409`、`HTTP_413`、`HTTP_429` |
 | 后端异常、上游故障、服务不可用 | `HTTP_500`、`HTTP_502`、`HTTP_503`、`HTTP_504` |
 | Windows 本地后端启动时提示 Python 文件含空字节 | `BACKEND_SOURCE_NULL_BYTES`，见下方启动排查。 |
@@ -54,6 +55,10 @@
 | 浏览器断网、等待超时或后端响应发送中断 | `CLIENT_NETWORK_ERROR`、`CLIENT_TIMEOUT`、`RESPONSE_INTERRUPTED` |
 
 `/health` 检查进程能否响应，`/api/v1/system/readiness` 用来查看数据库、迁移等依赖状态。写入操作出现超时或断连时，先查询原操作结果，再决定是否重新提交。
+
+### 登录后要求先修改密码
+
+账号被标记为强制改密时，仍可读取自己的账号信息、提交改密或退出。业务请求会返回 `AUTH_PASSWORD_CHANGE_REQUIRED`。使用当前密码设置符合策略的新密码，提交成功后再访问工作区。忘记当前密码时，可通过登录页的「忘记密码」申请重置，或联系租户管理员。
 
 ### 编辑器的列表配置与画布不同步
 

@@ -7,7 +7,7 @@ import {
   ArrowRightOutlined, BellOutlined, CheckOutlined, ClockCircleOutlined, FormOutlined, AppstoreOutlined,
   ReloadOutlined, SearchOutlined, StarFilled, StarOutlined,
 } from '@/components/Icon/ant';
-import { Alert, Button, Drawer, Empty, Input, Segmented, Skeleton, Tooltip, message } from 'antd';
+import { Alert, Button, Drawer, Empty, Input, Segmented, Skeleton, Space, Tooltip, message } from 'antd';
 import { useNavigate } from 'react-router-dom';
 import { wfListBusinessItems } from '@/services/api';
 import { useAuthStore } from '@/stores/authStore';
@@ -36,7 +36,7 @@ const itemLabel = (item: WorkspaceItem) => item.form?.name || item.application?.
 const displayNode = (item: WorkspaceItem) => item.current_node && !/^[\s?？—-]+$/.test(item.current_node) && !['表单记录', '流程中'].includes(item.current_node) ? item.current_node : '';
 const itemDate = (item: WorkspaceItem) => formatServerShortDateTime(item.updated_at || item.created_at, '更新时间未知');
 
-function WorkspaceContent({pageCode}: {pageCode?: string}) {
+function WorkspaceContent({ pageCode, showTenantSetup }: { pageCode?: string; showTenantSetup?: boolean }) {
   const navigate = useNavigate();
   const user = useAuthStore(state => state.user);
   const scope = `${user?.tenant_id ?? 'default'}:${user?.id ?? 'anonymous'}`;
@@ -205,6 +205,17 @@ forms: (<section className="wh-panel wh-forms-panel" aria-labelledby="wh-forms-t
   const renderWorkspaceWidget = (widget: PageWidget) => <div className="workspace-home wh-canvas-module">{loadError && <Alert type="warning" message="工作台数据加载失败" action={<Button onClick={() => void loadWorkbench()}>重试</Button>} />}{!hasData && refreshing ? <Skeleton active /> : modules[widget.workspaceModule || 'overview']}</div>;
   return <div className="workspace-canvas-home">
     <header className="wh-canvas-intro"><div><h1>工作台</h1></div><Tooltip title="刷新工作台数据"><Button type="text" icon={<ReloadOutlined />} loading={refreshing} onClick={() => void loadWorkbench()} aria-label="刷新工作台数据" /></Tooltip></header>
+    {showTenantSetup && (
+      <Alert type="info" showIcon message="设置工作区" description={(
+        <Space direction="vertical" size={8}>
+          <span>工作区还没有已发布的应用。可以先配置应用或添加成员。</span>
+          <Space wrap>
+            <Button type="primary" onClick={() => navigate('/studio/applications')}>配置应用</Button>
+            <Button onClick={() => navigate('/admin/identity?tab=users')}>添加成员</Button>
+          </Space>
+        </Space>
+      )} />
+    )}
     {pageCode ? <ComponentPages pageCode={pageCode} workspace renderWorkspaceWidget={renderWorkspaceWidget} /> : <div className="workspace-home wh-page"><header className="wh-intro"><div><h1>我的工作台</h1><p>处理待办，查看工作进展。</p></div></header><div className="wh-custom-grid wh-custom-two">{Object.entries(modules).map(([key,node]) => <div key={key}>{node}</div>)}</div></div>}
     <Drawer title="近 7 日工作动态" open={activityOpen} onClose={() => setActivityOpen(false)} width={680} rootClassName="wh-activity-drawer">
       <p className="wh-catalog-copy">近 7 天有更新的记录 · 按最近更新时间排序，同一记录仅计一次。</p>
@@ -214,7 +225,7 @@ forms: (<section className="wh-panel wh-forms-panel" aria-labelledby="wh-forms-t
   </div>;
 }
 
-export default function WorkspacePage() {
+export default function WorkspacePage({ showTenantSetup }: { showTenantSetup?: boolean }) {
   const user = useAuthStore(state => state.user);
   const identity = user ? user.tenant_id + ':' + user.id + ':' + user.is_admin : '';
   const [binding, setBinding] = useState<{identity: string; code?: string}>();
@@ -233,5 +244,5 @@ export default function WorkspacePage() {
   }, [identity, attempt]);
   if (error) return <Alert type="error" showIcon message={error} action={<Button onClick={() => setAttempt(value => value + 1)}>重试</Button>} />;
   if (!binding || binding.identity !== identity) return <Skeleton active />;
-  return <WorkspaceContent key={identity} pageCode={binding.code} />;
+  return <WorkspaceContent key={identity} pageCode={binding.code} showTenantSetup={showTenantSetup} />;
 }

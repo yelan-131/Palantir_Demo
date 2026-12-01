@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { reportApiFailure, streamHttpError } from './errorDiagnostics';
+import type { UserInfo } from '../stores/authStore';
 
 const apiBaseURL = import.meta.env.VITE_API_BASE_URL || '/api/v1';
 
@@ -290,11 +291,24 @@ api.interceptors.response.use(
   (resp) => resp,
   (err) => {
     const status = err?.response?.status;
-    if (status === 401) {
+    const errorCode = err?.response?.headers?.['x-error-code'];
+    const handlesAuthFailure = [
+      '/auth/login',
+      '/auth/logout',
+      '/auth/invite/accept',
+      '/auth/invite/preview',
+      '/auth/password-reset/request',
+      '/auth/password-reset/confirm',
+      '/auth/oidc/login-url',
+    ].includes(err.config?.url)
+      || (err.config?.url === '/auth/change-password' && errorCode === 'AUTH_CURRENT_PASSWORD_INCORRECT');
+    if (status === 403 && errorCode === 'AUTH_PASSWORD_CHANGE_REQUIRED' && window.location.pathname !== '/change-password') {
+      window.location.replace('/change-password');
+    }
+    if (status === 401 && !handlesAuthFailure) {
       localStorage.removeItem('mf_token');
       localStorage.removeItem('mf_user');
-      // Avoid redirect loop on the login page itself
-      if (!window.location.pathname.startsWith('/login')) {
+      if (!['/login', '/invite/accept', '/password-reset'].includes(window.location.pathname)) {
         window.location.href = '/login';
       }
     }
@@ -857,10 +871,26 @@ export const adminUpdateApplicationBindings = (id: number, data: Record<string, 
 
 export const authLogin = (username: string, password: string) =>
   api.post('/auth/login', { username, password });
-export const authLoginWithMfa = (username: string, password: string, mfaCode?: string) =>
-  api.post('/auth/login', { username, password, mfa_code: mfaCode });
-export const authLogout = () => api.post('/auth/logout');
-export const authMe = () => api.get('/auth/me');
+export const authLoginWithMfa = (username: string, password: string, mfaCode?: string, tenantSlug?: string) =>
+  api.post('/auth/login', { username, password, mfa_code: mfaCode, tenant_slug: tenantSlug });
+export const authLogout = () => api.post('/auth/logout', undefined, { timeout: 5000 });
+export const authMe = () => api.get<UserInfo>('/auth/me');
+export const changeAuthPassword = (oldPassword: string, newPassword: string) =>
+  api.post<{ ok: boolean }>('/auth/change-password', { old_password: oldPassword, new_password: newPassword });
+export interface TenantInvitePreview {
+  tenantName: string;
+  tenantSlug: string;
+  email: string;
+  expiresAt: string;
+}
+export const previewTenantInvite = (token: string, signal?: AbortSignal) =>
+  api.post<{ data: TenantInvitePreview }>('/auth/invite/preview', { token }, { signal });
+export const acceptTenantInvite = (token: string, password: string) =>
+  api.post<{ token: string; user: UserInfo }>('/auth/invite/accept', { token, password });
+export const requestAuthPasswordReset = (email: string, tenantSlug?: string) =>
+  api.post('/auth/password-reset/request', { email, tenant_slug: tenantSlug });
+export const confirmAuthPasswordReset = (token: string, password: string) =>
+  api.post<{ ok: boolean; data?: { tenantSlug?: string } }>('/auth/password-reset/confirm', { token, new_password: password });
 export const getOidcConfig = () => api.get('/auth/oidc/config');
 export const getOidcLoginUrl = (redirectUri?: string, options?: { tenantId?: number; tenantSlug?: string; loginHint?: string }) =>
   api.post('/auth/oidc/login-url', {
@@ -882,6 +912,9 @@ export const adminRevokeSession = (sessionId: string) => api.post(`/admin/sessio
 export const adminListOrgUnits = () => api.get('/admin/org-units');
 export const adminCreateOrgUnit = (data: Record<string, unknown>) => api.post('/admin/org-units', data);
 export const adminUpdateOrgUnit = (id: number, data: Record<string, unknown>) => api.put(`/admin/org-units/${id}`, data);
+export type OrgMovePlacement = 'before' | 'inside' | 'after';
+export const adminMoveOrgUnit = (id: number, targetId: number, placement: OrgMovePlacement) =>
+  api.post(`/admin/org-units/${id}/move`, { target_id: targetId, placement });
 export const adminDeleteOrgUnit = (id: number) => api.delete(`/admin/org-units/${id}`);
 export const adminListRoles = () => api.get('/admin/roles');
 export const adminCreateRole = (data: Record<string, unknown>) => api.post('/admin/roles', data);
@@ -916,7 +949,7 @@ export interface PlatformTenantInvite {
   id: number;
   email: string;
   role: string;
-  inviteUrl: string;
+  inviteUrl?: string;
   emailDelivered?: boolean;
 }
 
@@ -933,6 +966,7 @@ export interface PlatformTenantInviteItem {
   invitedBy?: number | null;
   userId?: number | null;
   replacedByInviteId?: number | null;
+  emailDelivered?: boolean | null;
 }
 
 export interface PlatformTenantUserSummary {
@@ -964,8 +998,10 @@ export interface PlatformTenantItem {
   name: string;
   slug: string;
   status: TenantStatus;
+  onboardingStatus: 'uninvited' | 'pending' | 'ready';
   config?: Record<string, unknown>;
   limits?: Record<string, unknown>;
+  effectiveLimits?: Record<'users' | 'applications' | 'dynamicRecords', number | null>;
   domains?: PlatformTenantDomain[];
   usage?: PlatformTenantUsage;
   suspendedReason?: string | null;
@@ -980,6 +1016,7 @@ export interface PlatformTenantItem {
 }
 
 export interface PlatformTenantDetail extends PlatformTenantItem {
+  latestAdminInvite?: PlatformTenantInviteItem | null;
   adminUsers?: PlatformTenantUserSummary[];
   users?: PlatformTenantUserSummary[];
   recentInvites?: PlatformTenantInviteItem[];
@@ -990,7 +1027,7 @@ export interface PlatformTenantCreatePayload {
   name: string;
   slug: string;
   domains?: string[];
-  admin_email?: string;
+  admin_email: string;
   config?: Record<string, unknown>;
   limits?: Record<string, unknown>;
 }
@@ -1028,6 +1065,8 @@ export const platformCreateTenantPasswordReset = (tenantId: number, userId: numb
 
 // Audit Logs
 export const listAuditLogs = (params?: Record<string, unknown>) => api.get('/admin/audit-logs', { params });
+export const listAuditDetails = (eventId: number, page: number, pageSize: number) =>
+  api.get(`/admin/audit-logs/${eventId}/details`, { params: { page, page_size: pageSize } });
 
 // Workflow (Phase 3)
 export const wfListDefinitions = () => api.get('/workflow/definitions');

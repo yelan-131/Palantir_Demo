@@ -4,9 +4,12 @@ import {resolvePresentation} from './presentation';
 import InspectorTabs from '@/components/PropertyInspector/InspectorTabs';
 import ToolbarGroups, {PropertySubgroup} from './ToolbarGroups';
 import OptionPicker from '@/components/OptionPicker';
-import type {AddableWidgetType} from './componentOperations';
+import {listWidgets, type WidgetType} from './widgetRegistry';
 import BusinessProperties from './BusinessProperties';
 import FilterSchemes from './FilterSchemes';
+import MetricCalculationEditor from './MetricCalculationEditor';
+import MetricTrial, {type MetricTrialContext} from './MetricTrial';
+import SharedMetricPicker from './SharedMetricPicker';
 import {useListConfigurationPreview} from './ListConfigurationPreview';
 import type {ViewConfig} from '@/utils/viewConfig';
 import React, {useLayoutEffect, useRef, useState} from 'react';
@@ -23,6 +26,7 @@ import '../AppPrograms/analytics-editor-panel.css';
 export type Panel = 'widget' | 'style' | 'filters' | 'add' | 'compatibility';
 export type BusinessTab = 'form' | 'flow';
 export type WidgetTab = 'basic' | 'data' | BusinessTab;
+export type PropertyTarget = {section:'appearance'|'interaction'|'filter-targets'|'global-filters'|'add-filter'};
 type SourceChangeRequest = {widgetId:string;formId:number;filterTargets?:string[]};
 const textAlignmentOptions = [
   {value:'left',label:'左对齐'},
@@ -43,12 +47,13 @@ export function pageSections(hasDefaultSource:boolean): Array<{key: Panel; label
   items.push({key:'add',label:'添加组件',icon:<PlusOutlined />});
   return items;
 }
-export const componentTypes = [
-  {type:'record-list' as AddableWidgetType,label:'业务列表',description:'分页、录入、详情和审批',icon:<TableOutlined />},
-  {type:'metric' as AddableWidgetType,label:'指标卡',description:'展示记录数或数值汇总',icon:<NumberOutlined />},
-  {type:'chart' as AddableWidgetType,label:'分组图表',description:'柱状、折线、环形图和排行',icon:<BarChartOutlined />},
-  {type:'record-filter' as AddableWidgetType,label:'联动筛选',description:'一组查询条件控制多个同源组件',icon:<FilterOutlined />},
-];
+const componentIcons = {
+  table: TableOutlined,
+  number: NumberOutlined,
+  chart: BarChartOutlined,
+  filter: FilterOutlined,
+  database: DatabaseOutlined,
+};
 
 interface Props {
   workspace?: boolean;
@@ -56,10 +61,11 @@ interface Props {
   tab: WidgetTab;
   definition: PageDefinition;
   selected?: string;
-  propertyTarget?: {section:'appearance'|'interaction'};
+  propertyTarget?: PropertyTarget;
   fields: PlatformFormField[];
   forms: PlatformForm[];
   publishedSource?: {form?:PlatformForm; error?:string};
+  metricTrial?: MetricTrialContext;
   roles: Array<{id:number;name:string;label?:string}>;
   disabled: boolean;
   sourceOpen: boolean;
@@ -74,7 +80,7 @@ interface Props {
   onSelect: (id: string) => void;
   readWidgetSize: (id: string, axis: 'width' | 'height') => number | undefined;
   onChange: (definition: PageDefinition) => void;
-  onAdd: (type: AddableWidgetType) => void;
+  onAdd: (type: WidgetType) => void;
   onBusiness: (tab: BusinessTab) => void;
   onClose: () => void;
   headerStatus?: React.ReactNode;
@@ -84,6 +90,7 @@ interface Props {
 
 export default function Inspector(props: Props) {
   const {panel:requestedPanel,tab:requestedTab,definition,fields,forms,roles,disabled,sourceOpen,onPanel,onTab,onChange,onAdd,onSelect,propertyTarget} = props;
+  const componentTypes = listWidgets(props.workspace);
   const hasPageSource = definition.sourceFormId != null;
   const hasLegacySource = hasPageSource || props.savedPageSource;
   const hasLegacyAccess = Boolean(definition.roleIds?.length) || props.savedPageAccess;
@@ -104,22 +111,23 @@ export default function Inspector(props: Props) {
   },[panelKey]);
   useLayoutEffect(()=>{
     const body = panelBody.current;
-    if (!body || panel !== 'widget' || tab !== 'basic' || !propertyTarget || visitedTarget.current === propertyTarget) return;
+    if (!body || !propertyTarget || visitedTarget.current === propertyTarget) return;
     const match = body.querySelector<HTMLElement>(`[data-property-section="${propertyTarget.section}"]`);
-    const group = match instanceof HTMLDetailsElement ? match : match?.querySelector('details');
-    if (!group) return;
+    if (!match) return;
+    const group = match instanceof HTMLDetailsElement ? match : match.querySelector('details');
+    const target = group ?? match;
     visitedTarget.current = propertyTarget;
-    group.open = true;
-    body.scrollTop += group.getBoundingClientRect().top - body.getBoundingClientRect().top;
-    group.querySelector('summary')?.focus({preventScroll:true});
-  },[panelKey,panel,tab,propertyTarget]);
+    if (group) group.open = true;
+    body.scrollTop += target.getBoundingClientRect().top - body.getBoundingClientRect().top;
+    (group?.querySelector('summary') ?? target).focus({preventScroll:true});
+  },[panelKey,propertyTarget]);
   const options = fields.map(field => ({label:field.label,value:field.field_name}));
   const sourceView = forms.find(form => form.id === (panel === 'widget' ? widgetSourceId(definition, widget) : definition.sourceFormId))?.config?.viewConfig as ViewConfig | undefined;
   const publishedForm = props.publishedSource?.form;
+  const publishedMetricSource = publishedForm?.status === 'published' ? publishedForm : undefined;
   const publishedView = publishedForm?.config?.viewConfig as ViewConfig | undefined;
   const listActionsView = publishedForm ? publishedView?.tabs?.[0] ?? publishedView : sourceView;
   const publishedFields = publishedForm?.fields?.filter(field=>!field.archived) ?? [];
-  const numeric = fields.filter(field => /^(int|integer|float|decimal|number)$/.test(field.field_type)).map(field => ({label:field.label,value:field.field_name}));
   const update = (value: Partial<PageWidget>) => widget && onChange({...definition,widgets:definition.widgets.map(item=>item.id===widget.id?{...item,...value}:item)});
   const fixedWidth = widget?.customWidth != null;
   const fixedHeight = widget?.customHeight != null;
@@ -138,7 +146,6 @@ export default function Inspector(props: Props) {
   const updateStyle = (value: Partial<NonNullable<PageDefinition['style']>>) => onChange({...definition,style:{...definition.style,...value}});
   const statistical = widget?.type === 'chart' || widget?.type === 'metric';
   const seriesChart = widget?.type === 'chart' && widget.chartType !== 'rank-table';
-  const formulaActive = Boolean(widget?.expression || widget?.sharedMetricId);
   const filterSourceId = widget?.type==='record-filter' ? widgetSourceId(definition, widget) : undefined;
   const filterTargets = widget?.type==='record-filter' ? sharedFilterTargetOptions(definition,widget) : [];
   const linkedFilterTargets = filterTargets.filter(item=>widget?.targetWidgetIds?.includes(item.id)&&widgetSourceId(definition,item)===filterSourceId);
@@ -203,12 +210,62 @@ export default function Inspector(props: Props) {
       options={[{value:'inherit',label:'跟随页面主题'},...Object.keys(widgetPalettes).map(value=>({value,label:paletteNames[value as keyof typeof paletteNames]}))]}
       onChange={value=>patchAppearance({palette:value==='inherit'?undefined:value as keyof typeof paletteNames})} />
   </PropertyRow>;
+  const renderMetricSections = (calculation: React.ReactNode, candidate?: Partial<PageWidget> | null) => {
+    if (!widget) return null;
+    const format = widget.format ?? 'number';
+    const percent = format === 'percent';
+    const card = widget.type === 'metric';
+    const displayDisabled = disabled || sourceOpen;
+    const locked = displayDisabled || Boolean(widget.sharedMetricId);
+    const trial = props.metricTrial;
+    return <>
+      <PropertyGroup title="指标口径">{calculation}</PropertyGroup>
+      {widget.type==='chart' && <PropertyGroup title="分组">
+        <PropertyRow label="分组字段"><Select showSearch optionFilterProp="label" value={widget.dimension}
+          disabled={displayDisabled||!publishedMetricSource} placeholder="选择分组字段"
+          options={publishedMetricSource ? publishedFields.map(field=>({value:field.field_name,label:field.label})) : []}
+          onChange={dimension=>update({dimension})} /></PropertyRow>
+      </PropertyGroup>}
+      <PropertyGroup title="数值展示" hint={widget.sharedMetricId ? '显示格式沿用共享指标的发布版本。小数位和进度条仅作用于此组件。' : undefined}>
+        <PropertyRow label="显示格式" hint={percent ? '公式返回比例，例如 0.9412 显示为 94.12%。' : undefined}>
+          <Select<NonNullable<PageWidget['format']>> value={format} disabled={locked}
+            options={[{label:'数值',value:'number'},{label:'百分比',value:'percent'},{label:'金额（¥）',value:'currency'},{label:'时长（秒）',value:'duration'}]}
+            onChange={value=>update({format:value})} />
+        </PropertyRow>
+        {percent && <PropertyRow label="小数位">
+          <Select<number|'auto'> value={widget.decimalPlaces ?? 'auto'} disabled={displayDisabled}
+            options={[{label:'自动（最多 2 位）',value:'auto' as const},...[0,1,2,3,4].map(value=>({label:`${value} 位`,value}))]}
+            onChange={value=>update({decimalPlaces:value==='auto'?null:value})} />
+        </PropertyRow>}
+        {percent && card && <>
+          <PropertyRow label="呈现方式">
+            <Select<NonNullable<PageWidget['percentDisplay']>> value={widget.percentDisplay ?? 'number'} disabled={displayDisabled}
+              options={[{label:'仅数字',value:'number'},{label:'数字与进度条',value:'progress'}]}
+              onChange={percentDisplay=>update({percentDisplay})} />
+          </PropertyRow>
+          {widget.percentDisplay==='progress' && <PropertyRow label="进度目标" hint="进度条在达到目标时填满。留空使用 100%。">
+            <InputNumber<number> min={0.01} max={10000} precision={2} suffix="%" placeholder="100" value={widget.percentTarget ?? null}
+              disabled={displayDisabled} onChange={percentTarget=>update({percentTarget})} />
+          </PropertyRow>}
+        </>}
+        {format==='number' && <PropertyRow label="显示单位"><Input value={widget.unit} disabled={locked}
+          maxLength={30} placeholder="如件、万元" onChange={event=>update({unit:event.target.value})} /></PropertyRow>}
+        {card && <PropertyRow label="阈值颜色" hint={percent ? '阈值按显示的百分比比较。' : undefined}>
+          <Input value={widget.threshold} disabled={locked} maxLength={200} placeholder={percent?'如绿色 >= 95%':'如红色 > 100'}
+            onChange={event=>update({threshold:event.target.value})} />
+        </PropertyRow>}
+      </PropertyGroup>
+      {trial && candidate !== undefined && <PropertyGroup title="试算与预览">
+        <MetricTrial widget={widget} candidate={candidate} context={trial} disabled={displayDisabled} />
+      </PropertyGroup>}
+    </>;
+  };
   let content: React.ReactNode;
   if (panel === 'widget' && (tab === 'form' || tab === 'flow')) content = <div className="component-source-properties form-designer-embedded" ref={props.sourceSlots?.properties}/>;
   else if (panel === 'widget') content = widget ? <>
 
     {tab === 'basic' && <>
-      <PropertyGroup title="基本信息"><PropertyRow label="组件名称" hint="同时用作画布标题；在标题与操作区设置是否显示及文字样式。"><Input maxLength={100} value={widget.title} onChange={event=>update({title:event.target.value})} /></PropertyRow><PropertyRow label="组件类型"><OptionPicker value={widget.type} disabled options={[...componentTypes, ...(props.workspace ? [{type:'workspace' as AddableWidgetType,label:'工作台模块',description:'待办、未完成工作、业务表单与最近工作',icon:<DatabaseOutlined />}]:[])].map(item=>({value:item.type,label:item.label}))} onChange={()=>{}} /></PropertyRow></PropertyGroup>
+      <PropertyGroup title="基本信息"><PropertyRow label="组件名称" hint="同时用作画布标题；在标题与操作区设置是否显示及文字样式。"><Input maxLength={100} value={widget.title} onChange={event=>update({title:event.target.value})} /></PropertyRow><PropertyRow label="组件类型"><OptionPicker value={widget.type} disabled options={componentTypes.map(item=>({value:item.type,label:item.title}))} onChange={()=>{}} /></PropertyRow></PropertyGroup>
       <PresentationSettings value={widget.presentation} resolved={resolvePresentation(definition,widget)} onChange={presentation=>update({presentation})} recordList={widget.type==='record-list'} layout={<>
         <PropertyRow label="宽度模式">
           <Segmented<'auto' | 'fixed'> block size="small" disabled={disabled||sourceOpen} value={fixedWidth?'fixed':'auto'}
@@ -289,14 +346,7 @@ export default function Inspector(props: Props) {
             {widget.chartType==='line'&&<PropertyRow label="平滑曲线"><Switch size="small" checked={appearance.smooth===true} onChange={smooth=>patchAppearance({smooth})} /></PropertyRow>}
           </>}
         </PropertySubgroup>}
-        {statistical&&<PropertySubgroup title="数值展示">
-          <PropertyRow label="显示格式"><Select value={widget.format??'number'} options={[{label:'数值',value:'number'},{label:'百分比',value:'percent'},{label:'金额（¥）',value:'currency'},{label:'时长（秒）',value:'duration'}]} onChange={format=>update({format})} /></PropertyRow>
-          <PropertyRow label="显示单位"><Input value={widget.unit} maxLength={30} placeholder="如：件、万元" onChange={event=>update({unit:event.target.value})} /></PropertyRow>
-          {widget.type==='metric'&&<>
-            {paletteSetting}
-            <PropertyRow label="阈值颜色" hint="例如：红色 > 100；支持红色、绿色、黄色、橙色。"><Input value={widget.threshold} maxLength={100} placeholder="红色 > 100" onChange={event=>update({threshold:event.target.value})} /></PropertyRow>
-          </>}
-        </PropertySubgroup>}
+        {widget.type==='metric'&&<PropertySubgroup title="数值样式">{paletteSetting}</PropertySubgroup>}
         {widget.type==='workspace'&&<PropertySubgroup title="工作台模块" hint="按当前登录账号的业务权限加载内容。">
           <PropertyRow label="展示模块">
             <Select value={widget.workspaceModule||'overview'} options={[{value:'overview',label:'工作概览'},{value:'continuation',label:'未完成工作'},{value:'recent',label:'最近工作'},{value:'support',label:'待办与申请'},{value:'forms',label:'业务表单'}]} onChange={workspaceModule=>update({workspaceModule})} />
@@ -326,10 +376,16 @@ export default function Inspector(props: Props) {
     </>}
     {tab === 'data' && widget.type !== 'workspace' && <>
       {widget.type!=='record-filter'&&<PropertyGroup title="数据来源"><PropertyRow label="业务来源" hint="来源统一在「应用配置 → 业务数据」中管理。也可右键组件，选择「业务配置 → 字段与录入」打开当前来源。"><Select aria-label="组件业务来源" showSearch optionFilterProp="label" placeholder="选择业务数据来源" value={widgetSourceId(definition, widget)} options={forms.map(form=>({label:form.name,value:form.id}))} onChange={changeWidgetSource} /></PropertyRow></PropertyGroup>}
-      {statistical&&<PropertyGroup title="自定义指标" defaultOpen={Boolean(widget.expression)} hint={<>支持 count()、sum、avg、min、max、count_distinct、count_if 及四则运算；字段使用业务编码。百分比公式返回比例，例如 sum(actual) / sum(target)。清空后沿用下方统计方式。</>}>{widget.sharedMetricId&&<Alert type="info" message={`共享指标 · v${widget.sharedMetricVersion}`} description="公式由指标库管理，发布新口径时同步更新引用。" action={<Button size="small" onClick={()=>update({sharedMetricId:null,sharedMetricVersion:null,sharedFields:[]})}>转为独立指标</Button>}/>}<PropertyRow label="指标公式"><Input.TextArea disabled={Boolean(widget.sharedMetricId)} value={widget.expression||''} maxLength={512} autoSize={{minRows:2,maxRows:5}} placeholder="例如 sum(actual) / sum(target)" onChange={event=>update({expression:event.target.value||null})}/></PropertyRow></PropertyGroup>}
+      {statistical && (!widgetSourceId(definition,widget) ? renderMetricSections(<Alert type="info" message="请先选择业务来源" />)
+        : !publishedMetricSource ? renderMetricSections(<Alert type={props.publishedSource?.error?'warning':'info'} showIcon
+          message={props.publishedSource?.error?'读取已发布的业务来源失败':publishedForm?'请先发布业务数据来源':'正在读取已发布的业务来源'} description={props.publishedSource?.error} />)
+        : <MetricCalculationEditor key={`${widget.id}:${publishedMetricSource.id}`} widget={widget} fields={publishedFields}
+          disabled={disabled||sourceOpen} onApply={update} renderSections={renderMetricSections}
+          renderSharedPicker={(binding,onSelect) => <SharedMetricPicker sourceId={widgetSourceId(definition,widget)} value={binding.sharedMetricId}
+            version={binding.sharedMetricVersion} expression={binding.expression} disabled={disabled||sourceOpen} onChange={onSelect} />} />)}
 
       {widget.type==='record-filter' ? <>
-        <PropertyGroup title={linkedFilterTargets.length?`联动组件（${linkedFilterTargets.length}）`:'联动组件'}
+        <PropertyGroup title={linkedFilterTargets.length?`联动组件（${linkedFilterTargets.length}）`:'联动组件'} section="filter-targets"
           hint="首个目标决定业务来源。清空目标后可以选择其他来源。">
           <PropertyRow label="目标组件" stacked hint={hasBlockedFilterTargets?'当前筛选含审批状态或记录系统字段。移除这些字段后可联动指标卡和图表。':undefined}>
             <Select mode="multiple" showSearch optionFilterProp="label" value={widget.targetWidgetIds??[]}
@@ -373,12 +429,7 @@ export default function Inspector(props: Props) {
             </PropertyRow> : <Alert type={props.publishedSource?.error?'warning':'info'} showIcon
               message={props.publishedSource?.error?'读取已发布的业务来源失败':'正在读取已发布的业务来源'} description={props.publishedSource?.error} />}
         </PropertyGroup>}
-      </> : widget.type !== 'record-list' ? <PropertyGroup title="统计口径">
-        {formulaActive && <p className="analytics-editor-help">{widget.sharedMetricId ? '当前使用共享指标公式。转为独立指标并清空公式后，备用统计方式生效。' : '当前使用自定义公式。清空公式后，备用统计方式生效。'}</p>}
-        <PropertyRow label={formulaActive?'备用统计方式':'统计方式'}><Select value={widget.aggregate} disabled={formulaActive||disabled||sourceOpen} options={[{label:'记录数',value:'count'},{label:'数值求和',value:'sum'},{label:'平均值',value:'avg'},{label:'最小值',value:'min'},{label:'最大值',value:'max'}]} onChange={aggregate=>update({aggregate})} /></PropertyRow>
-        {widget.aggregate!=='count'&&<PropertyRow label="数值字段"><Select value={widget.measure} disabled={formulaActive||disabled||sourceOpen} options={numeric} onChange={measure=>update({measure})} /></PropertyRow>}
-        {widget.type==='chart'&&<PropertyRow label="分组字段"><Select value={widget.dimension} options={options} onChange={dimension=>update({dimension})} /></PropertyRow>}
-      </PropertyGroup> : publishedForm ? <BusinessProperties roles={roles} widget={widget} tab="data" fields={publishedFields} view={publishedView} onChange={update} disabled={disabled||sourceOpen}
+      </> : widget.type !== 'record-list' ? null : publishedForm ? <BusinessProperties roles={roles} widget={widget} tab="data" fields={publishedFields} view={publishedView} onChange={update} disabled={disabled||sourceOpen}
         approvalStatusAvailable={publishedForm.runtime_approval_available ?? props.approvalStatusAvailable}
         approvalStatusDefaultVisible={publishedForm.runtime_submission_available ?? props.approvalStatusDefaultVisible}
         selectedDisplayGroup={preview?.displayGroup.id}
@@ -445,12 +496,23 @@ export default function Inspector(props: Props) {
       </PropertyRow>}
     </PropertyGroup>}
   </>;
-  else if(panel==='filters') content=<PropertyGroup title="全局筛选" hint="在画布上可以验证筛选结果。">
+  else if(panel==='filters') content=<PropertyGroup title="全局筛选" section="global-filters" hint="在画布上可以验证筛选结果。">
     <PropertyRow label="筛选字段" hint="作用于使用页面默认业务来源的组件。">
       <Select mode="multiple" maxCount={12} value={definition.filterFields} options={options} onChange={filterFields=>onChange({...definition,filterFields})} />
     </PropertyRow>
   </PropertyGroup>;
-  else content=<><div className="analytics-editor-section-title"><strong>组件类型</strong><span>已有 {definition.widgets.length} 个组件</span></div><PropertyHelp>添加后在左侧画布中选中组件，配置数据、样式与交互。</PropertyHelp><div className="analytics-editor-library">{[...componentTypes, ...(props.workspace ? [{type:'workspace' as AddableWidgetType,label:'工作台模块',description:'概览、未完成工作、待办、最近工作和业务入口',icon:<DatabaseOutlined />}]:[])].map(item=><button key={item.type} aria-label={`添加${item.label}`} disabled={disabled||definition.widgets.length>=30} onClick={()=>onAdd(item.type)}><span className="analytics-editor-library-icon">{item.icon}</span><strong>{item.label}</strong><small>{item.description}</small><PlusOutlined className="analytics-editor-library-plus" /></button>)}</div></>;
+  else content=<>
+    <div className="analytics-editor-section-title"><strong>组件类型</strong><span>已有 {definition.widgets.length} 个组件</span></div>
+    <PropertyHelp>添加后在左侧画布中选中组件，配置数据、样式与交互。</PropertyHelp>
+    <div className="analytics-editor-library">{componentTypes.map(({type, title, description, icon}) => {
+      const ComponentIcon = componentIcons[icon];
+      return <button key={type} aria-label={`添加${title}`} data-property-section={type==='record-filter'?'add-filter':undefined}
+        disabled={disabled||definition.widgets.length>=30} onClick={()=>onAdd(type)}>
+        <span className="analytics-editor-library-icon"><ComponentIcon /></span>
+        <strong>{title}</strong><small>{description}</small><PlusOutlined className="analytics-editor-library-plus" />
+      </button>;
+    })}</div>
+  </>;
   return <section className="property-inspector analytics-editor-panel analytics-editor-form-inspector analytics-editor-panel-embedded" aria-label="页面配置">
     <div className="analytics-editor-heading">
     <PropertyInspectorHeader className="property-inspector-header-compact" title={panel==='widget'?'组件属性':panel==='add'?'添加组件':'页面与布局'} context={panel==='widget'?widget?.title:undefined} titleAccessory={sourceOpen?<div ref={props.sourceSlots?.status}/>:props.headerStatus} actions={<>

@@ -13,11 +13,58 @@ function load(name, dependencies = {}) {
   return exports;
 }
 
-const { applyComponentOperations, newComponent } = load('componentOperations', { './model': load('model') });
+const widgetRegistry = load('widgetRegistry');
+const { applyComponentOperations, newComponent } = load('componentOperations', {
+  './model': load('model'), './widgetRegistry': widgetRegistry,
+});
 const fields = id => id === 7 || id === 8 ? ['status'] : undefined;
 const initial = () => ({
   title: '巡检', sourceFormId: 7, filterFields: ['status'], roleIds: [],
   widgets: [{ id: 'records', type: 'record-list', title: '巡检记录', appearance: { radius: 4 }, width: 24 }],
+});
+
+test('the component catalog keeps its existing order and limits workspace modules to the workspace', () => {
+  const { listWidgets, isWidgetAvailable } = widgetRegistry;
+  assert.deepEqual(Array.from(listWidgets(), widget => widget.type), ['record-list', 'metric', 'chart', 'record-filter']);
+  assert.deepEqual(Array.from(listWidgets(true), widget => widget.type), ['record-list', 'metric', 'chart', 'record-filter', 'workspace']);
+  assert.equal(isWidgetAvailable('workspace'), false);
+  assert.equal(isWidgetAvailable('workspace', true), true);
+  assert.equal(isWidgetAvailable('constructor', true), false);
+});
+
+test('each registered type resolves its renderer through the plug-in loader', async () => {
+  const renderers = {
+    RecordListRenderer: () => null,
+    FilterRenderer: () => null,
+    StatisticalRenderer: () => null,
+    WorkspaceRenderer: () => null,
+  };
+  const {widgetRegistry: registered} = load('widgetRegistry', {'./widgetRenderers': renderers});
+  const expected = {
+    'record-list': renderers.RecordListRenderer,
+    metric: renderers.StatisticalRenderer,
+    chart: renderers.StatisticalRenderer,
+    'record-filter': renderers.FilterRenderer,
+    workspace: renderers.WorkspaceRenderer,
+  };
+  for (const [type, renderer] of Object.entries(expected)) {
+    assert.equal((await registered[type].loadRenderer()).default, renderer);
+  }
+});
+
+test('catalog factories retain defaults for metrics, charts, and the workspace', () => {
+  const metric = newComponent(initial(), 'indicator', 'metric');
+  assert.equal(metric.title, '指标卡');
+  assert.equal(metric.width, 6);
+  assert.equal(metric.aggregate, 'count');
+  assert.equal(newComponent(initial(), 'chart', 'chart', 'fallback').dimension, 'status');
+  assert.equal(newComponent({ ...initial(), filterFields: [] }, 'chart', 'chart', 'fallback').dimension, 'fallback');
+  const workspace = newComponent(initial(), 'home', 'workspace');
+  assert.equal(workspace.title, '工作台模块');
+  assert.equal(workspace.showFilters, false);
+  assert.throws(() => applyComponentOperations(initial(), [
+    { action: 'add', widget_id: 'home', widget_type: 'workspace' },
+  ], fields), /不支持此组件类型/);
 });
 
 test('add, style, rename and link components in one editable draft without altering its input', () => {

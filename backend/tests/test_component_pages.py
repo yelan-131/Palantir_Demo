@@ -3,6 +3,7 @@ import copy
 
 import pytest
 import pytest_asyncio
+from pydantic import ValidationError
 from sqlalchemy import select
 
 from tests.test_record_service import environment, seed
@@ -396,6 +397,104 @@ async def test_draft_live_preview_never_saves_or_publishes(pages_environment):
 
 
 @pytest.mark.asyncio
+async def test_draft_preview_includes_ratio_operands_only_for_requested_widget(pages_environment):
+    db, _, user, client = pages_environment
+    await seed(db, 'A')
+    await seed(db, 'B')
+    value = definition()
+    for widget in value['widgets'][:2]:
+        widget.update(expression='sum(qty) / count(*)', format='percent')
+    value['widgets'].append({'id': 'filter', 'type': 'record-filter', 'title': '主题筛选',
+                             'filterFields': ['title'], 'targetWidgetIds': ['quantity']})
+    page = await create_publish(client, user, value)
+    path = f'/pages/{page["code"]}'
+    request_body = {'definition': page['definition'], 'calculation_widget_id': 'quantity',
+                    'filter_queries': {'filter': {'filters': [{'field': 'title', 'op': 'equals', 'value': 'A'}]}}}
+    response = await client.post(f'{path}/preview', json=request_body)
+    assert response.status_code == 200, response.text
+    widgets = response.json()['analyticsData']['widgets']
+    assert widgets['quantity']['metricValues']['quantity'] == 200
+    assert widgets['quantity']['total'] == 1
+    assert widgets['quantity']['calculationDetails'] == {'quantity': {'numerator': 2, 'denominator': 1}}
+    assert set(widgets) == {'quantity'}
+
+    response = await client.post(f'{path}/preview', json={'definition': page['definition']})
+    assert response.status_code == 200, response.text
+    assert 'calculationDetails' not in response.json()['analyticsData']['widgets']['quantity']
+    response = await client.post(f'{path}/preview', json={**request_body, 'calculation_widget_id': 'list'})
+    assert response.status_code == 422, response.text
+    response = await client.post(f'{path}/data', json={'calculation_widget_id': 'quantity'})
+    assert response.status_code == 200, response.text
+    assert 'calculationDetails' not in response.json()['analyticsData']['widgets']['quantity']
+
+
+@pytest.mark.asyncio
+async def test_metric_trial_ignores_unrelated_draft_errors_and_retains_active_chart_filter(pages_environment):
+    db, _, user, client = pages_environment
+    await seed(db, 'A')
+    await seed(db, 'B')
+    page = await create_publish(client, user)
+    draft = copy.deepcopy(page['definition'])
+    total, quantity, chart, _ = draft['widgets']
+    total['expression'] = 'sum(nonexistent)'
+    quantity.update(expression='sum(qty) / count(*)', format='percent', targetWidgetIds=['removed'])
+    chart.update(expression='sum(secret)', targetWidgetIds=['quantity', 'removed'])
+    draft['widgets'].append({'id': 'incomplete', 'type': 'chart', 'title': '待配置图表'})
+    path = f'/pages/{page["code"]}/preview'
+    request_body = {'definition': draft, 'chart_values': {'chart': 'B', 'unrelated': 'A'}}
+    assert (await client.post(path, json=request_body)).status_code == 422
+
+    response = await client.post(path, json={**request_body, 'calculation_widget_id': 'quantity'})
+    assert response.status_code == 200, response.text
+    data = response.json()['analyticsData']
+    assert not data['errors']
+    assert set(data['widgets']) == {'quantity'}
+    assert data['widgets']['quantity']['total'] == 1
+    assert data['widgets']['quantity']['calculationDetails'] == {'quantity': {'numerator': 2, 'denominator': 1}}
+
+    response = await client.post(path, json={**request_body, 'calculation_widget_id': 'quantity', 'filters': {'title': 'A'}})
+    assert response.status_code == 200, response.text
+    assert response.json()['analyticsData']['widgets']['quantity']['total'] == 0
+
+    chart['dimension'] = None
+    response = await client.post(path, json={**request_body, 'calculation_widget_id': 'quantity'})
+    assert response.status_code == 422, response.text
+    assert response.json()['detail']['widgetTargets'] == {'chart': 'data'}
+
+
+@pytest.mark.asyncio
+async def test_component_metric_errors_only_consider_matching_records(pages_environment):
+    db, _, user, client = pages_environment
+    await seed(db, 'Outside')
+    user['is_admin'] = True
+    created = await client.post('/forms/1/records', json={'data': {'title': 'Inside', 'secret': '8', 'qty': 2}})
+    assert created.status_code == 200, created.text
+    value = definition()
+    value['widgets'][1].update(expression='sum(secret) / sum(qty)', format='percent')
+    value['widgets'].append({'id': 'filter', 'type': 'record-filter', 'title': '主题筛选',
+                             'filterFields': ['title'], 'targetWidgetIds': ['quantity']})
+    page = await create_publish(client, user, value)
+    path = f'/pages/{page["code"]}'
+    query = {'filter_queries': {'filter': {'filters': [{'field': 'title', 'op': 'equals', 'value': 'Inside'}]}}}
+    for endpoint, payload in [('data', query), ('preview', {**query, 'definition': page['definition'], 'calculation_widget_id': 'quantity'})]:
+        response = await client.post(f'{path}/{endpoint}', json=payload)
+        assert response.status_code == 200, response.text
+        data = response.json()['analyticsData']
+        assert not data['errors']
+        assert data['metricValues']['quantity'] == 400
+        assert data['widgets']['quantity']['total'] == 1
+
+    draft = copy.deepcopy(page['definition'])
+    draft['widgets'][1].update(expression='sum(secret)', format='number')
+    response = await client.post(f'{path}/preview', json={
+        'definition': draft, 'widget_filters': {'quantity': {'title': 'Inside'}}, 'calculation_widget_id': 'quantity'})
+    assert response.status_code == 200, response.text
+    data = response.json()['analyticsData']
+    assert not data['errors']
+    assert data['metricValues'] == {'quantity': 8}
+
+
+@pytest.mark.asyncio
 async def test_preview_locates_structural_widget_errors_without_changing_publish(pages_environment):
     _, _, user, client = pages_environment
     page = await create_publish(client, user)
@@ -773,6 +872,12 @@ async def test_global_filters_only_apply_to_inherited_source(pages_environment):
     data = (await client.post(f'/pages/{page["code"]}/data', json={'filters': {'title': 'missing'}})).json()['analyticsData']
     assert data['metricValues'] == {'one': 0, 'two': 1}
     assert set(data['filterOptions']['title']) == {'A', 'B'}
+    response = await client.post(f'/pages/{page["code"]}/preview', json={
+        'definition': page['definition'], 'filters': {'title': 'missing'}, 'calculation_widget_id': 'two'})
+    assert response.status_code == 200, response.text
+    trial = response.json()['analyticsData']
+    assert trial['metricValues'] == {'two': 1}
+    assert trial['filterOptions'] == {}
 
 
 @pytest.mark.asyncio
@@ -993,6 +1098,64 @@ def test_section_merge_preserves_other_tab_and_original():
     assert data['dataBinding'] == {'formId': 2}
     assert data['listSettings'] == {'columns': ['qty'], 'toolbarActions': ['refresh']}
     assert original['title'] == 'Original'
+
+
+def test_statistical_data_release_applies_formula_and_result_format_together():
+    live = {'id': 'metric', 'type': 'metric', 'title': '旧标题', 'expression': 'sum(qty)',
+            'format': 'number', 'unit': '件', 'threshold': '红色 > 200'}
+    draft = {**live, 'title': '新标题', 'expression': 'sum(qty) / count()',
+             'format': 'percent', 'unit': '', 'threshold': '红色 < 10'}
+    data = component_pages.merge_widget_section(live, draft, 'data')
+    assert {key: data[key] for key in live} == {**draft, 'title': '旧标题'}
+    basic = component_pages.merge_widget_section(live, draft, 'basic')
+    assert {key: basic[key] for key in live} == {**live, 'title': '新标题'}
+    assert component_pages.widget_section({**live, 'type': 'record-list'}, 'basic')['format'] == 'number'
+
+
+@pytest.mark.asyncio
+async def test_percent_presentation_round_trips_through_draft_publication_and_history(pages_environment):
+    _, _, user, client = pages_environment
+    value = definition()
+    value['widgets'][0]['format'] = 'percent'
+    page = await create_publish(client, user, value)
+    url = f'/pages/{page["code"]}'
+    section = f'{url}/widgets/total/data'
+    settings = {'decimalPlaces': 0, 'percentDisplay': 'progress', 'percentTarget': 95.5}
+    edited = copy.deepcopy(page['definition'])
+    edited['widgets'][0].update(settings, title='未发布标题')
+
+    response = await client.put(f'{url}/draft', json={'definition': edited, 'expectedRevision': page['revision']})
+    assert response.status_code == 200, response.text
+    draft = (await client.get(f'{url}/editor')).json()
+    assert settings.items() <= draft['definition']['widgets'][0].items()
+    assert settings.keys().isdisjoint(draft['publishedDefinition']['widgets'][0])
+
+    response = await client.post(f'{section}/publish', json={
+        'definition': draft['definition'], 'expectedRevision': draft['revision'],
+    })
+    assert response.status_code == 200, response.text
+    released = response.json()
+    widget = (await client.get(url)).json()['definition']['widgets'][0]
+    assert settings.items() <= widget.items()
+    assert widget['title'] == value['widgets'][0]['title']
+
+    current, previous = (await client.get(f'{section}/versions')).json()['items']
+    assert settings.items() <= current['snapshot'].items()
+    assert {'decimalPlaces': None, 'percentDisplay': 'number', 'percentTarget': None}.items() <= previous['snapshot'].items()
+    restored = copy.deepcopy(released['definition'])
+    restored['widgets'][0] = component_pages.merge_widget_section(restored['widgets'][0], previous['snapshot'], 'data')
+    response = await client.post(f'{section}/publish', json={
+        'definition': restored, 'expectedRevision': released['revision'],
+    })
+    assert response.status_code == 200, response.text
+    assert settings.keys().isdisjoint(response.json()['publishedDefinition']['widgets'][0])
+
+
+@pytest.mark.parametrize(('field', 'value'), [('decimalPlaces', 5), ('decimalPlaces', 1.5), ('percentDisplay', 'gauge'),
+                                             ('percentTarget', 0), ('percentTarget', 10000.01)])
+def test_percent_presentation_validates_supported_values(field, value):
+    with pytest.raises(ValidationError):
+        component_pages.PageWidget.model_validate({**definition()['widgets'][0], field: value})
 
 
 @pytest.mark.asyncio

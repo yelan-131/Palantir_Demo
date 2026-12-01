@@ -1,6 +1,6 @@
 # 应用与应用菜单
 
-更新日期：2026-11-17（对应代码版本 0.3.22 草稿）
+更新日期：2026-12-01（对应代码版本 0.3.27 草稿）
 
 本文描述“应用”这一低代码资产在当前代码中的实现：应用的标识与属性、可见性、菜单树、启动入口、运行时加载方式，以及管理应用和菜单的 AI 工具。表单本身的字段、布局和发布见[表单管理](forms.md)，权限判定的通用机制见[权限体系](../permissions.md)，完整接口清单见 [API 参考](../../development/api-reference.md)。应用生命周期的目标规则属于设计内容，见[配置资产生命周期](../../design/low-code/configuration-lifecycle.md)。
 
@@ -30,11 +30,13 @@
 
 | 字段 | 说明 |
 | --- | --- |
-| `name`、`code` | 显示名称与租户内唯一编码。编码可以修改，修改时同样校验唯一性 |
+| `name`、`code` | 显示名称与租户内唯一编码。首次发布前可改编码，修改时校验唯一性 |
+| `code_locked` | 标记应用编码已锁定，首次发布后保持锁定 |
 | `description`、`icon` | 说明和图标。图标保存 Ant Design 图标名，例如 `DashboardOutlined` |
 | `default_route` | 启动页面，默认 `/` |
 | `sort_order` | 排序，数值越小越靠前 |
-| `status` | 字符串，代码中使用 `draft`、`published`、`disabled` 三个值（见第 6 节） |
+| `status` | 草稿 `draft`、已发布 `published`、已停用 `disabled`，兼容旧状态 `active`（见第 6 节） |
+| `access_groups` | 应用访问权限组，每组包含 `id`、`name` 和 `roleIds` |
 | `is_pinned` | 是否置顶到应用栏 |
 
 所有应用相关表都带 `tenant_id`，查询一律按当前租户过滤。新建应用前会检查租户配额（`tenant_onboarding.assert_tenant_quota`，默认每个租户 20 个应用）。
@@ -49,9 +51,11 @@
 - 管理员看到全部已发布应用。
 - 普通用户只看到通过 `application_roles` 绑定了自己角色的应用。匹配按角色名在当前租户内进行，没有任何角色的用户看不到应用。
 
-`GET /api/v1/applications/{id}` 和 `GET /api/v1/applications/{id}/menus` 使用同一套判定：未发布的应用对普通用户返回 404，没有绑定角色返回 403。管理员通过 `GET /applications/{id}` 可以读取未发布应用。
+`GET /api/v1/applications/{id}` 与 `GET /api/v1/applications/{id}/menus` 都校验租户和应用访问权限。非管理员读取未发布应用时收到 404，读取未分配给自己的已发布应用时收到 403。管理员可读取未发布应用的详情，运行时菜单接口仅接受已发布的应用。
 
-应用的可见角色目前只能通过 `PUT /api/v1/admin/applications/{id}/bindings` 的 `role_ids` 整体替换。前端“应用与菜单”页面的“应用访问”分组只展示已绑定的角色，开关不可编辑，也没有调用该接口；演示环境中的绑定由迁移 `0012_seed_demo_application_roles` 写入。
+管理员可在「应用与菜单」中编辑「应用访问」。任一权限组中的角色都能访问已发布的应用。所有权限组都没有角色时，仅管理员可访问。旧应用只有角色绑定时，界面以「默认权限组」显示这些角色。
+
+新增和保存应用时，后端将 `access_groups` 中的角色合并去重，整体更新 `application_roles`；运行时按该绑定判断应用可见性。清空权限组会清空角色绑定。旧客户端仍可通过 `role_ids` 或应用的 `bindings` 接口替换角色。服务层会校验所选角色都存在且属于当前租户，否则返回 422（`APPLICATION_ROLES_INVALID`）。
 
 ### 3.2 应用绑定对表单权限的影响
 
@@ -76,7 +80,7 @@
 | --- | --- | --- |
 | `group` | 无，仅用于分组 | 空 |
 | `form` | `form_id` 指向一张表单 | 未显式给出 `route_path` 时自动生成：分析类表单（`config.assemblyKind` 等为 `analysis`、`dashboard`、`report` 等）用 `/program/<表单编码>`，其他用 `/dynamic/<表单编码>` |
-| `page` | 已发布的组件页面 | `/pages/<页面编码>`；创建时传 `page_code`，后端校验页面已发布，否则返回 409 |
+| `page` | 组件页面 | `/pages/<页面编码>`。传 `create_page=true` 时新建页面草稿并挂载；传 `page_code` 时挂载已有的已发布页面，目标未发布时返回 409 |
 
 创建或更新表单入口时，服务层会自动补一条启用状态的 `application_forms` 绑定。删除表单入口不会删除这条绑定，因此第 3.2 节的表单访问权限仍然保留，需要时在“业务数据”中解除绑定（`DELETE /forms/applications/{id}/forms/{form_id}`）。
 
@@ -85,13 +89,13 @@
 菜单的配置接口挂在 `/api/v1/forms/applications/{id}/` 下（`menu-nodes`、`menu-order`、`forms`），全部要求当前租户管理员。共同规则：
 
 - 写入前获取租户级写锁，并对应用行加锁（SQLite 下用一次空更新代替 `FOR UPDATE`）。
-- 父节点必须属于同一应用，不允许形成循环。
+- 父节点必须是同一应用的分组节点，不允许形成循环。
 - 删除节点时，其直接子节点按原顺序提升到被删节点的同级；节点上的菜单权限一并删除。
 - `PUT menu-order` 必须提交当前应用的完整菜单结构，同时带上 `expected`（编辑前的结构）。结构已被他人改动时返回 409，同级排序重复时返回 422。
 
 ### 4.3 节点级访问权限
 
-节点的 `config` 中保存 `permission_mode`（`inherit` 或 `custom`）和 `role_ids`。保存时，服务层把 `custom` 模式的角色同步写入 `role_permissions`：
+节点的 `config` 中保存 `permission_mode`（`inherit` 或 `custom`）。自定义权限组写入 `access_groups`，组内角色合并去重后写入 `role_ids`，并验证角色属于当前租户。随后服务层把 `custom` 模式的角色同步写入 `role_permissions`：
 
 - `resource_type = menu`，`resource_key = menu_node:<节点ID>`，`action = view`，`effect = allow`。
 - 节点隐藏时这些授权被置为未启用，但 `config` 中保留角色选择，重新显示时恢复。
@@ -104,33 +108,33 @@
 `applications.default_route` 是应用的启动页面，菜单节点上的 `default_entry` 与它保持同步：
 
 - 把某个可见节点设为默认入口时，应用的 `default_route` 改为该节点的路由，同一应用的其他节点取消默认标记。节点没有路由时返回 422。
-- 直接修改应用的 `default_route` 时，第一个路由相同且可见的节点被标记为默认入口；路由为 `/` 时不标记任何节点。
+- 直接修改应用的 `default_route` 时，第一个路由相同且可见的入口节点被标记为默认入口；路由为 `/` 时不标记任何节点。菜单目标为组件页面时，须先发布页面才能将其设为默认入口。
 - 删除默认入口节点，或取消它的默认标记时，`default_route` 重置为 `/`。
 
 “应用与菜单”页面中，“启动页面”下拉框列出“自动选择首个可访问页面”（`/`）和应用内可选入口。指定入口不在当前用户的运行时菜单里时，也会按菜单顺序选择第一个可访问页面。没有可访问页面时，应用显示自己的空状态。
 
 ## 6. 状态与生命周期（当前实现）
 
-应用的状态流转主要由前端和 AI 工具约束，HTTP 接口本身不校验：
+前端与 AI 工具通过后端应用服务执行状态变更。HTTP 接口也会限制状态流转。
 
 | 操作 | 前端“应用与菜单” | AI 工具 | `/admin/applications` 接口 |
 | --- | --- | --- | --- |
-| 新建 | 先在本地生成草稿，保存时以 `draft` 创建 | `applications.create` 固定为 `draft` | `status` 默认值为 `published`，可传任意字符串 |
-| 发布 | 草稿改为 `published` | 只允许 `draft → published` | 任意修改 `status` |
-| 停用 | `published → disabled`，需二次确认 | 只允许 `published` 或 `active` → `disabled` | 同上 |
-| 启用 | `disabled → published` | 只允许 `disabled → published` | 同上 |
-| 删除 | 只对草稿显示删除按钮 | 只允许删除草稿，确认卡片列出受影响的菜单节点和表单绑定数量 | 任何状态都可删除 |
-| 复制 | 已发布应用可“复制为草稿”，只复制应用属性，不复制菜单和角色 | 无 | 无 |
+| 新建 | 先在本地生成草稿，保存时以 `draft` 创建 | `applications.create` 以 `draft` 创建 | `POST` 只接受 `draft`，省略状态时使用默认值 `draft` |
+| 发布 | 选择「发布」 | `applications.publish` | `draft → published` |
+| 停用 | 已发布的应用可停用，操作需二次确认 | `applications.disable` | `published → disabled`，兼容旧应用的 `active → disabled` |
+| 启用 | 已停用的应用可启用 | `applications.enable` | `disabled → published` |
+| 删除 | 仅未发布过的草稿可删除 | `applications.delete`，确认卡片列出受影响的菜单节点和表单绑定数量 | 拒绝删除已锁定编码或状态非 `draft` 的应用 |
+| 复制 | 已发布应用可「复制为草稿」，复制应用属性，权限和菜单需另行配置 | — | — |
 
-发布时没有额外的完整性检查（例如可见角色、启动页面是否有效），只校验编码唯一。停用的效果是应用不再出现在 `GET /applications` 中，菜单接口对普通用户返回 404；菜单、表单绑定和角色绑定都保留。
+非法状态流转或不符合删除条件的请求返回 409（`APPLICATION_STATE_CONFLICT`）。首次发布会锁定应用编码，停用或启用后仍无法修改。发布状态变更本身未要求配置业务角色或可访问菜单。停用的应用会从运行时应用列表移除，运行时菜单接口返回 404，已保存的菜单和绑定保留。
 
-删除应用（`DELETE /admin/applications/{id}`）会删除该应用的菜单节点及其菜单权限、`application_forms` 绑定、`application_roles` 和旧版 `application_menus`（通过 ORM 级联），并写审计日志。表单和业务数据不受影响。
+删除草稿会清理菜单节点和菜单权限、表单和角色绑定、旧版菜单绑定，并写审计日志。表单和业务数据不受影响。
 
-`draft → published → disabled → archived` 的完整目标模型（含归档、删除保护、发布检查）尚未实现，见[配置资产生命周期](../../design/low-code/configuration-lifecycle.md)。
+归档和更完整的发布检查属于[配置资产生命周期](../../design/low-code/configuration-lifecycle.md)中的设计。
 
 ## 7. 并发编辑保护
 
-应用和菜单节点的读取结果都带 `edit_token`，是关键字段序列化后的 SHA-256。更新应用（`PUT /admin/applications/{id}`）或菜单节点时传 `expected_token`，与当前值不一致返回 409“配置已被其他编辑更新”。不传 `expected_token` 时不做检查。菜单排序使用第 4.2 节的 `expected` 结构做同样的保护。
+应用和菜单节点的读取结果都带 `edit_token`，是关键字段序列化后的 SHA-256。应用令牌包含角色绑定和权限组。更新应用（`PUT /admin/applications/{id}`）或菜单节点时，若提供 `expected_token`，服务端会比对当前值并在冲突时返回 409“配置已被其他编辑更新”。菜单排序使用第 4.2 节的 `expected` 结构做同样的保护。旧版 `bindings` 接口会锁定写入目标，未提供令牌比对。
 
 ## 8. 运行时加载（前端）
 
@@ -147,22 +151,29 @@
 
 ### 8.1 菜单数据的回退顺序
 
-`GET /applications/{id}/menus` 按以下顺序取第一个有数据的来源：
+`GET /applications/{id}/menus` 按以下顺序选择菜单数据：
 
-1. `application_menu_nodes`（当前方式），返回树形结构。
-2. `application_forms` 中启用且已发布、用户有查看权限的表单，平铺返回。分析类表单使用 `/program/<编码>`，其他表单使用 `/dynamic/<编码>`。
-3. 旧版 `application_menus` + `menu_items`。
-
-新配置的应用都会走第 1 条；第 2、3 条只用于兼容早期数据。
+1. 应用有 `application_menu_nodes` 时，对节点过滤后返回树形结构。过滤后可以为空。
+2. 应用无节点且曾显式清空菜单时，返回空菜单。
+3. 兼容早期配置时，先从 `application_forms` 平铺返回启用、表单已发布且用户有查看权限的入口。分析类表单使用 `/program/<编码>`，其他表单使用 `/dynamic/<编码>`。
+4. 前三项都没有返回结果时，读取旧版 `application_menus` 和 `menu_items`。
 
 ## 9. 配置界面
 
 “应用配置 → 应用与菜单”（`/studio/applications`，仅管理员）由 `pages/SystemAdmin/AppMenuManagement.tsx` 实现，同一组件以“业务数据”模式服务 `/studio/business-data`。
 
-- 左侧选择应用，中间是菜单树，右侧属性面板在“应用设置”“菜单属性”“表单属性”之间切换。
-- 应用属性分三组：基本信息（名称、编码、图标、说明）、入口与导航（启动页面、排列顺序、置顶）、应用访问（只读的角色清单）。
-- 菜单树支持新建分组、把已发布的组件页面加入菜单、拖拽排序、编辑名称和可见性、设置默认入口、按节点设置访问角色。
+- 左侧选择应用，中间显示菜单树，右侧编辑应用属性或菜单属性。业务数据和字段结构在「业务数据」中维护。
+- 租户没有应用时，管理接口返回空列表。管理员可以从「还没有应用」空状态点击「创建第一个应用」，在右侧填写并保存应用草稿。
+- 在右侧点击「编辑应用属性」后，可以修改基本信息、启动页面、主导航优先显示和应用访问权限组，通过「保存应用属性」提交。应用列表支持拖拽排序。
+- 已保存的应用可「新建菜单」，保存菜单属性时生成同名页面草稿。选中节点后点击「页面编辑」，在 `/pages/:code?edit=1` 中编辑和发布。页面和应用均发布且用户具有访问权限时，入口才会显示在运行时菜单。
+- 菜单树支持分组、拖拽排序、编辑名称和可见性、设置默认入口以及配置访问权限组。
 - 未保存的修改在切换应用或离开页面时会提示确认。
+
+### 9.1 应用模板
+
+应用属性中的「添加到模板中心」会保存当前应用的属性和菜单结构快照。租户管理员在「模板中心」使用应用模板时，系统会创建新应用草稿，复制菜单结构并继续引用原有页面和表单。访问权限需要在新应用中配置。模板引用的页面或表单已删除时，实例化会返回 409。
+
+「模板中心」也展示登记的行业演示包。使用行业演示包时，界面提示显式运行包内 seed 入口，系统当时只返回 `packaged` 状态和包信息。模板使用见[演示走查](../../guides/demo-walkthrough.md)。
 
 ## 10. AI 工具
 
@@ -171,7 +182,7 @@ AI 管理应用和菜单的工具都是业务服务的薄适配，写操作只�
 | 工具 | 作用 |
 | --- | --- |
 | `platform.application_settings.query` | 只读。`subject` 为 `applications`（默认）、`menus`（需 `application_id`）或 `pages`（已发布的组件页面及其 `page_code`） |
-| `applications.create`、`applications.update` | 新建草稿应用；修改名称、编码、说明、图标、启动页面、排序、置顶。不能修改状态和可见角色 |
+| `applications.create`、`applications.update` | 新建草稿应用，或修改应用属性。可通过 `access_groups` 保存或完整替换应用访问权限组，更新时也可通过 `add_access_group` 追加一组。编码修改受首次发布锁定限制 |
 | `applications.publish`、`applications.disable`、`applications.enable`、`applications.delete` | 按第 6 节表中的状态约束流转或删除草稿 |
 | `menus.create_group`、`menus.create_entry` | 新建分组；把已发布的页面（`page_code`）或已发布的表单（`form_id`）加入菜单 |
 | `menus.update_entry` | 改名、设置可见性或默认入口；可把现有入口改指向一个已发布组件页面，但该页面必须绑定原入口的表单 |
@@ -182,9 +193,6 @@ AI 管理应用和菜单的工具都是业务服务的薄适配，写操作只�
 
 ## 11. 已知限制
 
-- 应用可见角色没有可用的编辑界面，只能调用 `PUT /admin/applications/{id}/bindings`。该接口按请求整体替换角色和旧版菜单绑定，不校验 `edit_token`，也不校验角色是否属于当前租户（运行时可见性判定会按租户过滤角色，跨租户角色不会生效）。
-- `/admin/applications` 接口不校验状态取值和流转，也不阻止删除已发布应用；这些约束只在前端和 AI 工具中实现。
-- 租户中没有任何应用时，`GET /admin/applications` 返回 409（`SEED_DATA_REQUIRED`），“应用与菜单”页面会显示加载失败。此时可以通过 AI 工具 `applications.create` 或直接调用 `POST /admin/applications` 创建第一个应用。
 - 用户在应用中心做的名称、图标、置顶修改只存在当前浏览器，换设备不会同步。
 - `backend/app/api/applications.py` 中的 `DEFAULT_APPLICATIONS`、`DEFAULT_MENUS`、`_mock_*`、`_ensure_default_seed`、`_rule_actions_match`、`_menu_rule_subject_matches` 没有被任何代码调用，是早期遗留，不代表当前行为。
 

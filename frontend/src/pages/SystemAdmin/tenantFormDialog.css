@@ -1,0 +1,174 @@
+.ant-modal.tenant-form-dialog {
+  --tenant-form-inset: 24px;
+  max-width: calc(100vw - 24px);
+  padding-bottom: 0;
+}
+
+.ant-modal.tenant-form-dialog .ant-modal-content {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - 32px);
+  overflow: hidden;
+  padding: 0;
+  border: 0;
+  border-radius: var(--ui-radius-overlay);
+  background: var(--canon-surface);
+  box-shadow: var(--ui-shadow-modal);
+}
+
+.ant-modal.tenant-form-dialog .ant-modal-header {
+  flex: 0 0 auto;
+  margin: 0;
+  padding: 18px calc(var(--tenant-form-inset) + 32px) 18px var(--tenant-form-inset);
+  border-bottom: 1px solid var(--canon-border);
+  background: var(--canon-surface);
+}
+
+.ant-modal.tenant-form-dialog .ant-modal-close {
+  top: 16px;
+  inset-inline-end: var(--tenant-form-inset);
+}
+
+.ant-modal.tenant-form-dialog .ant-modal-body {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 20px var(--tenant-form-inset);
+}
+
+.ant-modal.tenant-form-dialog .ant-modal-footer {
+  flex: 0 0 auto;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin: 0;
+  padding: 12px var(--tenant-form-inset);
+  border-top: 1px solid var(--canon-border);
+  background: var(--canon-surface);
+}
+
+.ant-modal.tenant-form-dialog .ant-modal-footer > .ant-btn + .ant-btn {
+  margin-inline-start: 0;
+}
+
+.tenant-form-dialog .ant-form {
+  display: grid;
+  gap: 20px;
+}
+
+.tenant-form-dialog .ant-form-item {
+  min-width: 0;
+  margin-bottom: 0;
+}
+
+.tenant-create-section-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 10px;
+  color: var(--canon-text);
+  font-size: var(--ui-text-section-size);
+  font-weight: 600;
+  line-height: var(--ui-text-section-line);
+}
+
+.tenant-create-workspace-fields,
+.tenant-create-invitation {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 16px;
+}
+
+.tenant-create-invitation {
+  align-items: start;
+  padding: 16px;
+  border: 1px solid var(--canon-border);
+  border-radius: var(--canon-radius-panel);
+  background: var(--canon-canvas);
+}
+
+.tenant-create-invitation .tenant-create-section-title {
+  margin-bottom: 4px;
+}
+
+.tenant-create-invitation p {
+  margin: 0;
+  color: var(--canon-muted);
+  font-size: var(--ui-text-control-size);
+  line-height: var(--ui-text-control-line);
+}
+
+.tenant-create-advanced.ant-collapse {
+  border-color: var(--canon-border);
+  background: var(--canon-surface);
+}
+
+.tenant-create-advanced.ant-collapse .ant-collapse-header {
+  align-items: center;
+  padding: 12px 14px;
+}
+
+.tenant-create-advanced .ant-collapse-header:hover {
+  background: var(--canon-hover);
+}
+
+.tenant-create-advanced .ant-collapse-header:focus-visible {
+  outline: 2px solid var(--canon-focus);
+  outline-offset: -2px;
+}
+
+.tenant-create-advanced-label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 12px;
+  color: var(--canon-text);
+  font-weight: 500;
+}
+
+.tenant-create-advanced-label span {
+  color: var(--canon-muted);
+  font-size: var(--ui-text-caption-size);
+  font-weight: 400;
+}
+
+.tenant-create-advanced .ant-collapse-content-box,
+.tenant-create-options {
+  display: grid;
+  gap: 12px 16px;
+}
+
+.tenant-create-options {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+@media (max-width: 560px) {
+  .ant-modal.tenant-form-dialog {
+    --tenant-form-inset: 16px;
+  }
+
+  .ant-modal.tenant-form-dialog .ant-modal-header {
+    padding-block: 14px;
+  }
+
+  .ant-modal.tenant-form-dialog .ant-modal-close {
+    top: 11px;
+  }
+
+  .ant-modal.tenant-form-dialog .ant-modal-body {
+    padding-block: 16px;
+  }
+
+  .tenant-form-dialog .ant-form {
+    gap: 16px;
+  }
+
+  .tenant-create-workspace-fields,
+  .tenant-create-invitation {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .tenant-create-invitation {
+    padding: 12px;
+  }
+}

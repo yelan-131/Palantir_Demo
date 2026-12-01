@@ -2,26 +2,27 @@ import React from 'react';
 import {Empty, Statistic, Table} from 'antd';
 import ReactECharts from 'echarts-for-react';
 import {widgetAppearance} from '../AppPrograms/analyticsWidgetAppearance';
-import {formatAnalyticsValue} from '../AppPrograms/analyticsExploration';
 import type {AnalyticsWidgetData} from '../AppPrograms/analyticsTypes';
+import {formatWidgetMetricValue, MetricPercentProgress, thresholdColor} from './metricValueDisplay';
 import type {PageDefinition, PageWidget} from './model';
 
-export function thresholdColor(value: number | null | undefined, threshold?: string) {
-  if (value == null || !threshold) return undefined;
-  const match = threshold.match(/(红色|绿色|黄色|橙色|正常)\s*(>=|<=|>|<|=)\s*(-?\d+(?:\.\d+)?)%?/);
-  if (!match) return undefined;
-  const target = Number(match[3]);
-  const pass = match[2] === '>=' ? value >= target : match[2] === '<=' ? value <= target : match[2] === '>' ? value > target : match[2] === '<' ? value < target : value === target;
-  return pass ? ({红色:'#dc4446',绿色:'#24986b',黄色:'#ad8700',橙色:'#c26b18',正常:undefined})[match[1]] : undefined;
-}
+export {thresholdColor} from './metricValueDisplay';
 
 export default function StatisticalWidget({widget, result, style, labels, onInteract}: {
   widget: PageWidget; result: AnalyticsWidgetData; style: PageDefinition['style']; labels: Record<string,string>; onInteract: (name: string)=>void;
 }) {
   const appearance = widgetAppearance({id:widget.id,title:widget.title,type:widget.chartType??widget.type,appearance:widget.appearance},style);
-  const metric = {id:widget.id,name:widget.title,format:widget.format,unit:widget.unit};
-  const format = (value: unknown) => formatAnalyticsValue(value,metric);
-  if (widget.type === 'metric') return <div style={{textAlign:appearance.contentAlign,padding:appearance.contentPadding}}><Statistic title={appearance.showMetricLabel?(widget.expression?widget.title:widget.aggregate==='count'?'当前筛选范围':labels[widget.measure||'']):undefined} value={result.metricValues[widget.id]??'—'} formatter={value=>format(value)} valueStyle={{fontSize:appearance.valueFontSize,color:thresholdColor(result.metricValues[widget.id],widget.threshold)||(widget.appearance?.palette?appearance.colors[0]:undefined)}} /></div>;
+  const format = (value: unknown) => formatWidgetMetricValue(value, widget);
+  if (widget.type === 'metric') {
+    const value = result.metricValues[widget.id];
+    const color = thresholdColor(value, widget.threshold) || (widget.appearance?.palette ? appearance.colors[0] : undefined);
+    const label = widget.expression ? widget.title : widget.aggregate === 'count' ? '当前筛选范围' : labels[widget.measure || ''];
+    return <div style={{textAlign:appearance.contentAlign,padding:appearance.contentPadding}}>
+      <Statistic title={appearance.showMetricLabel ? label : undefined} value={value ?? '—'} formatter={format}
+        valueStyle={{fontSize:appearance.valueFontSize,color}} />
+      <MetricPercentProgress widget={widget} value={value} color={color} />
+    </div>;
+  }
   if (!result.series.length) return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前筛选下没有数据" />;
   const type = widget.chartType??'bar';
   if (type==='rank-table') return <Table size={appearance.tableDensity==='comfortable'?'large':appearance.tableDensity==='standard'?'middle':'small'} rowKey="name" showHeader={appearance.showTableHeader} bordered={appearance.tableBordered} rowClassName={(_,index)=>appearance.tableStriped&&index%2?'component-table-striped':''} dataSource={[...result.series].sort((a,b)=>Number(b[widget.id]??0)-Number(a[widget.id]??0))} columns={[{title:labels[widget.dimension||'']||'分类',dataIndex:'name',align:appearance.tableAlign},{title:widget.title,dataIndex:widget.id,render:format,align:appearance.tableAlign}]} pagination={{pageSize:appearance.tablePageSize,hideOnSinglePage:true}} onRow={record=>({onClick:()=>onInteract(record.name),tabIndex:0,onKeyDown:event=>{if(event.key==='Enter')onInteract(record.name);},style:{cursor:'pointer'}})} />;

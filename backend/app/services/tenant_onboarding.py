@@ -1,10 +1,14 @@
 """Tenant onboarding, tenant resolution, quotas, and email helpers."""
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import re
 import secrets
 import smtplib
 from datetime import datetime, timedelta
+from email.errors import HeaderParseError
+from email.headerregistry import Address
 from email.message import EmailMessage
 from typing import Any
 
@@ -21,6 +25,16 @@ DEFAULT_TENANT_CONFIG = {"brandName": "ManuFoundry", "defaultLanguage": "zh-CN"}
 DEFAULT_TENANT_LIMITS = {"users": 50, "applications": 20, "dynamicRecords": 100000}
 
 
+def effective_tenant_limits(configured_limits: dict | None) -> dict[str, int | None]:
+    """Resolve inherited quotas and represent unlimited resources as None."""
+    configured_limits = configured_limits or {}
+    effective_limits: dict[str, int | None] = {}
+    for key, default in DEFAULT_TENANT_LIMITS.items():
+        limit = configured_limits.get(key, default)
+        effective_limits[key] = int(limit) if isinstance(limit, int) and limit > 0 else None
+    return effective_limits
+
+
 def normalize_domain(domain: str) -> str:
     value = (domain or "").strip().lower()
     if value.startswith("@"):
@@ -35,6 +49,27 @@ def email_domain(email: str) -> str:
     if "@" not in value:
         raise HTTPException(400, "Email login is required for tenant resolution")
     return normalize_domain(value.rsplit("@", 1)[1])
+
+
+def normalize_invite_email(email: str) -> str:
+    value = email.strip().lower()
+    try:
+        address = Address(addr_spec=value)
+    except (ValueError, HeaderParseError):
+        raise HTTPException(422, "Enter a valid invite email address") from None
+    try:
+        domain = address.domain.encode("idna").decode("ascii")
+    except UnicodeError:
+        raise HTTPException(422, "Enter a valid invite email address") from None
+    labels = domain.split(".")
+    if (
+        not address.username
+        or len(value) > 254
+        or len(labels) < 2
+        or not all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in labels)
+    ):
+        raise HTTPException(422, "Enter a valid invite email address")
+    return value
 
 
 def hash_token(token: str) -> str:
@@ -56,14 +91,14 @@ def password_reset_url(token: str) -> str:
 
 def _send_email(to_email: str, subject: str, body: str) -> bool:
     if not settings.SMTP_HOST:
-        logger.info("Email delivery disabled; would send to %s: %s\n%s", to_email, subject, body)
+        logger.info("Email delivery disabled for %s: %s", to_email, subject)
         return False
-    msg = EmailMessage()
-    msg["From"] = settings.SMTP_FROM
-    msg["To"] = to_email
-    msg["Subject"] = subject
-    msg.set_content(body)
     try:
+        msg = EmailMessage()
+        msg["From"] = settings.SMTP_FROM
+        msg["To"] = to_email
+        msg["Subject"] = subject
+        msg.set_content(body)
         with smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, timeout=10) as smtp:
             if settings.SMTP_TLS:
                 smtp.starttls()
@@ -71,7 +106,7 @@ def _send_email(to_email: str, subject: str, body: str) -> bool:
                 smtp.login(settings.SMTP_USER, settings.SMTP_PASSWORD)
             smtp.send_message(msg)
         return True
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         logger.warning("Email delivery failed for %s via %s:%s: %s", to_email, settings.SMTP_HOST, settings.SMTP_PORT, exc)
         return False
 
@@ -117,9 +152,8 @@ async def assert_tenant_quota(db, tenant_id: int, quota_key: str, *, extra_count
     from app.models.relational import Application, DynamicRecord, Tenant, User
 
     tenant = await ensure_tenant_active(db, tenant_id)
-    limits = {**DEFAULT_TENANT_LIMITS, **(tenant.limits or {})}
-    limit = limits.get(quota_key)
-    if not isinstance(limit, int) or limit <= 0:
+    limit = effective_tenant_limits(tenant.limits).get(quota_key)
+    if limit is None:
         return
     model_by_key: dict[str, Any] = {
         "users": User,
@@ -134,13 +168,13 @@ async def assert_tenant_quota(db, tenant_id: int, quota_key: str, *, extra_count
         raise coded_error(403, "TENANT_RESOURCE_QUOTA_EXCEEDED", f"Tenant quota exceeded: {quota_key}")
 
 
-async def create_invite(db, *, tenant_id: int, email: str, role: str, invited_by: int | None = None) -> dict[str, Any]:
+async def create_invite(db, *, tenant_id: int, email: str, role: str, invited_by: int | None):
     from app.models.relational import TenantInvite
 
     token = secrets.token_urlsafe(32)
     invite = TenantInvite(
         tenant_id=tenant_id,
-        email=email.strip().lower(),
+        email=email,
         role=role,
         token_hash=hash_token(token),
         expires_at=datetime.utcnow() + timedelta(days=7),
@@ -148,13 +182,22 @@ async def create_invite(db, *, tenant_id: int, email: str, role: str, invited_by
     )
     db.add(invite)
     await db.flush()
-    link = invite_url(token)
-    delivered = _send_email(
+    return invite, invite_url(token)
+
+
+async def deliver_invite(db, invite, link: str, tenant_name: str) -> dict[str, Any]:
+    delivered = await asyncio.to_thread(
+        _send_email,
         invite.email,
-        "You are invited to ManuFoundry",
-        f"Use this link to activate your account:\n\n{link}\n\nThis invite expires in 7 days.",
+        "ManuFoundry 工作区邀请",
+        f"您已受邀加入「{tenant_name}」。请打开以下链接设置密码并激活账号：\n\n{link}\n\n邀请有效期为 7 天。",
     )
-    return {"id": invite.id, "email": invite.email, "role": invite.role, "inviteUrl": link, "emailDelivered": delivered}
+    invite.email_delivered = delivered
+    await db.commit()
+    payload = {"id": invite.id, "email": invite.email, "role": invite.role, "emailDelivered": delivered}
+    if not settings.IS_PRODUCTION:
+        payload["inviteUrl"] = link
+    return payload
 
 
 async def create_password_reset(db, *, tenant_id: int, user_id: int, email: str) -> dict[str, Any]:

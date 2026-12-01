@@ -1,4 +1,5 @@
-import SettingsTabs from '@/components/SettingsTabs';
+import { PropertyGroup, PropertyInspectorHeader } from '@/components/PropertyInspector';
+import InspectorTabs from '@/components/PropertyInspector/InspectorTabs';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { Key, ReactNode } from 'react';
 import {
@@ -13,7 +14,6 @@ import {
 import {
   Avatar,
   Button,
-  Descriptions,
   Empty,
   Form,
   Input,
@@ -41,6 +41,7 @@ import {
   adminUpdateUser,
 } from '@/services/api';
 import { formatServerDateTime } from '@/utils/dateTime';
+import { IdentityInspectorValues } from './IdentityInspectorValues';
 
 interface RoleItem { id: number; name: string; label: string }
 interface OrgUnitItem { id: number; name: string; org_type: string }
@@ -460,17 +461,13 @@ function UserPreviewPanel({
   }, [userId]);
 
   useEffect(() => {
-    if (user && !editing) inlineForm.setFieldsValue(getUserFormValues(user));
-  }, [editing, inlineForm, user]);
-
-  useEffect(() => {
     if (activeTab === 'sessions') loadSessions();
   }, [activeTab, loadSessions]);
 
   if (!user) {
     return (
-      <aside className="user-preview-panel" aria-label="用户详情">
-        <Empty description="暂无用户可显示" />
+      <aside className="user-preview-panel identity-preview property-inspector" aria-label="用户详情">
+        <Empty className="identity-preview-empty" image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无用户可显示" />
       </aside>
     );
   }
@@ -486,6 +483,17 @@ function UserPreviewPanel({
     }
   };
 
+  const startEdit = () => {
+    inlineForm.setFieldsValue(getUserFormValues(user));
+    if (activeTab === 'sessions') setActiveTab('overview');
+    onModeChange('edit');
+  };
+
+  const primaryOrg = user.org_units?.find((org) => org.is_primary) || user.org_units?.[0];
+  const loginValues = [
+    { label: '最近登录', value: formatServerDateTime(user.last_login_at, '—') },
+    { label: '登录 IP', value: user.last_login_ip || null },
+  ];
   const securityRisks = [
     user.locked_until ? '账号当前处于锁定状态' : '',
     (user.login_failed_count || 0) > 0 ? `存在 ${user.login_failed_count} 次失败登录` : '',
@@ -498,160 +506,188 @@ function UserPreviewPanel({
     {
       key: 'overview',
       label: '详情',
+      forceRender: true,
       children: (
-        <div className="user-detail-grid">
-          <section className="user-info-card">
-            <Typography.Text strong>基本信息</Typography.Text>
-            <div className="user-inline-form">
-              <Form.Item label="账号" name="username"><Input disabled /></Form.Item>
-              <Form.Item label="姓名" name="display_name"><Input disabled={!editing} /></Form.Item>
-              <Form.Item className="user-field-wide" label="邮箱" name="email"><Input disabled={!editing} /></Form.Item>
-              <Form.Item className="user-field-wide" label="头像地址" name="avatar_url"><Input disabled={!editing} placeholder="https://... 或 /assets/avatar.png" /></Form.Item>
-              <Form.Item label="登录 IP"><Input value={user.last_login_ip || '-'} disabled /></Form.Item>
-              <Form.Item className="user-field-wide" label="最近登录"><Input value={formatServerDateTime(user.last_login_at)} disabled /></Form.Item>
-            </div>
-          </section>
-          <section className="user-section-card">
-            <Typography.Text strong>角色</Typography.Text>
-            <div className="user-inline-form">
-              <Form.Item name="role_ids">
-                <Select disabled={!editing} mode="multiple" options={roles.map((role) => ({ label: role.label, value: role.id }))} />
+        <>
+          <PropertyGroup title="基本信息">
+            {editing ? (
+              <>
+                <IdentityInspectorValues items={[{ label: '账号', value: user.username }]} />
+                <Form.Item label="姓名" name="display_name"><Input /></Form.Item>
+                <Form.Item label="邮箱" name="email"><Input /></Form.Item>
+                <Form.Item label="头像地址" name="avatar_url"><Input placeholder="https://... 或 /assets/avatar.png" /></Form.Item>
+                <IdentityInspectorValues items={loginValues} />
+              </>
+            ) : (
+              <IdentityInspectorValues items={[
+                { label: '账号', value: user.username },
+                { label: '姓名', value: user.display_name || null },
+                { label: '邮箱', value: user.email || null },
+                { label: '头像地址', value: user.avatar_url || null },
+                ...loginValues,
+              ]} />
+            )}
+          </PropertyGroup>
+          <PropertyGroup title="角色">
+            {editing ? (
+              <Form.Item label="已分配角色" name="role_ids">
+                <Select mode="multiple" options={roles.map((role) => ({ label: role.label, value: role.id }))} />
               </Form.Item>
-            </div>
-          </section>
-          <section className="user-section-card">
-            <Typography.Text strong>组织</Typography.Text>
-            <div className="user-inline-form">
-              <Form.Item name="org_unit_ids">
-                <Select disabled={!editing} mode="multiple" options={orgOptions} />
-              </Form.Item>
-              <Form.Item label="主组织" name="primary_org_unit_id">
-                <Select disabled={!editing} allowClear options={orgOptions} />
-              </Form.Item>
-              <Form.Item label="岗位" name="position_title"><Input disabled={!editing} /></Form.Item>
-            </div>
-          </section>
-        </div>
+            ) : (
+              <IdentityInspectorValues items={[{
+                label: '已分配角色',
+                value: user.roles?.length
+                  ? <span className="identity-preview-tags">{user.roles.map((role) => <Tag key={role.id}>{role.label}</Tag>)}</span>
+                  : '未分配',
+              }]} />
+            )}
+          </PropertyGroup>
+          <PropertyGroup title="组织">
+            {editing ? (
+              <>
+                <Form.Item label="所属组织" name="org_unit_ids">
+                  <Select mode="multiple" options={orgOptions} />
+                </Form.Item>
+                <Form.Item label="主组织" name="primary_org_unit_id">
+                  <Select allowClear options={orgOptions} />
+                </Form.Item>
+                <Form.Item label="岗位" name="position_title"><Input /></Form.Item>
+              </>
+            ) : (
+              <IdentityInspectorValues items={[
+                {
+                  label: '所属组织',
+                  value: user.org_units?.length
+                    ? <span className="identity-preview-tags">{user.org_units.map((org) => <Tag key={org.id}>{org.name}</Tag>)}</span>
+                    : '未分配',
+                },
+                { label: '主组织', value: primaryOrg?.name },
+                { label: '岗位', value: primaryOrg?.position_title || null },
+              ]} />
+            )}
+          </PropertyGroup>
+        </>
       ),
     },
     {
       key: 'security',
       label: '安全',
+      forceRender: true,
       children: (
-        <div className="user-security-list">
-          <section className="user-section-card">
-            <Typography.Text strong>账号状态</Typography.Text>
-            <div className="user-inline-form">
-              <Space size={24}>
-                <Form.Item label="启用" name="is_active" valuePropName="checked"><Switch disabled={!editing} /></Form.Item>
-                <Form.Item label="超级管理员" name="is_admin" valuePropName="checked"><Switch disabled={!editing || user.username === 'admin'} /></Form.Item>
-              </Space>
-            </div>
-            <div className="user-security-tags">
-              {user.is_active ? <Tag color="green">账号可登录</Tag> : <Tag>账号已停用</Tag>}
-              {user.is_admin ? <Tag color="red">管理员</Tag> : <Tag>普通用户</Tag>}
-              {user.locked_until ? <Tag color="red">已锁定</Tag> : <Tag color="green">未锁定</Tag>}
-            </div>
-          </section>
-          <section className="user-section-card">
-            <Typography.Text strong>登录与密码</Typography.Text>
-            <Descriptions column={1} size="small" className="user-security-descriptions">
-              <Descriptions.Item label="最近登录">{formatServerDateTime(user.last_login_at)}</Descriptions.Item>
-              <Descriptions.Item label="登录 IP">{user.last_login_ip || '-'}</Descriptions.Item>
-              <Descriptions.Item label="失败登录次数">{user.login_failed_count || 0}</Descriptions.Item>
-              <Descriptions.Item label="锁定至">{user.locked_until ? formatServerDateTime(user.locked_until) : '未锁定'}</Descriptions.Item>
-              <Descriptions.Item label="强制改密">{user.force_password_change ? '是' : '否'}</Descriptions.Item>
-            </Descriptions>
-          </section>
-          <section className="user-section-card">
-            <Typography.Text strong>身份验证</Typography.Text>
-            <Descriptions column={1} size="small" className="user-security-descriptions">
-              <Descriptions.Item label="MFA">{user.mfa_enabled ? '已启用' : '未启用'}</Descriptions.Item>
-              <Descriptions.Item label="SSO Provider">{user.sso_provider || '-'}</Descriptions.Item>
-              <Descriptions.Item label="SSO Subject">{user.sso_subject || '-'}</Descriptions.Item>
-            </Descriptions>
-          </section>
-          <section className="user-section-card">
-            <Typography.Text strong>风险摘要</Typography.Text>
-            <div className="user-risk-summary">
+        <>
+          <PropertyGroup title="账号状态">
+            {editing ? (
+              <>
+                <Form.Item label="启用" name="is_active" valuePropName="checked"><Switch /></Form.Item>
+                <Form.Item label="超级管理员" name="is_admin" valuePropName="checked"><Switch disabled={saving || user.username === 'admin'} /></Form.Item>
+              </>
+            ) : (
+              <IdentityInspectorValues items={[
+                { label: '登录状态', value: user.is_active ? <Tag color="green">账号可登录</Tag> : <Tag>账号已停用</Tag> },
+                { label: '用户类型', value: user.is_admin ? <Tag color="red">管理员</Tag> : '普通用户' },
+              ]} />
+            )}
+            <IdentityInspectorValues items={[{
+              label: '锁定状态',
+              value: user.locked_until ? <Tag color="red">已锁定</Tag> : '未锁定',
+            }]} />
+          </PropertyGroup>
+          <PropertyGroup title="登录与密码">
+            <IdentityInspectorValues items={[
+              ...loginValues,
+              { label: '失败登录次数', value: user.login_failed_count || 0 },
+              { label: '锁定至', value: user.locked_until ? formatServerDateTime(user.locked_until) : null },
+              { label: '强制改密', value: user.force_password_change ? '是' : '否' },
+            ]} />
+          </PropertyGroup>
+          <PropertyGroup title="身份验证">
+            <IdentityInspectorValues items={[
+              { label: 'MFA', value: user.mfa_enabled ? '已启用' : '未启用' },
+              { label: 'SSO Provider', value: user.sso_provider || null },
+              { label: 'SSO Subject', value: user.sso_subject || null },
+            ]} />
+          </PropertyGroup>
+          <PropertyGroup title="风险摘要">
+            <div className="identity-preview-tags identity-preview-section-content">
               {securityRisks.length ? (
                 securityRisks.map((item) => <Tag key={item} color="orange">{item}</Tag>)
               ) : (
                 <Tag color="green">暂无明显风险</Tag>
               )}
             </div>
-          </section>
-        </div>
+          </PropertyGroup>
+        </>
       ),
     },
     {
       key: 'sessions',
       label: '会话',
       children: (
-        <Table
-          dataSource={sessions}
-          rowKey="session_id"
-          size="small"
-          loading={sessionsLoading}
-          pagination={false}
-          columns={[
-            { title: '方式', dataIndex: 'login_method', width: 80 },
-            { title: 'IP', dataIndex: 'ip_address', width: 120 },
-            { title: '过期时间', dataIndex: 'expires_at', width: 150, render: (value: string | null) => formatServerDateTime(value) },
-            { title: '撤销时间', dataIndex: 'revoked_at', width: 150, render: (value: string | null) => formatServerDateTime(value) },
-            {
-              title: '操作',
-              width: 80,
-              render: (_value, record: any) => (
-                <Button
-                  size="small"
-                  disabled={Boolean(record.revoked_at)}
-                  onClick={async () => {
-                    await adminRevokeSession(record.session_id);
-                    await loadSessions();
-                  }}
-                >
-                  撤销
-                </Button>
-              ),
-            },
-          ]}
-          scroll={{ x: 620 }}
-        />
+        <PropertyGroup title="会话记录">
+          <Table
+            dataSource={sessions}
+            rowKey="session_id"
+            size="small"
+            loading={sessionsLoading}
+            pagination={false}
+            columns={[
+              { title: '方式', dataIndex: 'login_method', width: 80 },
+              { title: 'IP', dataIndex: 'ip_address', width: 120 },
+              { title: '过期时间', dataIndex: 'expires_at', width: 150, render: (value: string | null) => formatServerDateTime(value) },
+              { title: '撤销时间', dataIndex: 'revoked_at', width: 150, render: (value: string | null) => formatServerDateTime(value) },
+              {
+                title: '操作',
+                width: 80,
+                render: (_value, record: any) => (
+                  <Button
+                    size="small"
+                    disabled={Boolean(record.revoked_at)}
+                    onClick={async () => {
+                      await adminRevokeSession(record.session_id);
+                      await loadSessions();
+                    }}
+                  >
+                    撤销
+                  </Button>
+                ),
+              },
+            ]}
+            scroll={{ x: 620 }}
+          />
+        </PropertyGroup>
       ),
     },
   ];
 
   return (
-    <aside className="user-preview-panel" aria-label="用户详情">
-      <div className="user-preview-head">
-        <div>
-          <Space size={6} wrap>
-            <Typography.Title level={5}>{user.display_name || user.username}</Typography.Title>
+    <aside className="user-preview-panel identity-preview property-inspector" aria-label="用户详情" aria-busy={saving}>
+      <PropertyInspectorHeader
+        className="property-inspector-header-compact"
+        title={user.display_name || user.username}
+        titleAccessory={(
+          <span className="identity-preview-tags">
             {user.is_active ? <Tag color="green">启用</Tag> : <Tag>停用</Tag>}
             {user.is_admin && <Tag color="red">管理员</Tag>}
-          </Space>
-        </div>
-        <Space className="user-head-actions" wrap>
-          {editing ? (
-            <>
-              <Button size="small" type="primary" icon={<SaveOutlined />} loading={saving} onClick={saveEdit}>保存</Button>
-              <Button size="small" icon={<CloseOutlined />} disabled={saving} onClick={() => onModeChange('view')}>取消</Button>
-            </>
-          ) : (
-            <>
-              <Button size="small" icon={<EditOutlined />} onClick={() => onModeChange('edit')}>编辑</Button>
-              {user.username !== 'admin' && (
-                <Popconfirm title="确定删除该用户？" onConfirm={() => onDelete(user)}>
-                  <Button size="small" danger icon={<DeleteOutlined />}>删除</Button>
-                </Popconfirm>
-              )}
-            </>
-          )}
-        </Space>
-      </div>
-      <Form form={inlineForm} layout="vertical" component={false} disabled={saving}>
-        <SettingsTabs className="user-preview-tabs" activeKey={activeTab} onChange={setActiveTab} items={tabs} />
+          </span>
+        )}
+        actions={editing ? (
+          <>
+            <Button size="small" type="primary" icon={<SaveOutlined />} loading={saving} onClick={saveEdit}>保存</Button>
+            <Button size="small" icon={<CloseOutlined />} disabled={saving} onClick={() => onModeChange('view')}>取消</Button>
+          </>
+        ) : (
+          <>
+            <Button size="small" icon={<EditOutlined />} onClick={startEdit}>编辑</Button>
+            {user.username !== 'admin' && (
+              <Popconfirm title="确定删除该用户？" onConfirm={() => onDelete(user)}>
+                <Button size="small" danger icon={<DeleteOutlined />}>删除</Button>
+              </Popconfirm>
+            )}
+          </>
+        )}
+      />
+      <Form name="user-properties" form={inlineForm} layout="horizontal" colon={false} size="small" component={false} disabled={saving}>
+        <InspectorTabs className="identity-preview-tabs" aria-label="用户详情分类" animated={false} activeKey={activeTab} onChange={setActiveTab} items={tabs} />
       </Form>
     </aside>
   );

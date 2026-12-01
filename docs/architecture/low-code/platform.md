@@ -1,6 +1,6 @@
 # 低代码平台架构
 
-更新日期：2026-11-17（对应代码版本 0.3.22 草稿）
+更新日期：2026-12-01（对应代码版本 0.3.22 草稿，组件页面入口与指标口径已按 0.3.27 草稿补核）
 
 本文说明低代码平台在代码中的实现方式：页面和 AI 共用的业务服务、配置与运行的分离、表单存储引擎、业务记录边界、组件页面，以及 AI 工具如何接入这些服务。表单字段、版本、规则、权限与审批的细节见[表单管理](forms.md)，应用与菜单见[应用管理](applications.md)，完整接口清单见 [API 参考](../../development/api-reference.md)。
 
@@ -177,7 +177,7 @@ flowchart TB
 - 页面级：`title`、`schemaVersion`（1 或 2，旧快照仍可读取）、默认来源 `sourceFormId`、全局筛选字段 `filterFields`（最多 12 个，只作用于默认来源）、页面角色 `roleIds`、最多 30 个组件 `widgets`、页面样式 `style`（含刷新间隔 `refreshInterval`，0 到 86400 秒）。
 - 组件类型：`record-list`（业务列表）、`record-filter`（筛选）、`metric`（指标）、`chart`（图表，柱、线、饼、排行表）、`workspace`（我的工作台模块）。
 - 组件可以用 `dataBinding.formId` 指定来源；没有指定时继承页面的 `sourceFormId`。
-- 统计组件支持聚合（`count`、`sum`、`avg`、`min`、`max`）、`expression` 公式和共享指标引用（`sharedMetricId`、`sharedMetricVersion`）。
+- 指标卡和分组图表在「数据 → 指标口径」使用来源表单已发布的字段配置统计。基础汇总使用 `aggregate` 和 `measure`，去重计数、条件计数、比率和高级公式使用 `expression`。组件引用共享指标时，通过 `sharedMetricId` 和 `sharedMetricVersion` 读取同源的发布定义。指标库在检查影响后发布新版本时，会同步更新引用页面的草稿或线上版本。
 - 列表组件的 `listSettings` 配置显示列、排序、分页、行点击、工具栏与行操作；`filterSettings` 配置筛选方案、查询与重置按钮。
 
 ### 6.2 与表单的绑定
@@ -185,7 +185,7 @@ flowchart TB
 - 表单的 `config.componentPageEnabled` 和 `config.componentPageCode` 记录它绑定的页面。`POST /pages/forms/{form_id}/binding` 由管理员调用，幂等：已绑定时直接返回原页面；`blank=true` 创建空白页面，`populate=true` 且表单已发布或有看板设计时，由 `page_content_migration` 把原有列表、筛选、指标、图表转换为组件草稿。
 - 第一次绑定时写入 `componentPageLegacyFallback`。页面发布之前，普通用户访问原路由仍进入旧的记录页或程序页；发布之后进入组件页面。
 - 前端 `FormPageEntry`（`/dynamic/:slug`、`/program/:programId`）先请求 `GET /pages/forms/{slug}/binding`。管理员访问一个还没有页面的表单时，前端会自动以 `blank=true, populate=true` 创建绑定。地址带 `?view=records` 时直接显示记录页。
-- `/studio/page-design` 是页面设计工作区，列出全部页面并可新建独立页面；`/pages` 和 `/pages/new` 重定向到这里，`/pages/:code` 打开具体页面。
+- 管理员在「应用与菜单」保存新菜单时创建同名页面草稿，随后通过该菜单的「页面编辑」打开 `/pages/:code?edit=1`。页面发布后，应用运行时按菜单权限显示此入口。旧地址 `/studio/page-design`、`/pages`、`/pages/new` 重定向到 `/studio/applications`。
 - 业务数据设计入口为 `/studio/business-data/:formId/design`。业务列表的组件属性提供「基本」「数据」「录入」「流程」，列表与筛选在「数据」中设置。历史设计链接重定向到对应的配置界面。历史看板运行入口重定向到 `/program/<编码>`。
 - 批量补齐脚本 `backend/scripts/populate_component_pages.py` 默认只预演，加 `--apply` 才写入，只处理尚不存在的页面或 `revision=1`、未发布且没有组件的空页面；`--upgrade` 只升级旧转换程序生成且未修改、未发布的看板草稿。转换遇到范围条件、未知组件类型或非业务表单来源时报错，不会静默丢弃。
 
@@ -194,7 +194,7 @@ flowchart TB
 - 保存草稿（`PUT /pages/{code}/draft`）只校验来源表单属于当前租户，允许组件暂未绑定来源，允许空页面。
 - 发布（`POST /pages/{code}/publish`）执行完整校验：每个组件都必须有来源；来源表单必须已发布；引用的字段必须存在于来源的发布字段中且未归档；列表显示列必须属于来源发布视图；统计公式必须能解析；联动目标必须存在且与源组件来源相同；角色、用户、组织都必须属于当前租户。
 - 草稿和发布都用 `expectedRevision` 做并发检查，修订号不一致返回 409。发布会写入新的 `component_page_versions`。
-- 组件页签发布（`POST /pages/{code}/widgets/{widget_id}/{section}/publish`）只把某个组件的“基本”或“数据”部分合并进当前线上版本，并生成新的页面版本；页面必须已有首个发布版本，新增组件必须通过整页发布。
+- 组件页签发布（`POST /pages/{code}/widgets/{widget_id}/{section}/publish`）把指定组件的「基本」或「数据」部分合并进当前线上版本，并生成新的页面版本。指标卡和图表的统计口径、显示格式、单位与阈值字段属于「数据」。页面必须已有首个发布版本，新增组件须通过整页发布。
 - 页面版本列表和单个版本只读接口供“页面版本管理”使用；恢复版本由前端把旧定义放回草稿，仍走普通的保存与发布。恢复页面不会影响业务记录和来源表单、流程。
 
 ### 6.4 运行期数据与权限
@@ -204,6 +204,7 @@ flowchart TB
 - 列表工具栏按钮组、显示列组、筛选方案和筛选字段组都按“角色、用户、组织”匹配，多个匹配组取并集；没有可用显示列或筛选方案时组件不显示。业务列表内嵌筛选的查询与重置按钮不按适用对象裁剪，取所有组配置按钮的并集。
 - 这些都只是界面层的收窄。来源表单的行范围、字段读写、统计权限仍由记录服务判定，直接调用记录接口时同样生效。
 - `POST /pages/{code}/data` 按来源分组读取数据。前端提交 `filter_queries`（按筛选组件 ID）和 `chart_values`（按图表 ID），服务端根据已发布定义推导目标组件，不接受任意组件 ID；多个条件取交集。必填筛选未填写时，目标列表和统计不出数据。混合来源页面中某个来源无权访问时，只有该来源的组件报错。
+- 组件试算通过管理员预览接口 `POST /pages/{code}/preview` 提交当前草稿、待应用的口径和画布已提交的筛选。传入 `calculation_widget_id` 时只试算目标统计组件，并返回范围内记录数、结果和可用的分子、分母。操作见[指标卡和分组图表配置](../../guides/low-code/business-form-guide.md#94-配置指标卡和分组图表)。
 - 筛选与按钮权限模板保存在 `system_settings`（键 `permission-template:<租户>:<ID>`），按 `toolbar`、`access`、`display`、`filter`、`filter-fields`、`audience` 区分使用范围。
 - “我的工作台”是代码为 `system-workspace-home` 的特殊页面，由管理员首次初始化时创建并直接发布。
 

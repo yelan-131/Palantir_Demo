@@ -128,6 +128,7 @@ async def init_db():
         await _ensure_sqlite_business_tenant_columns(conn)
         await _ensure_sqlite_saas_hardening_columns(conn)
         await _ensure_sqlite_application_columns(conn)
+        await _ensure_sqlite_audit_batches(conn)
         await conn.run_sync(ensure_sqlite_tenant_registry_schema)
         await conn.run_sync(install_application_menu_tools)
         await conn.run_sync(install_component_page_tools)
@@ -277,6 +278,17 @@ async def _ensure_sqlite_ai_memory_columns(conn) -> None:
     for column_name, definition in definitions.items():
         if column_name not in columns:
             await conn.execute(text(f"ALTER TABLE ai_memory_entries ADD COLUMN {column_name} {definition}"))
+
+
+async def _ensure_sqlite_audit_batches(conn) -> None:
+    from sqlalchemy import text
+
+    existing = await conn.execute(text("PRAGMA table_info(audit_logs)"))
+    if not any(row[1] == "parent_event_id" for row in existing.fetchall()):
+        await conn.execute(text("ALTER TABLE audit_logs ADD COLUMN parent_event_id INTEGER REFERENCES audit_logs(id)"))
+    await conn.execute(text(
+        "CREATE INDEX IF NOT EXISTS ix_audit_logs_tenant_parent ON audit_logs (tenant_id, parent_event_id)"
+    ))
 
 
 async def _ensure_sqlite_system_settings_table(conn) -> None:
@@ -576,6 +588,7 @@ async def _ensure_sqlite_tenant_onboarding(conn) -> None:
         "revoked_at": "DATETIME",
         "revoked_by": "INTEGER",
         "replaced_by_invite_id": "INTEGER",
+        "email_delivered": "BOOLEAN",
     }.items():
         if column_name not in invite_columns:
             await conn.execute(text(f"ALTER TABLE tenant_invites ADD COLUMN {column_name} {definition}"))

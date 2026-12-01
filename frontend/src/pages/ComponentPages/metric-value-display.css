@@ -1,0 +1,25 @@
+.component-metric-progress {
+  display: grid;
+  gap: 5px;
+  margin-block-start: 8px;
+}
+
+.component-metric-progress-track {
+  block-size: 6px;
+  overflow: hidden;
+  border-radius: var(--mf-control-radius, 4px);
+  background: var(--mf-border);
+}
+
+.component-metric-progress-track > span {
+  display: block;
+  block-size: 100%;
+  border-radius: inherit;
+  background: var(--mf-primary);
+}
+
+.component-metric-progress-target {
+  color: var(--mf-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}

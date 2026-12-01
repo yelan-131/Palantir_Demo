@@ -1,0 +1,146 @@
+.tenant-activity-alert {
+  margin-block-end: var(--property-group-gap);
+}
+
+.tenant-activity-toolbar,
+.tenant-activity-pagination {
+  display: flex;
+  justify-content: flex-end;
+  padding: 8px 10px;
+}
+
+.tenant-activity-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tenant-activity-item,
+.tenant-activity-empty {
+  min-width: 0;
+  padding: 8px 10px;
+}
+
+.tenant-activity-item + .tenant-activity-item,
+.tenant-activity-pagination {
+  border-block-start: 1px solid var(--property-border);
+}
+
+.tenant-activity-toolbar {
+  border-block-end: 1px solid var(--property-border);
+}
+
+.tenant-activity-item-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tenant-activity-item-heading strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-weight: 600;
+}
+
+.tenant-activity-item-heading .ant-tag {
+  flex-shrink: 0;
+}
+
+.tenant-activity-meta {
+  display: grid;
+  gap: 3px;
+  margin: 6px 0 0;
+  font-size: var(--ui-text-caption-size, 12px);
+}
+
+.tenant-activity-secondary {
+  color: var(--mf-muted);
+  font-size: var(--ui-text-caption-size, 12px);
+  overflow-wrap: anywhere;
+}
+
+.tenant-activity-meta > div {
+  display: grid;
+  grid-template-columns: minmax(0, 5em) minmax(0, 1fr);
+  align-items: baseline;
+  gap: 8px;
+}
+
+.tenant-activity-meta dt,
+.tenant-activity-empty,
+.tenant-activity-audit-details dt {
+  color: var(--mf-muted);
+}
+
+.tenant-activity-meta dd,
+.tenant-activity-audit-details dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.tenant-activity-item .ant-tag {
+  min-width: 0;
+  max-width: 100%;
+  margin-inline-end: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.tenant-activity-roles,
+.tenant-activity-controls,
+.tenant-activity-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.tenant-activity-controls {
+  align-items: center;
+  justify-content: space-between;
+  margin-block-start: 3px;
+}
+
+.tenant-activity-controls > .ant-btn {
+  margin-inline-start: -4px;
+  color: var(--mf-muted);
+}
+
+.tenant-activity-empty {
+  margin: 0;
+}
+
+.tenant-activity-audit-details {
+  margin-block-start: 5px;
+  font-size: var(--ui-text-caption-size, 12px);
+}
+
+.tenant-activity-audit-details > summary {
+  width: fit-content;
+  padding-block: 3px;
+  color: var(--mf-primary);
+  cursor: pointer;
+}
+
+.tenant-activity-audit-details > summary:focus-visible {
+  outline: 2px solid var(--mf-focus);
+  outline-offset: 2px;
+}
+
+.tenant-activity-audit-details dl {
+  display: grid;
+  gap: 8px;
+  margin: 4px 0 0;
+}
+
+.tenant-activity-audit-details pre {
+  max-block-size: 160px;
+  overflow: auto;
+  margin: 3px 0 0;
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: var(--property-soft);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}

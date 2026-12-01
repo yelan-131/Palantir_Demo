@@ -50,6 +50,7 @@ export interface RuntimeAnalyticsDesign {
 }
 export interface AnalyticsWidgetData {
   metricValues: Record<string, number | null>;
+  calculationDetails?: Record<string, {numerator: number | null; denominator: number | null}>;
   series: Array<{name: string; [key: string]: string | number | null}>;
   rows: AnalyticsRow[];
   total: number;

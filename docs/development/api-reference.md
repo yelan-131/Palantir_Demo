@@ -1,6 +1,6 @@
 # API 参考
 
-更新日期 2026-11-25，对应代码版本 0.3.27 草稿。
+更新日期 2026-12-01，对应代码版本 0.3.27 草稿。
 
 接口以代码为准：路由挂载见 `backend/app/main.py`，各模块实现见 `backend/app/api/*.py`。
 第 6 节的接口清单由 `scripts/docs/generate_api_reference.py` 静态解析路由装饰器生成，不需要安装后端依赖。
@@ -26,9 +26,11 @@ curl -X POST http://localhost:8000/api/v1/auth/login \
   -d '{"username":"<用户名>","password":"<密码>"}'
 ```
 
-请求体字段：`username`、`password`，可选 `tenant_id`、`mfa_code`。
+请求体包含 `username` 和 `password`，可选 `tenant_id`、`tenant_slug` 和 `mfa_code`。同时提供租户 ID 和标识时，两者须匹配。发起密码重置时也可用 `tenant_slug` 指定租户。
 成功时返回 `token`、`user`、`requires_mfa`、`requires_password_change`，并同时写入 HttpOnly Cookie `access_token`。
 开启了 MFA 的账号首次返回 `requires_mfa: true`，需要带 `mfa_code` 再次登录。
+
+`requires_password_change: true` 表示当前会话需要先改密。可以调用 `GET /api/v1/auth/me` 确认该状态，使用 `POST /api/v1/auth/change-password` 提交 `old_password` 和 `new_password`，或调用 `POST /api/v1/auth/logout` 退出。强制改密期间访问其他受保护接口会收到 `403`，响应标头 `X-Error-Code` 为 `AUTH_PASSWORD_CHANGE_REQUIRED`。当前密码填错时，改密接口返回 `401 AUTH_CURRENT_PASSWORD_INCORRECT`，可以重试。
 
 后续请求携带令牌：
 
@@ -65,6 +67,7 @@ Authorization: Bearer <token>
 | `GET` | `/api/v1/release/current` |
 | `GET` | `/api/v1/productization/readiness` |
 | `POST` | `/api/v1/auth/login` |
+| `POST` | `/api/v1/auth/invite/preview`（校验邀请令牌） |
 | `POST` | `/api/v1/auth/invite/accept` |
 | `GET` | `/api/v1/auth/oidc/config` |
 | `POST` | `/api/v1/auth/oidc/login-url` |
@@ -104,9 +107,9 @@ Authorization: Bearer <token>
 | `/quality` | `quality.py` | SPC、缺陷、检验、CAPA、质量事件影响与追溯 |
 | `/supply-chain` | `supply_chain.py` | 供应商、库存、发运、风险评估 |
 | `/reports` | `reports.py` | 报表定义与快照 |
-| `/data-sources` | `data_sources.py` | 数据源管理、连接测试、元数据扫描、数据预览与同步 |
+| `/data-sources` | `data_sources.py` | 数据源管理、连接测试、元数据扫描、数据预览、映射入表与运行回执 |
 | `/pipelines` | `pipeline.py` | 数据管道与运行记录 |
-| `/semantic-assets` | `semantic_assets.py` | 数据资产、本体对象与关系、本体候选与发布、语义映射工作台、页面契约 |
+| `/semantic-assets` | `semantic_assets.py` | 数据资产、本体模型与关系、对象记录与附件、相似特征、语义映射与发布、页面契约 |
 | `/ontology` | `ontology.py` | 实体类型、实例、关系与时间线 |
 | `/graph` | `graph.py` | 知识图谱资产、Neo4j 统计、实体关系、影响分析、追溯、中心度、质量演示同步 |
 | `/knowledge` | `knowledge.py` | 知识空间与目录、文档上传与解析、OCR、分块、抽取任务、检索、知识卡片、知识问答会话 |
@@ -126,7 +129,7 @@ Authorization: Bearer <token>
 路径省略 `/api/v1` 前缀（`/` 与 `/health` 除外）。处理函数格式为 `模块.函数名`，可直接在 `backend/app/api/` 中搜索。
 
 <!-- api-routes:start -->
-共 425 个接口。
+共 430 个接口。
 
 ### 根路径（2）
 
@@ -135,7 +138,7 @@ Authorization: Bearer <token>
 | `GET` | `/` | 公开 | `main.root` |
 | `GET` | `/health` | 公开 | `main.health` |
 
-### `admin`（28）
+### `admin`（29）
 
 | 方法 | 路径 | 访问要求 | 处理函数 |
 | --- | --- | --- | --- |
@@ -147,7 +150,7 @@ Authorization: Bearer <token>
 | `PUT` | `/admin/applications/{app_id}/bindings` | 管理员 | `applications.admin_update_application_bindings` |
 | `GET` | `/admin/audit-logs` | 管理员 | `admin.list_audit_logs` |
 | `GET` | `/admin/iam/settings` | 管理员 | `admin.get_iam_settings` |
-| `PUT` | `/admin/iam/settings` | 管理员 | `admin.update_iam_settings` |
+| `PUT` | `/admin/iam/settings` | 平台管理员 | `admin.update_iam_settings` |
 | `GET` | `/admin/org-units` | 管理员 | `admin.list_org_units` |
 | `POST` | `/admin/org-units` | 管理员 | `admin.create_org_unit` |
 | `PUT` | `/admin/org-units/{org_id}` | 管理员 | `admin.update_org_unit` |
@@ -158,6 +161,7 @@ Authorization: Bearer <token>
 | `GET` | `/admin/role-templates` | 管理员 | `admin.list_role_templates` |
 | `GET` | `/admin/roles` | 管理员 | `admin.list_roles` |
 | `POST` | `/admin/roles` | 管理员 | `admin.create_role` |
+| `PUT` | `/admin/roles/{role_id}` | 管理员 | `admin.update_role` |
 | `DELETE` | `/admin/roles/{role_id}` | 管理员 | `admin.delete_role` |
 | `PUT` | `/admin/roles/{role_id}/permissions` | 管理员 | `admin.set_permissions` |
 | `POST` | `/admin/sessions/{session_id}/revoke` | 管理员 | `admin.revoke_user_session` |
@@ -248,12 +252,13 @@ Authorization: Bearer <token>
 | `GET` | `/applications/{app_id}` | 登录 | `applications.get_application` |
 | `GET` | `/applications/{app_id}/menus` | 登录 | `applications.list_application_menus` |
 
-### `auth`（13）
+### `auth`（14）
 
 | 方法 | 路径 | 访问要求 | 处理函数 |
 | --- | --- | --- | --- |
 | `POST` | `/auth/change-password` | 登录 | `auth.change_password` |
 | `POST` | `/auth/invite/accept` | 公开 | `auth.accept_invite` |
+| `POST` | `/auth/invite/preview` | 公开 | `auth.preview_invite` |
 | `POST` | `/auth/login` | 公开 | `auth.login` |
 | `POST` | `/auth/logout` | 登录 | `auth.logout` |
 | `GET` | `/auth/me` | 登录 | `auth.get_me` |
@@ -321,7 +326,7 @@ Authorization: Bearer <token>
 | `GET` | `/data-sources/{source_id}/sync-status` | 登录 | `data_sources.get_sync_status` |
 | `POST` | `/data-sources/{source_id}/test` | 登录 | `data_sources.test_connection` |
 
-### `forms`（57）
+### `forms`（58）
 
 | 方法 | 路径 | 访问要求 | 处理函数 |
 | --- | --- | --- | --- |
@@ -370,6 +375,7 @@ Authorization: Bearer <token>
 | `GET` | `/forms/{form_id}/records` | 登录 | `forms.list_dynamic_records` |
 | `POST` | `/forms/{form_id}/records` | 登录 | `forms.create_dynamic_record` |
 | `GET` | `/forms/{form_id}/records-export` | 登录 | `forms.export_records_page` |
+| `GET` | `/forms/{form_id}/records/actor-options` | 登录 | `forms.list_record_actor_options` |
 | `GET` | `/forms/{form_id}/records/{record_id}` | 登录 | `forms.get_dynamic_record` |
 | `PUT` | `/forms/{form_id}/records/{record_id}` | 登录 | `forms.update_dynamic_record` |
 | `DELETE` | `/forms/{form_id}/records/{record_id}` | 登录 | `forms.delete_dynamic_record` |
@@ -634,7 +640,7 @@ Authorization: Bearer <token>
 | --- | --- | --- | --- |
 | `GET` | `/search` | 登录 | `search.cross_entity_search` |
 
-### `semantic-assets`（30）
+### `semantic-assets`（32）
 
 | 方法 | 路径 | 访问要求 | 处理函数 |
 | --- | --- | --- | --- |
@@ -649,11 +655,13 @@ Authorization: Bearer <token>
 | `GET` | `/semantic-assets/ontology-objects` | 登录 | `semantic_assets.list_ontology_objects` |
 | `POST` | `/semantic-assets/ontology-objects` | 登录 | `semantic_assets.create_ontology_object` |
 | `PUT` | `/semantic-assets/ontology-objects/{object_id}` | 登录 | `semantic_assets.update_ontology_object` |
+| `GET` | `/semantic-assets/ontology-objects/{object_id}/attachments/{property_code}/{file_id}` | 登录 | `semantic_assets.download_ontology_instance_attachment` |
 | `GET` | `/semantic-assets/ontology-objects/{object_id}/record` | 登录 | `semantic_assets.get_ontology_instance` |
 | `PUT` | `/semantic-assets/ontology-objects/{object_id}/record-binding` | 管理员 | `semantic_assets.bind_ontology_records` |
 | `GET` | `/semantic-assets/ontology-objects/{object_id}/record-edit` | 登录 | `semantic_assets.get_ontology_instance_editor` |
 | `PUT` | `/semantic-assets/ontology-objects/{object_id}/record-edit` | 登录 | `semantic_assets.update_ontology_instance` |
 | `GET` | `/semantic-assets/ontology-objects/{object_id}/records` | 登录 | `semantic_assets.list_ontology_instances` |
+| `PUT` | `/semantic-assets/ontology-objects/{object_id}/similarity-features` | 管理员 | `semantic_assets.update_ontology_similarity_features` |
 | `GET` | `/semantic-assets/ontology-relations` | 登录 | `semantic_assets.list_ontology_relations` |
 | `POST` | `/semantic-assets/ontology-relations` | 登录 | `semantic_assets.create_ontology_relation` |
 | `PUT` | `/semantic-assets/ontology-relations/{relation_id}/record-link` | 管理员 | `semantic_assets.bind_ontology_link` |

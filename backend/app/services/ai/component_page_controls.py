@@ -6,6 +6,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, create_model, model_validator
 
+from app.services.component_registry import AiAddableComponentType
+
 from .page_controls import dispatch_page_action
 from .permission_resolver import PermissionDecision, PermissionResolver, build_default_rules, load_permission_rules
 from .policies import decide_ai_permission
@@ -27,7 +29,7 @@ class Operation(BaseModel):
 
 class AddWidget(Operation):
     action: Literal['add']
-    widget_type: Literal['record-list', 'metric', 'chart']
+    widget_type: AiAddableComponentType
 
 
 def patch_model(name, source, fields):

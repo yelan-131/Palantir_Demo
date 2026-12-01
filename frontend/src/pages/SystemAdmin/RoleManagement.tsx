@@ -1,9 +1,9 @@
-import SettingsTabs from '@/components/SettingsTabs';
+import { PropertyGroup, PropertyInspectorHeader } from '@/components/PropertyInspector';
+import InspectorTabs from '@/components/PropertyInspector/InspectorTabs';
 import { isPlatformAdmin, useAuthStore } from '@/stores/authStore';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Button,
-  Descriptions,
   Empty,
   Form,
   Input,
@@ -11,6 +11,7 @@ import {
   Pagination,
   Popconfirm,
   Select,
+  Skeleton,
   Space,
   Switch,
   Table,
@@ -18,7 +19,7 @@ import {
   Typography,
   message,
 } from 'antd';
-import { DeleteOutlined, EditOutlined, PlusOutlined, ReloadOutlined, RobotOutlined } from '@/components/Icon/ant';
+import { DeleteOutlined, EditOutlined, PlusOutlined, ReloadOutlined } from '@/components/Icon/ant';
 import {
   adminCreateRole,
   adminDeleteRole,
@@ -31,6 +32,7 @@ import {
   getAISettings,
   updateAISettings,
 } from '@/services/api';
+import { IdentityInspectorValues } from './IdentityInspectorValues';
 
 interface RoleItem {
   id: number;
@@ -378,15 +380,26 @@ export default function RoleManagement() {
   );
 }
 
+interface AIRolePolicyValues {
+  enabled: boolean;
+  agentMode: string;
+  capabilities: string[];
+  domains: string[];
+}
+
 function AIRolePolicyPanel({ role, editable, onEditEnd }: {
   role: RoleItem;
   editable: boolean;
   onEditEnd: () => void;
 }) {
-  const [form] = Form.useForm();
-  const [settings, setSettings] = useState<Record<string, any> | null>(null);
+  const [form] = Form.useForm<AIRolePolicyValues>();
+  const [policyState, setPolicyState] = useState<{
+    settings: Record<string, any>;
+    policy: AIRolePolicyValues;
+  } | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const { settings, policy } = policyState ?? {};
 
   const loadPolicy = useCallback(async () => {
     setLoading(true);
@@ -401,11 +414,11 @@ function AIRolePolicyPanel({ role, editable, onEditEnd }: {
         domains: [],
         agentMode: role.name === 'viewer' ? 'readonly' : 'save_after_confirm',
       };
-      setSettings(nextSettings);
+      setPolicyState({ settings: nextSettings, policy });
       form.resetFields();
       form.setFieldsValue(policy);
     } catch {
-      setSettings(null);
+      setPolicyState(null);
       message.error('AI 策略加载失败');
     } finally {
       setLoading(false);
@@ -414,7 +427,7 @@ function AIRolePolicyPanel({ role, editable, onEditEnd }: {
 
   useEffect(() => { loadPolicy(); }, [loadPolicy, editable]);
 
-  const savePolicy = async (values: Record<string, unknown>) => {
+  const savePolicy = async (values: AIRolePolicyValues) => {
     if (!settings || loading || saving || !editable) return;
     setSaving(true);
     try {
@@ -434,44 +447,68 @@ function AIRolePolicyPanel({ role, editable, onEditEnd }: {
     }
   };
 
+  const renderOptions = (values: string[], options: Array<{ value: string; label: string }>) => (
+    values?.length ? (
+      <span className="identity-preview-tags">
+        {values.map((value) => <Tag key={value}>{options.find((option) => option.value === value)?.label ?? value}</Tag>)}
+      </span>
+    ) : null
+  );
+
   return (
-    <section className="role-section-card">
-      <Space direction="vertical" style={{ width: '100%' }} size={12}>
-        <Space align="center" style={{ justifyContent: 'space-between', width: '100%' }}>
-          <Space>
-            <RobotOutlined />
-            <Typography.Text strong>{role.label} 的 AI 策略</Typography.Text>
-          </Space>
-          <Space>
-            {editable ? (
-              <>
-                <Button size="small" onClick={onEditEnd} disabled={saving}>取消</Button>
-                <Button size="small" type="primary" onClick={() => form.submit()} loading={saving} disabled={loading || !settings}>保存</Button>
-              </>
-            ) : (
-              <Button size="small" onClick={loadPolicy} loading={loading}>刷新</Button>
-            )}
-          </Space>
-        </Space>
-        <Typography.Text type="secondary">
-          全局 AI 策略按角色编码匹配，控制 AI 能力、可访问的业务域和写入确认方式。
-        </Typography.Text>
-        <Form form={form} layout="vertical" onFinish={savePolicy} disabled={!editable || loading || saving || !settings}>
-          <Form.Item name="enabled" label="启用该角色 AI 策略" valuePropName="checked">
-            <Switch />
-          </Form.Item>
-          <Form.Item name="agentMode" label="Agent 执行模式" rules={[{ required: true }]}>
-            <Select options={aiAgentModeOptions} />
-          </Form.Item>
-          <Form.Item name="capabilities" label="AI 能力" rules={[{ required: true }]}>
-            <Select mode="multiple" options={aiCapabilityOptions} />
-          </Form.Item>
-          <Form.Item name="domains" label="可访问业务域">
-            <Select mode="multiple" options={aiDomainOptions} />
-          </Form.Item>
-        </Form>
-      </Space>
-    </section>
+    <PropertyGroup key={editable ? 'edit' : 'view'} title={`${role.label} 的 AI 策略`}>
+      <p className="role-policy-description">全局 AI 策略按角色编码匹配，控制 AI 能力、可访问的业务域和写入确认方式。</p>
+      <Form
+        name="role-ai-policy"
+        form={form}
+        layout="horizontal"
+        colon={false}
+        size="small"
+        onFinish={savePolicy}
+        disabled={!editable || loading || saving || !settings}
+      >
+        {editable && (
+          <>
+            <Form.Item name="enabled" label="启用 AI 策略" valuePropName="checked">
+              <Switch />
+            </Form.Item>
+            <Form.Item name="agentMode" label="Agent 执行模式" rules={[{ required: true }]}>
+              <Select options={aiAgentModeOptions} />
+            </Form.Item>
+            <Form.Item name="capabilities" label="AI 能力" rules={[{ required: true }]}>
+              <Select mode="multiple" options={aiCapabilityOptions} />
+            </Form.Item>
+            <Form.Item name="domains" label="可访问业务域">
+              <Select mode="multiple" options={aiDomainOptions} />
+            </Form.Item>
+          </>
+        )}
+      </Form>
+      {!editable && (
+        policy ? (
+          <IdentityInspectorValues items={[
+            { label: 'AI 策略状态', value: policy.enabled ? '已启用' : '已停用' },
+            { label: 'Agent 执行模式', value: aiAgentModeOptions.find(({ value }) => value === policy.agentMode)?.label ?? policy.agentMode },
+            { label: 'AI 能力', value: renderOptions(policy.capabilities, aiCapabilityOptions) },
+            { label: '可访问业务域', value: renderOptions(policy.domains, aiDomainOptions) },
+          ]} />
+        ) : loading ? (
+          <Skeleton className="identity-preview-section-content" paragraph={{ rows: 3 }} title={false} />
+        ) : (
+          <div className="identity-preview-section-content">AI 策略加载失败</div>
+        )
+      )}
+      <div className="role-policy-actions">
+        {editable ? (
+          <>
+            <Button size="small" onClick={onEditEnd} disabled={saving}>取消</Button>
+            <Button size="small" type="primary" onClick={() => form.submit()} loading={saving} disabled={loading || !settings}>保存</Button>
+          </>
+        ) : (
+          <Button size="small" icon={<ReloadOutlined />} onClick={loadPolicy} loading={loading}>刷新</Button>
+        )}
+      </div>
+    </PropertyGroup>
   );
 }
 
@@ -497,8 +534,8 @@ function RolePreviewPanel({
 
   if (!role) {
     return (
-      <aside className="role-preview-panel">
-        <Empty description="选择一个角色查看权限范围" />
+      <aside className="role-preview-panel identity-preview property-inspector" aria-label="角色详情">
+        <Empty className="identity-preview-empty" image={Empty.PRESENTED_IMAGE_SIMPLE} description="选择一个角色查看权限范围" />
       </aside>
     );
   }
@@ -525,36 +562,39 @@ function RolePreviewPanel({
       key: 'overview',
       label: '详情',
       children: (
-        <div className="role-detail-grid">
-          <section className="role-info-card">
-            <Typography.Text strong>基本信息</Typography.Text>
-            <Descriptions column={1} size="small">
-              <Descriptions.Item label="角色编码">{role.name}</Descriptions.Item>
-              <Descriptions.Item label="显示名称">{role.label}</Descriptions.Item>
-              <Descriptions.Item label="描述">{role.description || '-'}</Descriptions.Item>
-              <Descriptions.Item label="权限规则">{permissions.length}</Descriptions.Item>
-              <Descriptions.Item label="系统角色">{role.name === 'admin' ? '是' : '否'}</Descriptions.Item>
-            </Descriptions>
-          </section>
-        </div>
+        <PropertyGroup title="基本信息">
+          <IdentityInspectorValues items={[
+            { label: '角色编码', value: <code className="ui-mono">{role.name}</code> },
+            { label: '显示名称', value: role.label },
+            { label: '描述', value: role.description },
+            { label: '权限规则', value: permissions.length },
+            { label: '系统角色', value: role.name === 'admin' ? '是' : '否' },
+          ]} />
+        </PropertyGroup>
       ),
     },
     {
       key: 'users',
       label: `用户 (${boundUsers.length})`,
       children: (
-        <div className="role-user-list">
-          {boundUsers.length ? boundUsers.map((user) => (
-            <div className="role-user-row" key={user.id}>
-              <div>
-                <strong>{user.display_name || user.username}</strong>
-                <small>{user.username} / {user.email || '未配置邮箱'}</small>
-              </div>
-              {user.is_admin && <Tag color="red">管理员</Tag>}
-              {user.is_active ? <Tag color="green">启用</Tag> : <Tag>停用</Tag>}
+        <PropertyGroup title="绑定用户">
+          {boundUsers.length ? (
+            <div className="role-user-list">
+              {boundUsers.map((user) => (
+                <div className="role-user-row" key={user.id}>
+                  <div>
+                    <strong>{user.display_name || user.username}</strong>
+                    <small>{user.username} / {user.email || '未配置邮箱'}</small>
+                  </div>
+                  <span className="identity-preview-tags">
+                    {user.is_admin && <Tag color="red">管理员</Tag>}
+                    {user.is_active ? <Tag color="green">启用</Tag> : <Tag>停用</Tag>}
+                  </span>
+                </div>
+              ))}
             </div>
-          )) : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无绑定用户" />}
-        </div>
+          ) : <Empty className="identity-preview-empty" image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无绑定用户" />}
+        </PropertyGroup>
       ),
     },
     {
@@ -572,15 +612,16 @@ function RolePreviewPanel({
   ];
 
   return (
-    <aside className="role-preview-panel">
-      <div className="role-preview-head">
-        <div>
-          <Space size={6} wrap>
-            <Typography.Title level={5}>{role.label}</Typography.Title>
+    <aside className="role-preview-panel identity-preview property-inspector" aria-label="角色详情">
+      <PropertyInspectorHeader
+        className="property-inspector-header-compact"
+        title={role.label}
+        titleAccessory={(
+          <span className="identity-preview-tags">
             <Tag color={role.name === 'admin' ? 'gold' : 'blue'}>{role.name === 'admin' ? '系统角色' : '业务角色'}</Tag>
-          </Space>
-        </div>
-        <Space className="role-head-actions" wrap>
+          </span>
+        )}
+        actions={<>
           <Button
             size="small"
             icon={<EditOutlined />}
@@ -594,11 +635,13 @@ function RolePreviewPanel({
               <Button size="small" danger icon={<DeleteOutlined />}>删除</Button>
             </Popconfirm>
           )}
-        </Space>
-      </div>
+        </>}
+      />
 
-      <SettingsTabs
-        className="role-preview-tabs"
+      <InspectorTabs
+        className="identity-preview-tabs"
+        aria-label="角色详情分类"
+        animated={false}
         activeKey={visibleTab}
         onChange={(tab) => {
           setActiveTab(tab);
@@ -606,7 +649,6 @@ function RolePreviewPanel({
         }}
         items={canManageGlobalSettings ? tabs : tabs.filter(tab => tab.key !== 'ai-policy')}
       />
-
     </aside>
   );
 }

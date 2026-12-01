@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import zipfile
 from datetime import datetime
 from pathlib import Path
@@ -10,39 +11,45 @@ from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import desc, func, select, text
+from sqlalchemy import desc, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import current_tenant_id, current_user_id, get_db, require_admin, require_platform_admin
+from app.api.deps import current_user_id, get_db, require_platform_admin
 from app.core.audit import write_audit_log
 from app.core.security import hash_password
+from app.services.field_uniqueness import lock as lock_tenant_writes
 from app.services.tenant_onboarding import (
     DEFAULT_TENANT_CONFIG,
     DEFAULT_TENANT_LIMITS,
+    assert_tenant_quota,
     create_invite,
     create_password_reset,
+    deliver_invite,
+    effective_tenant_limits,
+    email_domain,
     normalize_domain,
+    normalize_invite_email,
 )
 
 router = APIRouter(dependencies=[Depends(require_platform_admin)])
 
 
 class TenantCreate(BaseModel):
-    name: str
+    name: str = Field(max_length=200)
     slug: str
     domains: list[str] = Field(default_factory=list)
-    admin_email: Optional[str] = None
+    admin_email: str
     config: dict = Field(default_factory=dict)
     limits: dict = Field(default_factory=dict)
 
 
 class TenantUpdate(BaseModel):
-    name: Optional[str] = None
+    name: Optional[str] = Field(default=None, max_length=200)
     status: Optional[str] = None
     domains: Optional[list[str]] = None
     config: Optional[dict] = None
     limits: Optional[dict] = None
-    suspended_reason: Optional[str] = None
+    suspended_reason: Optional[str] = Field(default=None, max_length=1000)
 
 
 class TenantInviteRequest(BaseModel):
@@ -162,9 +169,23 @@ def _clean_limits(limits: dict | None) -> dict:
 
 def _slug(value: str) -> str:
     normalized = (value or "").strip().lower()
-    if not normalized or not all(ch.isalnum() or ch == "-" for ch in normalized):
-        raise HTTPException(422, "Tenant slug may contain lowercase letters, numbers, and hyphens")
+    if len(normalized) > 100 or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", normalized):
+        raise HTTPException(422, "Tenant slug must be 1 to 100 lowercase letters and numbers, with single hyphens between segments")
     return normalized
+
+
+def _tenant_name(name: str) -> str:
+    name = name.strip()
+    if not name:
+        raise HTTPException(422, "Tenant name is required")
+    return name
+
+
+def _tenant_domains(values: list[str]) -> list[str]:
+    domains = [normalize_domain(item) for item in values]
+    if len(set(domains)) != len(domains):
+        raise HTTPException(409, "Duplicate tenant domain")
+    return domains
 
 
 async def _tenant_payload(db: AsyncSession, tenant) -> dict:
@@ -173,14 +194,29 @@ async def _tenant_payload(db: AsyncSession, tenant) -> dict:
     domains = (await db.execute(
         select(TenantDomain).where(TenantDomain.tenant_id == tenant.id).order_by(TenantDomain.is_primary.desc(), TenantDomain.id)
     )).scalars().all()
+    has_active_admin = await db.scalar(select(User.id).where(
+        User.tenant_id == tenant.id, User.is_admin.is_(True), User.is_active.is_(True),
+    ).limit(1))
+    onboarding_status = "ready" if has_active_admin else "uninvited"
+    if not has_active_admin:
+        latest_invite = (await db.execute(
+            select(TenantInvite.accepted_at)
+            .where(TenantInvite.tenant_id == tenant.id, TenantInvite.role == "admin")
+            .order_by(desc(TenantInvite.created_at), desc(TenantInvite.id))
+            .limit(1)
+        )).first()
+        if latest_invite and latest_invite.accepted_at is None:
+            onboarding_status = "pending"
     now = datetime.utcnow()
     return {
         "id": tenant.id,
         "name": tenant.name,
         "slug": tenant.slug,
         "status": tenant.status,
+        "onboardingStatus": onboarding_status,
         "config": tenant.config or {},
         "limits": tenant.limits or {},
+        "effectiveLimits": effective_tenant_limits(tenant.limits),
         "domains": [{"id": item.id, "domain": item.domain, "status": item.status, "isPrimary": item.is_primary} for item in domains],
         "usage": {
             "users": await db.scalar(select(func.count(User.id)).where(User.tenant_id == tenant.id)) or 0,
@@ -212,10 +248,10 @@ async def _tenant_payload(db: AsyncSession, tenant) -> dict:
 def _invite_status(invite) -> str:
     if invite.accepted_at is not None:
         return "accepted"
-    if getattr(invite, "revoked_at", None) is not None:
-        return "revoked"
     if getattr(invite, "replaced_by_invite_id", None) is not None:
         return "replaced"
+    if getattr(invite, "revoked_at", None) is not None:
+        return "revoked"
     if invite.expires_at < datetime.utcnow():
         return "expired"
     return "pending"
@@ -235,6 +271,7 @@ def _invite_payload(invite) -> dict[str, Any]:
         "invitedBy": invite.invited_by,
         "userId": invite.user_id,
         "replacedByInviteId": getattr(invite, "replaced_by_invite_id", None),
+        "emailDelivered": invite.email_delivered,
     }
 
 
@@ -283,6 +320,12 @@ async def _tenant_detail_payload(db: AsyncSession, tenant) -> dict:
         .order_by(desc(TenantInvite.created_at), desc(TenantInvite.id))
         .limit(20)
     )).scalars().all()
+    latest_admin_invite = await db.scalar(
+        select(TenantInvite)
+        .where(TenantInvite.tenant_id == tenant.id, TenantInvite.role == "admin")
+        .order_by(desc(TenantInvite.created_at), desc(TenantInvite.id))
+        .limit(1)
+    )
     audits = (await db.execute(
         select(AuditLog)
         .where(AuditLog.tenant_id == tenant.id)
@@ -293,6 +336,7 @@ async def _tenant_detail_payload(db: AsyncSession, tenant) -> dict:
         "adminUsers": [user_payload(item) for item in admin_users],
         "users": [user_payload(item) for item in active_users],
         "recentInvites": [_invite_payload(item) for item in invites],
+        "latestAdminInvite": _invite_payload(latest_admin_invite) if latest_admin_invite else None,
         "recentAuditLogs": [
             {
                 "id": item.id,
@@ -317,13 +361,27 @@ async def _ensure_role(db: AsyncSession, tenant_id: int, name: str, label: str):
     role = await db.scalar(select(Role).where(Role.tenant_id == tenant_id, Role.name == name))
     if role:
         return role
-    legacy_global_role = await db.scalar(select(Role).where(Role.name == name))
-    if legacy_global_role and legacy_global_role.tenant_id != tenant_id:
-        return None
     role = Role(tenant_id=tenant_id, name=name, label=label)
     db.add(role)
     await db.flush()
     return role
+
+
+async def _replace_pending_invites(db: AsyncSession, replacement, actor_id: int | None) -> None:
+    from app.models.relational import TenantInvite
+
+    await db.execute(
+        update(TenantInvite)
+        .where(
+            TenantInvite.tenant_id == replacement.tenant_id,
+            TenantInvite.email == replacement.email,
+            TenantInvite.id != replacement.id,
+            TenantInvite.accepted_at.is_(None),
+            TenantInvite.revoked_at.is_(None),
+            TenantInvite.replaced_by_invite_id.is_(None),
+        )
+        .values(revoked_at=datetime.utcnow(), revoked_by=actor_id, replaced_by_invite_id=replacement.id)
+    )
 
 
 @router.get("/tenants")
@@ -351,16 +409,18 @@ async def create_tenant(body: TenantCreate, user: dict = Depends(require_platfor
     slug = _slug(body.slug)
     if await db.scalar(select(Tenant.id).where(Tenant.slug == slug)):
         raise HTTPException(409, "Tenant slug already exists")
-    domains = [normalize_domain(item) for item in body.domains]
-    if len(set(domains)) != len(domains):
-        raise HTTPException(409, "Duplicate tenant domain")
+    name = _tenant_name(body.name)
+    domains = _tenant_domains(body.domains)
+    email = normalize_invite_email(body.admin_email)
     if domains:
+        if email_domain(email) not in domains:
+            raise HTTPException(422, "Admin email domain must belong to the tenant")
         existing = (await db.execute(select(TenantDomain.domain).where(TenantDomain.domain.in_(domains)))).scalars().all()
         if existing:
             raise HTTPException(409, f"Tenant domain already exists: {existing[0]}")
 
     tenant = Tenant(
-        name=body.name,
+        name=name,
         slug=slug,
         status="active",
         config={**DEFAULT_TENANT_CONFIG, **body.config},
@@ -374,84 +434,99 @@ async def create_tenant(body: TenantCreate, user: dict = Depends(require_platfor
     admin_role = await _ensure_role(db, tenant.id, "admin", "Tenant Admin")
     await _ensure_role(db, tenant.id, "member", "Member")
 
-    invite_payload = None
-    if body.admin_email:
-        email = body.admin_email.strip().lower()
-        if domains and normalize_domain(email.rsplit("@", 1)[1]) not in domains:
-            raise HTTPException(422, "Admin email domain must belong to the tenant")
-        pending = User(
-            tenant_id=tenant.id,
-            username=email,
-            email=email,
-            display_name=email,
-            hashed_password=hash_password("pending-invite"),
-            is_active=False,
-            is_admin=True,
-            force_password_change=True,
-        )
-        db.add(pending)
-        await db.flush()
-        if admin_role:
-            db.add(UserRole(tenant_id=tenant.id, user_id=pending.id, role_id=admin_role.id))
-        invite_payload = await create_invite(db, tenant_id=tenant.id, email=email, role="admin", invited_by=current_user_id(user))
+    pending = User(
+        tenant_id=tenant.id,
+        username=email,
+        email=email,
+        display_name=email,
+        hashed_password=hash_password("pending-invite"),
+        is_active=False,
+        is_admin=True,
+        force_password_change=True,
+    )
+    db.add(pending)
+    await db.flush()
+    db.add(UserRole(tenant_id=tenant.id, user_id=pending.id, role_id=admin_role.id))
+    invite, link = await create_invite(db, tenant_id=tenant.id, email=email, role="admin", invited_by=current_user_id(user))
     await db.commit()
+    invite_payload = await deliver_invite(db, invite, link, tenant.name)
     await write_audit_log(
         tenant_id=tenant.id,
         user_id=current_user_id(user),
         action="create_tenant",
         resource_type="tenant",
         resource_id=tenant.id,
-        new_values={"slug": tenant.slug, "domains": domains, "admin_email": body.admin_email},
+        new_values={"slug": tenant.slug, "domains": domains, "admin_email": email, "emailDelivered": invite.email_delivered},
     )
     payload = await _tenant_payload(db, tenant)
-    if invite_payload:
-        payload["adminInvite"] = invite_payload
+    payload["adminInvite"] = invite_payload
     return {"data": payload}
 
 
 @router.put("/tenants/{tenant_id}")
 async def update_tenant(tenant_id: int, body: TenantUpdate, user: dict = Depends(require_platform_admin), db: AsyncSession = Depends(get_db)):
-    from app.models.relational import Tenant, TenantDomain
+    from app.models.relational import Tenant, TenantDomain, UserSession
 
+    await lock_tenant_writes(db, tenant_id)
     tenant = await db.get(Tenant, tenant_id)
     if not tenant:
         raise HTTPException(404, "Tenant not found")
     if body.status is not None and body.status not in {"active", "suspended", "archived"}:
         raise HTTPException(422, "Invalid tenant status")
+    if tenant_id == 1 and body.status in {"suspended", "archived"}:
+        raise HTTPException(422, "The platform tenant cannot be suspended or archived")
     if tenant.status == "archived" and body.status == "active":
         raise HTTPException(422, "Archived tenant must be moved to suspended before active")
     old_status = tenant.status
+    status_changed = body.status is not None and body.status != old_status
+    status_reason = (body.suspended_reason or "").strip()
+    if status_changed and not status_reason:
+        raise HTTPException(422, "A reason is required to change the tenant status")
+
+    audit_user_id = current_user_id(user)
     old_limits = dict(tenant.limits or {})
-    old_domains = [row.domain for row in (await db.execute(select(TenantDomain).where(TenantDomain.tenant_id == tenant_id).order_by(TenantDomain.id))).scalars().all()]
+    existing_domains = (await db.scalars(
+        select(TenantDomain).where(TenantDomain.tenant_id == tenant_id)
+        .order_by(desc(TenantDomain.is_primary), TenantDomain.id)
+    )).all()
+    old_domains = [row.domain for row in existing_domains]
     if body.name is not None:
-        tenant.name = body.name
-    if body.status is not None:
+        tenant.name = _tenant_name(body.name)
+    if status_changed:
         tenant.status = body.status
+        tenant.suspended_reason = status_reason if body.status != "active" else None
+        if body.status != "active":
+            await db.execute(
+                update(UserSession)
+                .where(UserSession.tenant_id == tenant_id, UserSession.revoked_at.is_(None))
+                .values(revoked_at=datetime.utcnow(), revoked_by=audit_user_id)
+            )
     if body.config is not None:
         tenant.config = {**(tenant.config or {}), **body.config}
     if body.limits is not None:
         tenant.limits = {**(tenant.limits or {}), **_clean_limits(body.limits)}
-    if body.suspended_reason is not None:
-        tenant.suspended_reason = body.suspended_reason
     if body.domains is not None:
-        domains = [normalize_domain(item) for item in body.domains]
+        domains = _tenant_domains(body.domains)
         existing = (await db.execute(
             select(TenantDomain).where(TenantDomain.domain.in_(domains), TenantDomain.tenant_id != tenant_id)
         )).scalars().first()
         if existing:
             raise HTTPException(409, f"Tenant domain already exists: {existing.domain}")
-        old = (await db.execute(select(TenantDomain).where(TenantDomain.tenant_id == tenant_id))).scalars().all()
-        for item in old:
-            await db.delete(item)
-        for idx, domain in enumerate(domains):
-            db.add(TenantDomain(tenant_id=tenant_id, domain=domain, is_primary=idx == 0))
-    audit_user_id = current_user_id(user)
+        existing_by_domain = {row.domain: row for row in existing_domains}
+        for index, domain in enumerate(domains):
+            row = existing_by_domain.pop(domain, None)
+            if row is None:
+                db.add(TenantDomain(tenant_id=tenant_id, domain=domain, is_primary=index == 0))
+            else:
+                row.is_primary = index == 0
+        for row in existing_by_domain.values():
+            await db.delete(row)
     audit_events: list[dict[str, Any]] = []
-    if body.status is not None and old_status != tenant.status:
+    if status_changed:
         audit_events.append({
             "action": "tenant_status_change",
             "old_values": {"status": old_status},
-            "new_values": {"status": tenant.status, "suspended_reason": tenant.suspended_reason},
+            "new_values": {"status": tenant.status, "reason": status_reason},
         })
     if body.limits is not None and old_limits != (tenant.limits or {}):
         audit_events.append({
@@ -460,12 +535,11 @@ async def update_tenant(tenant_id: int, body: TenantUpdate, user: dict = Depends
             "new_values": tenant.limits or {},
         })
     if body.domains is not None:
-        next_domains = [normalize_domain(item) for item in body.domains]
-        if old_domains != next_domains:
+        if old_domains != domains:
             audit_events.append({
                 "action": "tenant_domains_change",
                 "old_values": {"domains": old_domains},
-                "new_values": {"domains": next_domains},
+                "new_values": {"domains": domains},
             })
     await db.commit()
     await db.refresh(tenant)
@@ -512,6 +586,7 @@ async def revoke_tenant_invite(
 ):
     from app.models.relational import Tenant, TenantInvite
 
+    await lock_tenant_writes(db, tenant_id)
     tenant = await db.get(Tenant, tenant_id)
     if not tenant:
         raise HTTPException(404, "Tenant not found")
@@ -544,8 +619,9 @@ async def resend_tenant_invite(
     user: dict = Depends(require_platform_admin),
     db: AsyncSession = Depends(get_db),
 ):
-    from app.models.relational import Tenant, TenantInvite
+    from app.models.relational import Tenant, TenantInvite, User
 
+    await lock_tenant_writes(db, tenant_id)
     tenant = await db.get(Tenant, tenant_id)
     if not tenant:
         raise HTTPException(404, "Tenant not found")
@@ -556,19 +632,25 @@ async def resend_tenant_invite(
         raise HTTPException(404, "Invite not found")
     if invite.accepted_at is not None:
         raise HTTPException(409, "Accepted invite cannot be resent")
-    payload = await create_invite(db, tenant_id=tenant_id, email=invite.email, role=invite.role, invited_by=current_user_id(user))
-    invite.revoked_at = datetime.utcnow()
-    invite.revoked_by = current_user_id(user)
-    invite.replaced_by_invite_id = payload["id"]
-    audit_payload = {"old_invite_id": invite.id, "new_invite_id": payload["id"], "email": invite.email, "role": invite.role}
+    if invite.replaced_by_invite_id is not None:
+        raise HTTPException(409, "Use the latest invite to resend")
+    account = await db.scalar(select(User).where(User.tenant_id == tenant_id, User.email == invite.email))
+    if account and account.is_active:
+        raise HTTPException(409, "User already exists")
+    actor_id = current_user_id(user)
+    replacement, link = await create_invite(db, tenant_id=tenant_id, email=invite.email, role=invite.role, invited_by=actor_id)
+    await _replace_pending_invites(db, replacement, actor_id)
+    invite.replaced_by_invite_id = replacement.id
+    audit_payload = {"old_invite_id": invite.id, "new_invite_id": replacement.id, "email": invite.email, "role": invite.role}
     await db.commit()
+    payload = await deliver_invite(db, replacement, link, tenant.name)
     await write_audit_log(
         tenant_id=tenant_id,
         user_id=current_user_id(user),
         action="resend_invite",
         resource_type="tenant_invite",
         resource_id=invite.id,
-        new_values=audit_payload,
+        new_values={**audit_payload, "emailDelivered": replacement.email_delivered},
     )
     return {"data": payload}
 
@@ -612,22 +694,24 @@ async def invite_tenant_user(
     user: dict = Depends(require_platform_admin),
     db: AsyncSession = Depends(get_db),
 ):
-    from app.models.relational import Role, Tenant, User, UserRole
+    from app.models.relational import Tenant, User, UserRole
 
+    email = normalize_invite_email(body.email)
+    await lock_tenant_writes(db, tenant_id)
     tenant = await db.get(Tenant, tenant_id)
     if not tenant:
         raise HTTPException(404, "Tenant not found")
     if tenant.status != "active":
         raise HTTPException(403, "Tenant is not active")
     role_name = "admin" if body.role in {"admin", "tenant_admin"} else "member"
-    role = await db.scalar(select(Role).where(Role.tenant_id == tenant_id, Role.name == role_name))
-    if not role:
-        role = await _ensure_role(db, tenant_id, role_name, "Tenant Admin" if role_name == "admin" else "Member")
-    email = body.email.strip().lower()
     user_row = await db.scalar(select(User).where(User.tenant_id == tenant_id, User.email == email))
     if user_row and user_row.is_active:
         raise HTTPException(409, "User already exists")
+    if user_row and user_row.is_admin and role_name != "admin":
+        raise HTTPException(409, "Use an administrator invitation for an existing administrator account")
+    role = await _ensure_role(db, tenant_id, role_name, "Tenant Admin" if role_name == "admin" else "Member")
     if not user_row:
+        await assert_tenant_quota(db, tenant_id, "users")
         user_row = User(
             tenant_id=tenant_id,
             username=email,
@@ -640,17 +724,19 @@ async def invite_tenant_user(
         )
         db.add(user_row)
         await db.flush()
-        if role:
-            db.add(UserRole(tenant_id=tenant_id, user_id=user_row.id, role_id=role.id))
-    payload = await create_invite(db, tenant_id=tenant_id, email=email, role=role_name, invited_by=current_user_id(user))
+        db.add(UserRole(tenant_id=tenant_id, user_id=user_row.id, role_id=role.id))
+    actor_id = current_user_id(user)
+    invite, link = await create_invite(db, tenant_id=tenant_id, email=email, role=role_name, invited_by=actor_id)
+    await _replace_pending_invites(db, invite, actor_id)
     await db.commit()
+    payload = await deliver_invite(db, invite, link, tenant.name)
     await write_audit_log(
         tenant_id=tenant_id,
         user_id=current_user_id(user),
         action="create_invite",
         resource_type="tenant_invite",
         resource_id=payload["id"],
-        new_values={"email": email, "role": role_name},
+        new_values={"email": email, "role": role_name, "emailDelivered": invite.email_delivered},
     )
     return {"data": payload}
 

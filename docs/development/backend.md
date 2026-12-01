@@ -1,6 +1,6 @@
 # 后端开发指南
 
-更新日期：2026-11-17（对应代码版本 0.3.22 草稿）
+更新日期：2026-12-01（对应代码版本 0.3.22 草稿，迁移索引已按 0.3.27 草稿补核）
 
 以代码为准：`backend/app/main.py`、`backend/app/config.py`、`backend/app/api/`、`backend/app/services/`、`backend/app/models/`、`backend/alembic/versions/`、`backend/requirements.txt`。
 目录与模块职责见[代码框架](../architecture/current-framework.md)，接口清单见 [API 参考](api-reference.md)。
@@ -119,7 +119,7 @@ app/models    → 表结构
 
 ## 6. 数据库与迁移
 
-- 结构变更只写在 Alembic 迁移中（`backend/alembic/versions/`），文件名用四位序号加说明，当前最新为 `0044_component_page_ai_tools`。
+- PostgreSQL 平台表结构变更写入 `backend/alembic/versions/`，文件名用四位序号加说明。当前迁移头和版本记录见[迁移历史](../architecture/data-model.md#5-迁移历史)。
 - `0001_initial` 用**当前**模型执行 `create_all`，并把非空列上的 Python 常量默认值同步设为数据库默认值。所以在空库上，后续迁移执行时表、列、索引往往已经存在。新迁移用 `op.add_column`、`op.create_table` 等显式操作，并先检查对象是否已存在（参考 `0023_saas_hardening.py` 的 `_has_table`、`_columns`）。用原生 SQL 插入种子数据时，不要假定表结构停留在写迁移时的样子。
 - 外键只能指向主键或单列唯一的列。CI 会在空 PostgreSQL 上执行一次完整迁移来检验以上几点。
 - 同时支持 SQLite：如果新列需要在旧的 SQLite 演示库中出现，在 `app/database.py` 的 `_ensure_sqlite_*` 函数中补列。

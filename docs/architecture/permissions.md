@@ -2,6 +2,8 @@
 
 更新日期：2026-11-17（对应代码版本 0.3.22 草稿）
 
+2026-12-01 按 0.3.27 草稿复核登录、租户开通、平台安全设置、角色管理、权限模拟和应用菜单可见性。
+
 本文描述后端当前实现的认证、租户隔离、角色权限、应用与菜单可见性、表单运行时权限、字段与数据范围限制，以及新增接口时如何接入这些检查。
 AI 工具的权限与确认机制见 [AI Agent 技能与工具契约](ai/skill-contract.md)；完整接口清单见 [API 参考](../development/api-reference.md)，本文不重复列出。
 
@@ -21,15 +23,16 @@ AI 工具的权限与确认机制见 [AI Agent 技能与工具契约](ai/skill-c
 
 | 方式 | 接口 | 说明 |
 | --- | --- | --- |
-| 本地账号 | `POST /api/v1/auth/login` | 用户名或邮箱加密码，可选 `tenant_id`、`mfa_code` |
+| 本地账号 | `POST /api/v1/auth/login` | 用户名或邮箱加密码，可选 `tenant_id`、`tenant_slug` 和 `mfa_code` |
+| 邀请预览 | `POST /api/v1/auth/invite/preview` | 校验邀请令牌与租户状态，返回租户、受邀邮箱和有效期 |
 | 邀请激活 | `POST /api/v1/auth/invite/accept` | 用邀请令牌设置密码并直接登录 |
 | OIDC 单点登录 | `POST /api/v1/auth/oidc/login-url`、`POST /api/v1/auth/oidc/callback` | 需要先在“组织、身份与权限”中启用并配置 OIDC |
 
 本地登录按以下规则确定租户（`auth.py` 的 `_db_login`）：
 
-- 请求带 `tenant_id` 时，在该租户内按用户名或邮箱查找账号。
-- 登录名含 `@` 时，按邮箱域名在 `tenant_domains` 中解析租户；域名未登记返回 `404`，对应租户未启用返回 `403`，同一域名对应多个启用租户返回 `409`。
-- 只给用户名时，如果多个租户存在同名账号，返回 `400`，要求改用邮箱或 `tenant_id`。
+- 请求带 `tenant_id` 或 `tenant_slug` 时，在指定租户内按用户名或邮箱查找账号。同时传入两者且指向不同租户时返回 `422`。
+- 未指定租户且登录名含 `@` 时，按邮箱域名在 `tenant_domains` 中解析。域名未登记返回 `404`，对应租户未启用返回 `403`，同一域名对应多个启用租户返回 `409`。
+- 未指定租户且只提供用户名时，多个租户存在同名账号会返回 `400`。可以改用邮箱或指定租户。
 
 登录过程中：租户必须为 `active`；账号被停用返回 `401`；账号处于锁定期返回 `423`；密码错误会累加失败次数，达到阈值后锁定，并写入 `login_failed` 审计。账号开启 MFA 时，第一次请求只返回 `requires_mfa: true`，需要带 TOTP 验证码再次登录。
 
@@ -58,6 +61,8 @@ sid        会话 ID（对应 user_sessions.session_id）
 
 `POST /api/v1/auth/logout` 清除 Cookie 并撤销当前会话。
 
+服务端要求改密时，登录响应返回 `requires_password_change: true`，`GET /api/v1/auth/me` 返回当前账号的 `force_password_change`。会话仍可读取当前身份、修改密码或退出登录。访问业务接口时返回 `403 AUTH_PASSWORD_CHANGE_REQUIRED`。通过 `POST /api/v1/auth/change-password` 校验当前密码并设置新密码后，同一会话可继续进入工作区。无法使用当前密码时，可从租户登录页请求密码重置。
+
 ### 2.3 每次请求的校验
 
 `get_current_user`（`api/deps.py`）在验证签名之外，每次都重新查库确认：
@@ -80,17 +85,17 @@ sid        会话 ID（对应 user_sessions.session_id）
 | 登录锁定 | 连续失败 5 次锁定 15 分钟 | `_db_login` |
 | MFA | 用户自行开启的 TOTP（30 秒步长，允许前后各一个窗口） | `/auth/mfa/setup`、`/auth/mfa/enable`、`/auth/mfa/disable` |
 
-以上策略和 OIDC 配置可以由管理员在 `PUT /api/v1/admin/iam/settings` 中修改，保存在 `system_settings` 的 `identity_access_settings` 键下，覆盖环境变量默认值。`client_secret` 不会出现在读取接口的返回中。
+当前租户的管理员可以读取身份安全设置。修改密码策略、锁定策略和 OIDC 配置的 `PUT /api/v1/admin/iam/settings` 要求平台管理员。设置保存在平台共享的 `system_settings.identity_access_settings` 中，覆盖环境变量默认值。读取接口会排除 `client_secret`。
 
 管理员还可以通过 `PUT /api/v1/admin/users/{user_id}/security` 重置密码（默认要求下次登录修改）、锁定或解锁账号、停用账号、设置 SSO 绑定；通过 `GET /admin/users/{user_id}/sessions` 和 `POST /admin/sessions/{session_id}/revoke` 查看和撤销会话。这些操作都写审计日志。
 
-自助找回密码：`POST /auth/password-reset/request` 按邮箱域名解析租户（域名未登记返回 `404`），再生成 2 小时有效的重置令牌并通过 SMTP 发送链接；租户内没有该邮箱或账号已停用时同样返回成功；演示模式下响应中会直接带回重置链接，生产模式只返回是否已发送。邀请令牌有效期 7 天。令牌在库中只保存 SHA-256 摘要。
+`POST /auth/password-reset/request` 可通过 `tenant_slug` 指定租户，省略时按邮箱域名解析。流程生成有效期 2 小时的重置令牌并通过 SMTP 发送链接。租户内找不到邮箱或账号已停用时也返回成功。生成链接后，演示模式会返回重置链接，生产模式返回投递结果。邀请令牌有效期为 7 天。数据库只保留令牌的 SHA-256 摘要。
 
 ### 2.5 没有游客访问
 
 系统不提供游客或匿名身份。缺少令牌、令牌无效都返回 `401`。`DEMO_AUTH_OPTIONAL` 仍保留在配置中，只为让旧配置文件能够加载，它不再影响鉴权；`APP_MODE=production` 时它为 `true` 会导致启动失败（`Settings.validate_runtime`）。
 
-公开接口只有登录、邀请激活、OIDC、找回密码、健康与就绪检查、版本信息和 AI Harness 的 MCP 桥（由处理函数自行校验短时桥接令牌），完整列表以 `test_route_auth_coverage.py` 的 `PUBLIC_ROUTES` 为准，也列在 [API 参考](../development/api-reference.md)中。
+公开接口包括登录、邀请预览和激活、OIDC、找回密码、健康与就绪检查、版本信息和 AI Harness 的 MCP 桥。MCP 桥会校验短时桥接令牌。完整清单以 `test_route_auth_coverage.py` 的 `PUBLIC_ROUTES` 为准。[API 参考](../development/api-reference.md)
 
 ## 3. 租户
 
@@ -100,7 +105,9 @@ sid        会话 ID（对应 user_sessions.session_id）
 - 访问其他租户的资源时，服务层通常返回 `404`（例如表单、应用不属于当前租户），部分接口返回 `403`。
 - 每个租户有资源配额，默认用户 50、应用 20、业务记录 100000（`services/tenant_onboarding.py` 的 `DEFAULT_TENANT_LIMITS`），可在 `tenants.limits` 中覆盖。超出时返回 `403`。物理表存储的表单记录也计入 `dynamicRecords` 配额。
 
-租户运营接口挂在 `/api/v1/platform` 下，整个路由器依赖 `require_platform_admin`，包括租户列表、详情、创建、修改，邀请的创建、重发、撤销，为指定用户生成重置密码令牌，以及租户数据导出。创建租户时会建立 `admin`、`member` 两个角色，并可为租户管理员邮箱创建一个待激活账号和邀请。租户导出会把键名含 `password`、`token`、`secret`、`credential`、`smtp`、`api_key` 的值替换为 `[REDACTED]`。
+租户运营接口挂在 `/api/v1/platform` 下，整个路由器依赖 `require_platform_admin`。这里提供租户管理、邀请创建与重发、撤销、密码重置及租户数据导出。创建租户时必须提供首位管理员邮箱 `admin_email`。如同时配置了租户域名，该邮箱必须属于其中之一。系统建立 `admin`、`member` 角色，为该邮箱建立待激活的管理员账号并发送邀请。生产响应提供邮件投递结果，发送失败时可从租户详情重发。租户导出会把键名含 `password`、`token`、`secret`、`credential`、`smtp`、`api_key` 的值替换为 `[REDACTED]`。
+
+租户概览分别显示租户可用状态和开通进度。首位管理员可从邮件打开邀请页，预览租户后设置密码。激活后可使用专属登录链接 `/login?tenant=<租户标识>`。
 
 普通租户管理员在本租户内使用 `/api/v1/admin` 接口，不使用平台接口。
 
@@ -127,9 +134,11 @@ sid        会话 ID（对应 user_sessions.session_id）
 
 角色不应编码具体工厂或部门。例如“生产经理”角色授予查看生产看板、审批工单等能力；用户所在的组织（例如“生产运营部”）再决定数据范围（见第 9 节）。
 
-前端在“后台设置 › 组织、身份与权限”（`/admin/identity`）中提供租户管理、访问控制总览、用户管理、角色管理、组织管理几个标签页。建议的维护顺序是：先建组织树，再建角色和授权，然后为每个账号同时分配角色和组织，最后在应用、菜单、表单权限和审批人设置中选择这些角色。
+前端在「后台设置 → 组织、身份与权限」（`/admin/identity`）中提供租户管理、访问控制总览、用户管理、角色管理和组织管理。角色管理右侧的「编辑」随当前标签切换，可修改角色详情、绑定用户，平台管理员还可编辑 AI 策略。通用角色授权与权限模拟由管理员接口提供。表单授权在[表单权限](#8-表单权限)中配置。
 
-`GET /api/v1/admin/role-templates` 返回内置的角色模板（`services/iam.py` 的 `ROLE_TEMPLATES`），包括平台管理员（`all/*/*`）、业务管理员、审批负责人、数据专员、只读审计员和普通成员，供创建角色时参考。
+维护时可先建立组织和角色，再为账号分配角色与组织，之后在应用、菜单、表单权限和审批人设置中引用这些角色。
+
+`GET /api/v1/admin/role-templates` 返回内置的角色模板（`services/iam.py` 的 `ROLE_TEMPLATES`），包括平台管理员（`all/*/*`）、业务管理员、审批负责人、数据专员、只读审计员和普通成员。通过界面按模板创建角色时会复制模板定义的权限规则。
 
 ### 4.2 演示账号与组织
 
@@ -158,7 +167,7 @@ sid        会话 ID（对应 user_sessions.session_id）
 | --- | --- | --- |
 | `get_current_user` | 已登录 | 几乎所有接口 |
 | `require_admin` | 当前租户管理员，否则 `403` | `/api/v1/admin/*`（整个路由器）、`/admin/applications`、表单配置接口、`/system/metrics` |
-| `require_platform_admin` | 租户 1 的管理员，否则 `403` | `/api/v1/platform/*`、`/api/v1/config/*`、`PUT /api/v1/ai/settings`、AI 模型连接测试 |
+| `require_platform_admin` | 租户 1 的管理员，否则 `403` | `/api/v1/platform/*`、`/api/v1/config/*`、`PUT /api/v1/admin/iam/settings`、`PUT /api/v1/ai/settings`、AI 模型连接测试 |
 | `require_platform_admin_for_writes` | `GET`、`HEAD`、`OPTIONS` 只需登录，其他方法需要平台管理员 | `/api/v1/model-driven/*`（平台共享的旧版元模型） |
 | `require_permission(type, key, action)` | 通用角色授权，见第 6 节 | 已提供，目前没有路由使用 |
 | `require_form_permission(action)` | 路径参数 `form_id` 上的表单授权，见第 8 节 | 已提供，目前没有路由使用；表单运行接口改为在服务层调用同名函数 `services/records.require_form_permission` |
@@ -199,7 +208,7 @@ all            *                   *
 - `GET /api/v1/applications/{app_id}/menus`：应用未发布或不属于当前租户返回 `404`（管理员也一样），无权进入返回 `403`。
 - 管理员查看全部应用（包括未发布的）使用 `GET /api/v1/admin/applications`。
 
-应用的可见角色（`application_roles`）目前没有编辑界面：“应用访问”只读展示，唯一的修改接口 `PUT /api/v1/admin/applications/{id}/bindings` 没有前端调用，详见[应用](low-code/applications.md)。由于表单挂到应用菜单后会写入 `application_forms`，可见角色还会间接获得这些表单的权限（第 8 节的应用表单绑定兜底）。
+管理员在「应用配置 → 应用与菜单 → 编辑应用属性 → 应用访问」中设置权限组。保存时，服务层校验角色属于当前租户，并将组内角色合并为 `application_roles`。直接挂载表单的菜单节点会建立 `application_forms` 绑定，该绑定参与第 8 节的表单运行时权限判定。组件页面继续按各来源表单的权限控制业务记录。详见[应用可见性](low-code/applications.md#31-应用可见性)。
 
 应用有数据库菜单节点（`application_menu_nodes`）时，菜单接口逐个判定节点，只返回可见的节点：
 
@@ -208,9 +217,9 @@ all            *                   *
 - 关联表单的节点：表单必须属于当前租户、已发布，且用户对其有 `view` 权限。
 - 入口权限：节点 `config.permission_mode` 不是 `custom` 时，继承应用的角色分配；为 `custom` 时，用户需要拥有授权 `menu / menu_node:<节点ID> / view`。
 
-保存菜单节点时（`services/application_menu_nodes.py`），`config.role_ids` 会同步写入 `role_permissions`（`resource_type=menu`、`resource_key=menu_node:<ID>`、`action=view`），节点隐藏时这些授权被禁用但保留角色选择。旧版 `config.permission_rules` 在保存时会被丢弃，不再生效。
+保存自定义菜单权限组时（`services/application_menu_nodes.py`），服务层将组内角色合并到 `config.role_ids`，再同步到 `role_permissions`（`resource_type=menu`、`resource_key=menu_node:<ID>`、`action=view`）。节点隐藏时会禁用这些授权，角色选择仍保存在配置中。服务层保存时会移除旧版 `config.permission_rules`。
 
-应用没有菜单节点时，菜单接口回退为列出应用绑定的、已发布且用户有 `view` 权限的表单；再没有时使用旧版 `menu_items` 菜单。
+应用没有菜单节点时，接口根据[菜单回退顺序](low-code/applications.md#81-菜单数据的回退顺序)处理已清空菜单和早期绑定。
 
 ## 8. 表单权限
 
@@ -271,7 +280,7 @@ all            *                   *
 
 ### 8.4 权限模拟
 
-`POST /api/v1/admin/permissions/simulate` 以指定用户的身份执行一次判定：带 `form_id` 时调用 `evaluate_form_permission`（可指定字段和一条示例记录），否则调用 `has_permission`，返回是否允许、来源、原因和命中的规则，用于排查配置。每次模拟写审计日志。
+`POST /api/v1/admin/permissions/simulate` 以指定用户的身份执行一次判定。带 `form_id` 时调用 `evaluate_form_permission`，可指定字段和一条示例记录，响应包含命中的规则。其他请求调用 `has_permission`，返回是否允许及通用权限判定说明。每次模拟写审计日志。
 
 ## 9. 记录范围与字段限制
 
@@ -374,7 +383,7 @@ async def publish_quality_report(
 - 部分旧模块（质量、维护、供应链、分析等）的接口只要求登录，没有接入 `has_permission` 等统一的资源权限判定。
 - 非管理员的记录列表在 Python 中逐批（每批 200 行）读取并判定行权限后再分页，权限条件没有下推到 SQL，大数据量下性能有限。
 - `own_org`、`org_tree` 等组织范围依赖记录数据中的 `org_unit_id` 字段，没有该字段的表单无法按组织过滤。
-- 身份安全设置（密码策略、锁定策略、OIDC 配置）保存在平台级的 `system_settings` 中，不区分租户，任意租户的管理员都可以通过 `/admin/iam/settings` 修改。
+- 密码策略、锁定策略和 OIDC 配置目前由各租户共享。平台管理员的修改会作用于所有租户。
 - OIDC 配置中的 `require_platform_mfa` 只在配置接口中返回，登录流程没有据此强制 MFA。
 - `exchange_oidc_code` 会把以 `demo:` 开头的授权码直接解码为用户声明，不区分运行模式。启用 OIDC 的环境需要注意这一点。
 - 没有登录接口的请求频率限制，只有按账号的失败锁定。

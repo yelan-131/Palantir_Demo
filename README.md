@@ -4,7 +4,7 @@
 
 当前开发草稿为 [0.3.27](docs/releases/release-0.3.27.md)。
 
-本版完善 AI 助手的执行轨迹、查询审计与记录确认，补齐全局 AI 设置权限分工，并新增 PostgreSQL 映射入表与对象实例浏览。
+0.3.26 完善 AI 助手和设置权限，加入 PostgreSQL 映射入表与对象实例浏览。0.3.27 草稿继续整合数据资产和对象字段映射，并加入空间关系探索。
 版本编号与发布流程见[版本策略](docs/operations/version-policy.md)，历次版本见[文档索引](docs/README.md#6-发布说明历史)。
 
 ManuFoundry 是面向制造业的低代码数据工作台原型。用户可以搭建应用、表单、页面和菜单，在其中录入和审批业务数据，并结合知识库、对象图谱和 AI 助手完成查询与配置。项目仍在开发中，用于演示和产品探索，不建议直接用于商业生产。
@@ -77,9 +77,11 @@ npm run dev
 
 ## 验证
 
+从仓库根目录运行以下命令。后端测试使用已安装项目依赖的 Python 环境。
+
 ```bash
-cd backend && python -m pytest
-cd frontend && node --test tests/*.test.cjs && npm run type-check && npm run build
+(cd backend && python -m pytest)
+(cd frontend && node --test tests/*.test.cjs && npm run type-check && npm run build)
 python scripts/docs/generate_api_reference.py --check    # 检查 API 参考是否与路由一致
 ```
 

@@ -19,6 +19,22 @@ def _ok(response, context: str) -> dict:
     return response.json()
 
 
+def test_effective_tenant_limits_distinguish_inherited_and_unlimited_values():
+    from app.services.tenant_onboarding import DEFAULT_TENANT_LIMITS, effective_tenant_limits
+
+    assert effective_tenant_limits(None) == DEFAULT_TENANT_LIMITS
+    assert effective_tenant_limits({"users": 400, "applications": None}) == {
+        "users": 400,
+        "applications": None,
+        "dynamicRecords": DEFAULT_TENANT_LIMITS["dynamicRecords"],
+    }
+    assert effective_tenant_limits({"users": 0, "applications": "20", "dynamicRecords": -1}) == {
+        "users": None,
+        "applications": None,
+        "dynamicRecords": None,
+    }
+
+
 def test_tenant_onboarding_invite_email_login_reset_and_cross_tenant_guard():
     from app.main import app
 
@@ -76,6 +92,10 @@ def test_tenant_onboarding_invite_email_login_reset_and_cross_tenant_guard():
             ),
             "accept tenant b invite",
         )
+        for accepted in (accept_a, accept_b):
+            assert any(role["name"] == "admin" for role in accepted["user"]["roles"])
+            roles = _ok(client.get("/api/v1/admin/roles", headers=_headers(accepted["token"])), "list tenant roles")
+            assert {"admin", "member"}.issubset({role["name"] for role in roles["data"]})
 
         login_a = _ok(
             client.post(
@@ -151,6 +171,11 @@ def test_tenant_domain_status_and_quota_guards():
             ),
             "accept quota tenant invite",
         )
+        applications = _ok(
+            client.get("/api/v1/admin/applications", headers=_headers(owner["token"])),
+            "list applications in empty workspace",
+        )
+        assert applications["data"] == []
         first_app = _ok(
             client.post(
                 "/api/v1/admin/applications",
@@ -160,6 +185,11 @@ def test_tenant_domain_status_and_quota_guards():
             "create first app",
         )
         assert first_app["data"]["id"]
+        applications = _ok(
+            client.get("/api/v1/admin/applications", headers=_headers(owner["token"])),
+            "list first workspace application",
+        )
+        assert [item["id"] for item in applications["data"]] == [first_app["data"]["id"]]
         second_app = client.post(
             "/api/v1/admin/applications",
             headers=_headers(owner["token"]),
@@ -167,6 +197,12 @@ def test_tenant_domain_status_and_quota_guards():
         )
         assert second_app.status_code == 403
 
+        missing_reason = client.put(
+            f"/api/v1/platform/tenants/{tenant['id']}",
+            headers=headers,
+            json={"status": "suspended", "suspended_reason": "  "},
+        )
+        assert missing_reason.status_code == 422
         _ok(
             client.put(
                 f"/api/v1/platform/tenants/{tenant['id']}",
@@ -180,28 +216,59 @@ def test_tenant_domain_status_and_quota_guards():
             json={"username": f"owner@quota-{suffix}.example.com", "password": "Quota123!!"},
         )
         assert suspended_login.status_code == 403
+        restored = _ok(
+            client.put(
+                f"/api/v1/platform/tenants/{tenant['id']}",
+                headers=headers,
+                json={"status": "active", "suspended_reason": "Restore after maintenance"},
+            ),
+            "restore tenant",
+        )["data"]
+        assert restored["onboardingStatus"] == "ready"
+        assert restored["suspendedReason"] is None
+        assert client.get("/api/v1/auth/me", headers=_headers(owner["token"])).status_code == 401
+        for forbidden_status in ("suspended", "archived"):
+            blocked = client.put(
+                "/api/v1/platform/tenants/1",
+                headers=headers,
+                json={"status": forbidden_status, "suspended_reason": "Invalid platform action"},
+            )
+            assert blocked.status_code == 422
 
 
-def test_platform_tenant_operations_invite_history_resend_revoke_and_reset():
+def test_platform_tenant_operations_invite_history_resend_revoke_and_reset(monkeypatch):
     from app.main import app
+    from app.services import tenant_onboarding
 
+    delivery_succeeds = False
+    monkeypatch.setattr(tenant_onboarding, "_send_email", lambda *_: delivery_succeeds)
     suffix = uuid.uuid4().hex[:8]
     with TestClient(app) as client:
         headers = _platform_headers()
+        create_payload = {"name": f"Ops Tenant {suffix}", "slug": f"ops-{suffix}"}
+        for invalid_payload in (create_payload, {**create_payload, "admin_email": "invalid"}):
+            rejected = client.post("/api/v1/platform/tenants", headers=headers, json=invalid_payload)
+            assert rejected.status_code == 422
         tenant = _ok(
             client.post(
                 "/api/v1/platform/tenants",
                 headers=headers,
                 json={
-                    "name": f"Ops Tenant {suffix}",
-                    "slug": f"ops-{suffix}",
-                    "domains": [f"ops-{suffix}.example.com"],
+                    **create_payload,
                     "admin_email": f"owner@ops-{suffix}.example.com",
                 },
             ),
             "create ops tenant",
         )["data"]
+        assert tenant["status"] == "active"
+        assert tenant["onboardingStatus"] == "pending"
+        assert tenant["domains"] == []
+        assert tenant["adminInvite"]["emailDelivered"] is False
         old_token = tenant["adminInvite"]["inviteUrl"].split("token=", 1)[1]
+        details = _ok(client.get(f"/api/v1/platform/tenants/{tenant['id']}", headers=headers), "pending tenant detail")["data"]
+        assert details["limits"] == details["effectiveLimits"] == tenant_onboarding.DEFAULT_TENANT_LIMITS
+        assert details["latestAdminInvite"]["emailDelivered"] is False
+        assert details["latestAdminInvite"]["email"] == f"owner@ops-{suffix}.example.com"
 
         invites = _ok(
             client.get(f"/api/v1/platform/tenants/{tenant['id']}/invites", headers=headers),
@@ -211,10 +278,17 @@ def test_platform_tenant_operations_invite_history_resend_revoke_and_reset():
         invite = next(item for item in invites if item["email"] == f"owner@ops-{suffix}.example.com")
         assert invite["status"] == "pending"
 
+        delivery_succeeds = True
         resent = _ok(
             client.post(f"/api/v1/platform/tenants/{tenant['id']}/invites/{invite['id']}/resend", headers=headers),
             "resend invite",
         )["data"]
+        assert resent["emailDelivered"] is True
+        details = _ok(client.get(f"/api/v1/platform/tenants/{tenant['id']}", headers=headers), "resent tenant detail")["data"]
+        assert details["latestAdminInvite"]["id"] == resent["id"]
+        assert details["latestAdminInvite"]["emailDelivered"] is True
+        assert next(item for item in details["recentInvites"] if item["id"] == invite["id"])["status"] == "replaced"
+        assert client.post(f"/api/v1/platform/tenants/{tenant['id']}/invites/{invite['id']}/resend", headers=headers).status_code == 409
         replaced = client.post(
             "/api/v1/auth/invite/accept",
             json={"token": old_token, "password": "OpsTenant123!"},
@@ -250,6 +324,8 @@ def test_platform_tenant_operations_invite_history_resend_revoke_and_reset():
         assert revoked_accept.status_code == 400
 
         detail = _ok(client.get(f"/api/v1/platform/tenants/{tenant['id']}", headers=headers), "tenant detail")["data"]
+        assert detail["onboardingStatus"] == "ready"
+        assert detail["latestAdminInvite"]["status"] == "accepted"
         assert detail["usage"]["forms"] >= 0
         assert detail["pendingInvitesCount"] >= 0
         assert any(item["email"] == f"owner@ops-{suffix}.example.com" for item in detail["recentInvites"])
@@ -292,7 +368,7 @@ def test_platform_tenant_operations_invite_history_resend_revoke_and_reset():
             client.put(
                 f"/api/v1/platform/tenants/{tenant['id']}",
                 headers=headers,
-                json={"status": "archived", "limits": {"users": None}, "domains": []},
+                json={"status": "archived", "suspended_reason": "Retired workspace", "limits": {"users": None}, "domains": []},
             ),
             "archive ops tenant",
         )

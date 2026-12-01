@@ -1,6 +1,7 @@
 """FastAPI dependencies: auth, DB session injection."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import AsyncIterator, Optional
 
 from fastapi import Cookie, Depends, Header, HTTPException, Request, status
@@ -9,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.db import db_session
 from app.core.logging import get_logger
 from app.core.principal import current_tenant_id, current_user_id, ensure_admin  # noqa: F401
+from app.core.production_errors import coded_error
 from app.core.security import decode_access_token
 
 logger = get_logger(__name__)
@@ -30,9 +32,16 @@ def _extract_bearer(authorization: Optional[str]) -> Optional[str]:
     return None
 
 
+def allow_password_change_pending(endpoint: Callable) -> Callable:
+    """Keep an authenticated account recovery endpoint accessible during forced change."""
+    setattr(endpoint, "allows_password_change_pending", True)
+    return endpoint
+
+
 async def get_current_user(
     authorization: Optional[str] = Header(default=None),
     access_token: Optional[str] = Cookie(default=None),
+    request: Request = None,
 ) -> dict:
     """Resolve the current user from Authorization: Bearer <token>.
 
@@ -59,6 +68,7 @@ async def get_current_user(
         if not tenant or tenant.status != 'active':
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Tenant disabled or unavailable")
         payload = {**payload, "is_admin": bool(account.is_admin), "sub": account.username}
+        password_change_pending = account.force_password_change
 
     sid = payload.get("sid")
     if sid:
@@ -66,6 +76,11 @@ async def get_current_user(
 
         if not await is_session_active(str(sid), user_id=payload.get("uid"), tenant_id=payload.get("tenant_id")):
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Session expired or revoked")
+
+    if password_change_pending:
+        endpoint = request.scope.get("endpoint") if request is not None else None
+        if not getattr(endpoint, "allows_password_change_pending", False):
+            raise coded_error(status.HTTP_403_FORBIDDEN, "AUTH_PASSWORD_CHANGE_REQUIRED", "请先修改密码，再访问工作区")
 
     return payload
 

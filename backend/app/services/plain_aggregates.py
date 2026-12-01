@@ -177,7 +177,8 @@ def _source_query(tenant_id, source):
     return query
 
 
-async def load_plain(db, tenant_id, form, design, *, user, filters, widget_filters, limit, resolve_shared):
+async def load_plain(db, tenant_id, form, design, *, user, filters, widget_filters, limit, resolve_shared,
+                     component_scoped=False):
     widget_filters = widget_filters or {}
     if resolve_shared and any(item.get('sharedMetricId') for item in design.get('metrics') or []):
         return None
@@ -209,11 +210,23 @@ async def load_plain(db, tenant_id, form, design, *, user, filters, widget_filte
 
     metric_values, widgets, options, labels, sources = {}, {}, defaultdict(set), {}, {}
     errors = [item for item in design_errors(design) if item]
+
+    def aggregate_values(accumulators, *, report_errors):
+        values = {}
+        for metric_id, accumulator in accumulators.items():
+            values[metric_id] = accumulator.value(metrics[metric_id][2])
+            if report_errors and accumulator.error:
+                errors.append(f'指标「{metrics[metric_id][3]}」：{accumulator.error}')
+        return values
+
     for dataset, source, label_map, names in prepared:
         dataset_id = dataset['id']
         labels[dataset_id] = label_map
         sources[dataset_id] = source.code
-        overall = {metric_id: _Accumulator(kind, field) for metric_id, (kind, field, _, _, metric_dataset) in metrics.items() if metric_dataset == dataset_id}
+        overall = {} if component_scoped else {
+            metric_id: _Accumulator(kind, field) for metric_id, (kind, field, _, _, metric_dataset) in metrics.items()
+            if metric_dataset == dataset_id
+        }
         widget_groups = {}
         widget_filtered = {}
         totals = defaultdict(int)
@@ -223,7 +236,7 @@ async def load_plain(db, tenant_id, form, design, *, user, filters, widget_filte
                 continue
             ids = [metric_id for metric_id in widget.get('metricIds') or [] if metric_id in metrics and metrics[metric_id][4] == dataset_id]
             widget_groups[widget['id']] = defaultdict(lambda ids=ids: {metric_id: _Accumulator(*metrics[metric_id][:2]) for metric_id in ids})
-            if widget_filters.get(widget['id']):
+            if component_scoped or widget_filters.get(widget['id']):
                 widget_filtered[widget['id']] = {metric_id: _Accumulator(*metrics[metric_id][:2]) for metric_id in ids}
         async for row in _iter_visible(db, user, source, names, statistics=True):
             for name in design.get('globalFilters') or []:
@@ -247,11 +260,7 @@ async def load_plain(db, tenant_id, form, design, *, user, filters, widget_filte
                 if widget['id'] in widget_filtered:
                     for accumulator in widget_filtered[widget['id']].values():
                         accumulator.add(row)
-        for metric_id, accumulator in overall.items():
-            metric_values[metric_id] = accumulator.value(metrics[metric_id][2])
-            if accumulator.error:
-                errors.append(f'指标「{metrics[metric_id][3]}」：{accumulator.error}')
-                metric_values[metric_id] = None
+        metric_values.update(aggregate_values(overall, report_errors=True))
         for widget in design.get('widgets') or []:
             if widget.get('datasetId') != dataset_id:
                 continue
@@ -263,7 +272,10 @@ async def load_plain(db, tenant_id, form, design, *, user, filters, widget_filte
                     series.append({'name': name, **{metric_id: accumulator.value(metrics[metric_id][2]) for metric_id, accumulator in bucket.items()}})
                 if widget.get('type') == 'rank-table' and ids:
                     series.sort(key=lambda point: point.get(ids[0]) or 0, reverse=True)
-            values = widget_filtered.get(widget['id'])
-            metric_map = {metric_id: accumulator.value(metrics[metric_id][2]) for metric_id, accumulator in values.items()} if values else {metric_id: metric_values.get(metric_id) for metric_id in ids}
+            widget_accumulators = widget_filtered.get(widget['id'])
+            metric_map = (aggregate_values(widget_accumulators, report_errors=component_scoped)
+                          if widget_accumulators is not None else {metric_id: metric_values.get(metric_id) for metric_id in ids})
+            if component_scoped:
+                metric_values.update(metric_map)
             widgets[widget['id']] = {'metricValues': metric_map, 'series': series[:limit], 'rows': samples[widget['id']], 'total': totals[widget['id']], 'truncated': totals[widget['id']] > limit or len(series) > limit}
     return {'metricValues': metric_values, 'widgets': widgets, 'filterOptions': {key: sorted(value)[:500] for key, value in options.items()}, 'errors': list(dict.fromkeys(errors)), 'widgetErrors': {}, 'datasetSources': sources, 'fieldLabels': labels}

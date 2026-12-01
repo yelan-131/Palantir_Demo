@@ -66,6 +66,22 @@ test('settings selection follows canonical data routes and distinguishes work pr
   assert.equal(key(designPath), '/studio/business-data');
 });
 
+test('plugin management is a platform setting with an administrator-only canonical route', () => {
+  const { LEGACY_ROUTES, settingsDestinationKey, settingsNavigationGroups } = context.exports;
+  const administratorGroups = settingsNavigationGroups(true);
+  const matchingGroups = administratorGroups.filter(group => group.entries.some(entry => entry.label === '插件与扩展'));
+  assert.equal(matchingGroups.length, 1);
+  assert.equal(matchingGroups[0].key, 'settings-platform');
+  const entry = matchingGroups[0].entries.find(item => item.label === '插件与扩展');
+  assert.equal(entry.path, '/admin/plugins');
+  assert.equal(entry.adminOnly, true);
+  assert.ok(!settingsNavigationGroups(false).some(group => group.entries.some(item => item.path === entry.path)));
+  assert.equal(LEGACY_ROUTES['/plugins'], entry.path);
+  assert.equal(navigationAreaForPath('/plugins'), 'admin');
+  assert.equal(settingsDestinationKey('/plugins'), entry.path);
+  assert.equal(settingsDestinationKey(entry.path), entry.path);
+});
+
 test('historical AI form links open the shared entry designer', () => {
   const { formSettingsRedirect } = context.exports;
   assert.equal(formSettingsRedirect('107', '?tab=form&legacy=1'), '/studio/business-data/107/design?tab=form');

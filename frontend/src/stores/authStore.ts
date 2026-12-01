@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { authMe } from '../services/api';
 
-interface UserInfo {
+export interface UserInfo {
   id: number;
   username: string;
   display_name: string;
@@ -9,26 +9,40 @@ interface UserInfo {
   is_admin: boolean;
   roles: { name: string; label: string }[];
   tenant_id?: number;
+  tenant_slug?: string | null;
+  force_password_change?: boolean;
 }
 
 interface AuthState {
   token: string | null;
   user: UserInfo | null;
   isAuthenticated: boolean;
-  login: (token: string, user: UserInfo) => void;
+  login: (token: string, user: UserInfo, requiresPasswordChange?: boolean) => void;
+  completePasswordChange: (token: string) => void;
   logout: () => void;
   restore: () => Promise<void>;
 }
 
-export const useAuthStore = create<AuthState>((set) => ({
+export const useAuthStore = create<AuthState>((set, get) => ({
   token: null,
   user: null,
   isAuthenticated: false,
 
-  login: (token, user) => {
+  login: (token, user, requiresPasswordChange) => {
+    const sessionUser = requiresPasswordChange === undefined
+      ? user
+      : { ...user, force_password_change: requiresPasswordChange };
     localStorage.setItem('mf_token', token);
+    localStorage.setItem('mf_user', JSON.stringify(sessionUser));
+    set({ token, user: sessionUser, isAuthenticated: true });
+  },
+
+  completePasswordChange: (token) => {
+    const current = get();
+    if (current.token !== token || !current.user || localStorage.getItem('mf_token') !== token) return;
+    const user = { ...current.user, force_password_change: false };
     localStorage.setItem('mf_user', JSON.stringify(user));
-    set({ token, user, isAuthenticated: true });
+    set({ user });
   },
 
   logout: () => {
@@ -42,7 +56,7 @@ export const useAuthStore = create<AuthState>((set) => ({
     if (token) {
       try {
         const res = await authMe();
-        const user = res.data as UserInfo;
+        const user = res.data;
         localStorage.setItem('mf_user', JSON.stringify(user));
         set({ token, user, isAuthenticated: true });
         return;

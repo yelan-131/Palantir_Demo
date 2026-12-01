@@ -1,11 +1,7 @@
-import { widgetSourceId, type PageDefinition, type PageWidget, type WidgetType } from './model';
+import { widgetSourceId, type PageDefinition, type PageWidget } from './model';
+import { isAiAddableWidgetType, widgetRegistry, type AiAddableWidgetType, type WidgetType } from './widgetRegistry';
 
 export type AddableWidgetType = WidgetType;
-const operationWidgetTypes = ['record-list', 'metric', 'chart', 'workspace'] as const;
-
-export const componentNames: Record<AddableWidgetType, string> = {
-  'record-list': '业务列表', 'record-filter': '联动筛选', metric: '指标卡', chart: '分组图表', workspace: '工作台模块',
-};
 
 type ComponentProperties = Partial<Pick<PageWidget, 'title' | 'width' | 'dataBinding' | 'dimension' |
   'measure' | 'aggregate' | 'expression' | 'customWidth' | 'customHeight' | 'height' |
@@ -13,18 +9,16 @@ type ComponentProperties = Partial<Pick<PageWidget, 'title' | 'width' | 'dataBin
 const standaloneFilterProperties = new Set(['title', 'width', 'dataBinding', 'customWidth', 'customHeight', 'filterFields']);
 
 export type ComponentOperation =
-  | { action: 'add'; widget_id: string; widget_type: typeof operationWidgetTypes[number] }
+  | { action: 'add'; widget_id: string; widget_type: AiAddableWidgetType }
   | { action: 'edit'; widget_id: string; properties?: ComponentProperties;
       appearance?: PageWidget['appearance']; interaction?: Pick<Partial<PageWidget>, 'interaction' | 'targetWidgetIds'>;
       list_settings?: PageWidget['listSettings']; filter_settings?: PageWidget['filterSettings'] };
 
 export function newComponent(definition: PageDefinition, id: string, type: AddableWidgetType, firstField?: string): PageWidget {
+  const { title, defaults } = widgetRegistry[type];
   return {
-    id, type, title: componentNames[type], width: type === 'metric' ? 6 : 24, aggregate: 'count',
-    ...(type === 'record-filter' ? {
-      standaloneFilter: true, filterFields: [], targetWidgetIds: [], filterSettings: { showKeyword: false },
-    } : { showFilters: false }),
-    dimension: type === 'chart' ? definition.filterFields[0] || firstField : undefined,
+    id, type, title, aggregate: 'count',
+    ...defaults({ filterFields: definition.filterFields, firstField }),
   };
 }
 
@@ -36,7 +30,7 @@ export function applyComponentOperations(definition: PageDefinition, operations:
   for (const operation of operations) {
     const index = widgets.findIndex(widget => widget.id === operation.widget_id);
     if (operation.action === 'add') {
-      if (!operationWidgetTypes.includes(operation.widget_type)) throw new Error('不支持此组件类型');
+      if (!isAiAddableWidgetType(operation.widget_type)) throw new Error('不支持此组件类型');
       if (index !== -1) throw new Error(`组件标识已存在：${operation.widget_id}`);
       if (widgets.length >= 30) throw new Error('页面最多支持 30 个组件');
       const firstField = definition.sourceFormId ? formFields(definition.sourceFormId)?.[0] : undefined;
