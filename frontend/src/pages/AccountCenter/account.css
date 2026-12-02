@@ -63,7 +63,51 @@
   flex-direction: column;
 }
 
-.account-profile-subtabs {
+.tech-white-shell .app-content .account-center-page.account-settings-unified {
+  --account-settings-content-width: 1240px;
+  --account-settings-inset: 16px;
+  height: 100%;
+  min-height: 0;
+  gap: 12px;
+}
+
+.account-settings-unified .account-center-head {
+  flex: none;
+  padding: 8px var(--account-settings-inset);
+  border: 0;
+  background: transparent;
+}
+
+.account-settings-unified .account-center-head > .ant-space,
+.account-settings-unified .account-center-head > .ant-space > .ant-space-item:last-child {
+  min-width: 0;
+}
+
+.account-settings-unified .account-center-head :is(h3, .ant-typography-secondary, .ant-tag) {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tech-white-shell .app-content .account-settings-unified .account-center-head h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.account-settings-unified .account-center-head .ant-typography-secondary {
+  font-size: 12px;
+}
+
+.account-settings-unified .account-center-head .ant-tag {
+  max-inline-size: 36%;
+  color: var(--mf-muted);
+  border-color: var(--mf-border);
+  background: var(--mf-panel);
+}
+
+.account-settings-unified .account-settings-tabs {
   flex: 1;
   min-height: 0;
   display: flex;
@@ -71,31 +115,49 @@
   overflow: hidden;
 }
 
-.account-profile-subtabs > .ant-tabs-nav {
-  margin-bottom: 12px;
+.tech-white-shell .account-settings-unified .account-settings-tabs.settings-tabs > .ant-tabs-nav {
+  flex-shrink: 0;
+  margin-bottom: 0;
+  padding-inline: var(--account-settings-inset);
 }
 
-.account-profile-subtabs > .ant-tabs-content-holder,
-.account-profile-subtabs > .ant-tabs-content-holder > .ant-tabs-content,
-.account-profile-subtabs > .ant-tabs-content-holder > .ant-tabs-content > .ant-tabs-tabpane {
+.account-settings-tabs > .ant-tabs-content-holder {
+  display: flex;
+  flex-direction: column;
   flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.account-settings-tabs > .ant-tabs-content-holder > .ant-tabs-content {
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+}
+
+.account-settings-tabs > .ant-tabs-content-holder > .ant-tabs-content > .ant-tabs-tabpane {
+  height: 100%;
   min-height: 0;
 }
 
-.account-profile-subtabs > .ant-tabs-content-holder {
-  display: flex;
-  flex-direction: column;
-  overflow: auto;
-}
-
-.account-profile-subtabs > .ant-tabs-content-holder > .ant-tabs-content {
+.account-settings-tabs > .ant-tabs-content-holder > .ant-tabs-content > .ant-tabs-tabpane-active {
   display: flex;
   flex-direction: column;
 }
 
-.account-profile-subtabs > .ant-tabs-content-holder > .ant-tabs-content > .ant-tabs-tabpane-active {
-  display: flex;
-  flex-direction: column;
+@media (max-width: 600px) {
+  .tech-white-shell .app-content .account-center-page.account-settings-unified {
+    --account-settings-inset: 4px;
+  }
+
+  .account-settings-unified .account-center-head {
+    padding-block: 4px;
+    gap: 8px;
+  }
+
+  .account-settings-unified .account-center-head > .ant-tag {
+    display: none;
+  }
 }
 
 .closed-loop-config-center {

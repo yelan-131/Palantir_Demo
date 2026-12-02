@@ -2,8 +2,9 @@
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: 16px;
-  min-height: 0;
+  gap: 12px;
+  min-width: 0;
+  min-height: 320px;
 }
 
 .tenant-workbench {
@@ -20,18 +21,47 @@
   grid-template-columns: minmax(0, 1fr) var(--property-inspector-panel-width);
 }
 
-.tenant-workbench-list {
-  min-width: 0;
-  min-height: 0;
-  overflow: auto;
-}
-
 .tenant-workbench-list > .ant-alert {
-  margin-bottom: 12px;
+  flex: none;
+  margin: 12px;
 }
 
-.tenant-workbench-list .ant-table-tbody > .is-selected-tenant > td {
-  background: var(--mf-selected);
+.tenant-management-table .ant-table-cell {
+  white-space: nowrap;
+}
+
+.tenant-management-table .ant-tag {
+  margin-inline-end: 0;
+}
+
+.tenant-management-table .ant-table-tbody > .ant-table-row > td {
+  height: 44px;
+  padding-block: 8px;
+}
+
+.tenant-management-table .tenant-directory-item {
+  gap: 8px;
+  padding-block: 0;
+}
+
+.tenant-directory-item > strong {
+  min-width: 0;
+}
+
+.tenant-directory-slug {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tenant-directory-slug > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tenant-directory-slug > .ant-tag {
+  flex: none;
 }
 
 .tenant-workbench-detail {
@@ -45,6 +75,11 @@
   background: var(--mf-surface);
 }
 
+.tenant-workbench-detail > .property-inspector-header,
+.tenant-workbench-detail > .property-inspector-header > div:first-child {
+  column-gap: 6px;
+}
+
 .tenant-workbench-detail > .property-inspector-header strong,
 .tenant-detail-drawer .ant-drawer-header .property-inspector-header strong {
   min-width: 0;
@@ -52,6 +87,26 @@
   flex-shrink: 1;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-size: var(--ui-text-body-size);
+  line-height: var(--ui-text-body-line);
+}
+
+.tenant-workbench-detail > .property-inspector-header .ant-tag {
+  flex: none;
+  margin-inline-end: 0;
+}
+
+.tenant-detail-drawer .property-inspector-header-actions {
+  gap: 4px;
+}
+
+:is(.tenant-detail-drawer, .tenant-workbench-detail) .property-inspector-header-actions > .ant-btn {
+  height: 28px;
+}
+
+:is(.tenant-detail-drawer, .tenant-workbench-detail) .property-inspector-header-actions > .ant-btn:not(.ant-btn-icon-only) {
+  width: auto;
+  padding-inline: 6px;
 }
 
 .tenant-workbench-detail:focus-visible {
@@ -103,7 +158,7 @@
 }
 
 .tenant-detail-inspector {
-  --property-label-width: min(124px, 40%);
+  --property-label-width: min(var(--property-inspector-compact-label-width), 40%);
   --inspector-tab-surface: var(--mf-panel-soft);
   color: var(--mf-text);
 }
@@ -123,8 +178,18 @@
   overflow: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
-  padding: 12px;
+  padding: 10px 12px;
   background: var(--inspector-tab-surface);
+}
+
+.tenant-detail-inspector .property-inspector-group-title {
+  min-height: 34px;
+  overflow-wrap: anywhere;
+  background: color-mix(in srgb, var(--mf-primary) 7%, var(--mf-surface));
+}
+
+.tenant-detail-inspector .property-inspector-group:last-child {
+  margin-bottom: 0;
 }
 
 .tenant-detail-overview > .ant-alert {
@@ -148,8 +213,12 @@
   align-items: center;
   gap: 8px;
   min-height: var(--property-row-height);
-  padding: 4px 12px;
+  padding: 4px 10px;
   border-bottom: 1px solid var(--canon-border-soft);
+}
+
+.tenant-detail-values > div:last-child {
+  border-bottom: 0;
 }
 
 .tenant-detail-values dt,
@@ -318,7 +387,7 @@
 }
 
 @media (max-width: 600px) {
-  .tenant-detail-drawer .property-inspector-header-actions > .ant-btn {
+  .tenant-detail-drawer .property-inspector-header-actions > .ant-btn-icon-only {
     width: 32px;
     height: 32px;
   }

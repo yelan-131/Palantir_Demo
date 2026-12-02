@@ -61,8 +61,11 @@ export default function NavigationAreaPage() {
     case '/admin/config-transfer': content = <BackendTools key="config-transfer" section="config-transfer" />; break;
     case '/admin/readiness': content = <BackendTools key="readiness" section="readiness" />; break;
     case '/admin/identity': {
-      const tab = params.get('tab') || 'overview';
-      content = <Identity key={tab} defaultActiveKey={tab} onTabChange={value => setParams({ tab: value })} />;
+      content = <Identity activeKey={params.get('tab') || 'overview'} onTabChange={value => setParams(current => {
+        const next = new URLSearchParams(current);
+        next.set('tab', value);
+        return next;
+      })} />;
       break;
     }
     case '/admin/ai': content = <AISettings />; break;

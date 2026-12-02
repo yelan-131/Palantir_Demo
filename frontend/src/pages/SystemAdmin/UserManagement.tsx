@@ -1,6 +1,6 @@
 import { PropertyGroup, PropertyInspectorHeader } from '@/components/PropertyInspector';
 import InspectorTabs from '@/components/PropertyInspector/InspectorTabs';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Key, ReactNode } from 'react';
 import {
   CloseOutlined,
@@ -42,6 +42,7 @@ import {
 } from '@/services/api';
 import { formatServerDateTime } from '@/utils/dateTime';
 import { IdentityInspectorValues } from './IdentityInspectorValues';
+import { useVisibleElementWidth } from './useVisibleElementWidth';
 
 interface RoleItem { id: number; name: string; label: string }
 interface OrgUnitItem { id: number; name: string; org_type: string }
@@ -120,7 +121,7 @@ function getUserFormValues(user: UserItem) {
   };
 }
 
-export default function UserManagement() {
+export default function UserManagement({ active }: { active: boolean }) {
   const [users, setUsers] = useState<UserItem[]>([]);
   const [roles, setRoles] = useState<RoleItem[]>([]);
   const [orgUnits, setOrgUnits] = useState<OrgUnitItem[]>([]);
@@ -134,6 +135,9 @@ export default function UserManagement() {
   const [query, setQuery] = useState('');
   const [userPage, setUserPage] = useState(1);
   const [userPageSize, setUserPageSize] = useState(100);
+  const latestRequest = useRef(0);
+  const listPanel = useRef<HTMLElement>(null);
+  const showExtraColumns = useVisibleElementWidth(listPanel) >= 840;
   const [form] = Form.useForm();
 
   const orgOptions = useMemo(
@@ -141,21 +145,25 @@ export default function UserManagement() {
     [orgUnits],
   );
 
-  const fetchData = useCallback(async () => {
-    setLoading(true);
+  const fetchData = useCallback(async (showLoading = true) => {
+    const request = ++latestRequest.current;
+    if (showLoading) setLoading(true);
     try {
       const [uRes, rRes, oRes] = await Promise.all([adminListUsers(), adminListRoles(), adminListOrgUnits()]);
+      if (request !== latestRequest.current) return;
       setUsers(uRes.data?.data || []);
       setRoles((rRes.data?.data || []).map((role: any) => ({ id: role.id, name: role.name, label: role.label })));
       setOrgUnits(oRes.data?.data || []);
     } catch {
-      message.error('加载用户与权限数据失败');
+      if (request === latestRequest.current) message.error('加载用户与权限数据失败');
     } finally {
-      setLoading(false);
+      if (request === latestRequest.current) setLoading(false);
     }
   }, []);
 
-  useEffect(() => { fetchData(); }, [fetchData]);
+  useEffect(() => {
+    if (active) void fetchData(false);
+  }, [active, fetchData]);
 
   const openCreate = () => {
     form.resetFields();
@@ -281,47 +289,48 @@ export default function UserManagement() {
 
   return (
     <div className="user-management-console">
-      <div className="user-management-toolbar">
-        <Input.Search className="user-directory-search" aria-label="搜索用户" placeholder="搜索姓名、账号、邮箱、角色或组织" allowClear value={query} onChange={event => { setQuery(event.target.value); setUserPage(1); }} />
+      <div className="identity-directory-toolbar user-management-toolbar">
+        <Input.Search className="identity-directory-search user-directory-search" aria-label="搜索用户" placeholder="搜索姓名、账号、邮箱、角色或组织" allowClear value={query} onChange={event => { setQuery(event.target.value); setUserPage(1); }} />
         <Space>
-          <Button aria-label="刷新用户列表" title="刷新用户列表" icon={<ReloadOutlined />} loading={loading} onClick={fetchData} />
+          <Button aria-label="刷新用户列表" title="刷新用户列表" icon={<ReloadOutlined />} loading={loading} onClick={() => void fetchData()} />
           <Button icon={<UploadOutlined />} onClick={() => setImportOpen(true)}>导入</Button>
           <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>新建用户</Button>
         </Space>
       </div>
 
       <div className="user-management-workbench">
-        <div className="user-list-panel">
+        <section ref={listPanel} className="identity-directory-list user-list-panel" aria-label="用户列表">
           <Table<UserItem>
             dataSource={pagedUsers}
             rowKey="id"
             loading={loading}
             size="small"
-            className="user-management-table"
-            scroll={{ x: 760, y: '100%' }}
+            className="identity-directory-table user-management-table"
+            tableLayout="fixed"
+            scroll={{ x: 360, y: '100%' }}
             pagination={false}
             rowClassName={(record) => (record.id === selectedUser?.id ? 'user-row-selected' : '')}
             onRow={(record) => ({ onClick: () => selectUser(record.id) })}
             columns={[
               {
                 title: '用户',
-                width: 240,
-                render: (_value, record) => <button type="button" className="user-directory-person" aria-current={record.id === selectedUser?.id || undefined}>
-                  <Avatar className="user-table-avatar" size={32} src={record.avatar_url || undefined}>{getUserAvatarText(record)}</Avatar>
-                  <span><strong>{record.display_name || record.username}</strong><small>{record.username}</small></span>
+                width: showExtraColumns ? '20%' : '34%',
+                render: (_value, record) => <button type="button" className="identity-directory-item user-directory-person" aria-current={record.id === selectedUser?.id || undefined}>
+                  <Avatar className="identity-directory-avatar user-table-avatar" size={32} src={record.avatar_url || undefined}>{getUserAvatarText(record)}</Avatar>
+                  <span><strong title={record.display_name || record.username}>{record.display_name || record.username}</strong><small title={record.username}>{record.username}</small></span>
                 </button>,
               },
-              { title: '邮箱', dataIndex: 'email', width: 210, ellipsis: true, responsive: ['xl'] },
+              { title: '邮箱', dataIndex: 'email', width: '22%', ellipsis: true, hidden: !showExtraColumns },
               {
                 title: '角色',
                 dataIndex: 'roles',
-                width: 180,
+                width: showExtraColumns ? '13%' : '19%',
                 render: (items: RoleItem[]) => renderCompactTags(items, (role) => role.id, (role) => role.label, () => 'blue'),
               },
               {
                 title: '组织',
                 dataIndex: 'org_units',
-                width: 180,
+                width: showExtraColumns ? '13%' : '19%',
                 render: (items: UserItem['org_units']) => renderCompactTags(
                   items,
                   (org) => org.id,
@@ -331,7 +340,7 @@ export default function UserManagement() {
               },
               {
                 title: '安全状态',
-                width: 150,
+                width: showExtraColumns ? '17%' : '28%',
                 render: (_value, record) => (
                   <Space size={4} wrap>
                     {record.is_active ? <Tag color="green">启用</Tag> : <Tag>停用</Tag>}
@@ -345,13 +354,14 @@ export default function UserManagement() {
               },
               {
                 title: '最近登录',
-                responsive: ['xl'],
-                width: 160,
+                hidden: !showExtraColumns,
+                width: '15%',
+                ellipsis: true,
                 render: (_value, record) => formatServerDateTime(record.last_login_at),
               },
             ]}
           />
-          <div className="user-management-pagination">
+          <div className="identity-directory-footer user-management-pagination">
             <Pagination
               current={currentPage}
               pageSize={userPageSize}
@@ -365,7 +375,7 @@ export default function UserManagement() {
               }}
             />
           </div>
-        </div>
+        </section>
 
         <UserPreviewPanel
           key={selectedUser?.id}
@@ -382,7 +392,7 @@ export default function UserManagement() {
         />
       </div>
 
-      <Modal title="新建用户" open={createOpen} onOk={submitCreateUser} onCancel={() => setCreateOpen(false)} destroyOnClose>
+      <Modal title="新建用户" open={active && createOpen} onOk={submitCreateUser} onCancel={() => setCreateOpen(false)} destroyOnClose>
         <Form form={form} layout="vertical">
           <Form.Item label="账号" name="username" rules={[{ required: true }]}>
             <Input placeholder="login_name" />
@@ -404,7 +414,7 @@ export default function UserManagement() {
         </Form>
       </Modal>
 
-      <Modal title="导入用户" open={importOpen} onOk={importUsers} onCancel={() => setImportOpen(false)} confirmLoading={importing} okText="开始导入" destroyOnClose>
+      <Modal title="导入用户" open={active && importOpen} onOk={importUsers} onCancel={() => setImportOpen(false)} confirmLoading={importing} okText="开始导入" destroyOnClose>
         <Space direction="vertical" style={{ width: '100%' }} size={12}>
           <Typography.Text type="secondary">
             支持 CSV 文件，表头：{csvHeaders}。角色和组织按名称匹配，多个值用英文分号分隔。

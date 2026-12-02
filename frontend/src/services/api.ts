@@ -776,6 +776,28 @@ export const previewAISettings = (settings: Record<string, unknown>) => api.post
 export const getAISettings = () => api.get('/ai/settings');
 export const updateAISettings = (settings: Record<string, unknown>) => api.put('/ai/settings', { settings });
 export const testSavedAISettings = (settings?: Record<string, unknown>) => api.post('/ai/settings/test', settings ? { settings } : undefined);
+
+export interface AIModelDiscoveryConnection {
+  id: string;
+  provider?: string;
+  baseUrl: string;
+  apiKey?: string;
+  organization?: string;
+  project?: string;
+  timeoutSeconds?: number;
+}
+
+export interface DiscoveredAIModel {
+  id: string;
+  name: string;
+  inputTypes: ('text' | 'image')[];
+  contextWindow?: number;
+  maxTokens?: number;
+  reasoningEffort?: string;
+}
+
+export const discoverAIServiceModels = (service: AIModelDiscoveryConnection) =>
+  api.post<{ data: { models: DiscoveredAIModel[] } }>('/ai/settings/models', { service });
 export const getAIAgentRegistry = () => api.get('/ai/agent-registry');
 export type RegistrySkillDocument = {
   instructions: string | null;

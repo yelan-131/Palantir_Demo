@@ -1,0 +1,65 @@
+.model-id-field {
+  width: 100%;
+  min-width: 0;
+}
+
+.model-id-popup {
+  max-width: calc(100vw - 24px);
+}
+
+.model-id-popup-actions {
+  display: flex;
+  align-items: center;
+  margin-bottom: 4px;
+  padding: 4px;
+  border-bottom: 1px solid var(--mf-border);
+}
+
+.model-id-popup-actions .ant-btn {
+  width: 100%;
+  justify-content: flex-start;
+}
+
+.model-id-popup-status {
+  margin: 8px 8px 4px;
+  color: var(--mf-muted);
+  font-size: var(--ui-text-caption-size);
+  overflow-wrap: anywhere;
+}
+
+.model-id-popup-status.is-error {
+  color: var(--mf-danger);
+}
+
+.model-id-option {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 8px;
+}
+
+.model-id-option-name {
+  flex: 1;
+  min-width: 0;
+}
+
+.model-id-option-name :is(strong, small) {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.model-id-option-name strong {
+  font-weight: 500;
+}
+
+.model-id-option small {
+  color: var(--mf-muted);
+  font-size: var(--ui-text-caption-size);
+  line-height: var(--ui-text-caption-line);
+}
+
+.model-id-option-taken {
+  flex: none;
+}

@@ -2927,91 +2927,73 @@ button {
   overflow: hidden;
 }
 
-.user-management-toolbar,
-.role-management-toolbar,
-.org-management-toolbar {
+.identity-directory-toolbar {
   display: flex;
   flex: 0 0 auto;
-  align-items: flex-start;
+  align-items: center;
+  flex-wrap: wrap;
   justify-content: space-between;
   gap: 12px;
 }
 
-.user-management-table,
-.role-management-table {
+.identity-directory-table {
   display: flex;
   min-height: 0;
   flex: 1;
   flex-direction: column;
   overflow: hidden;
+  padding-inline: 12px;
 }
 
-.user-management-table .ant-table-wrapper,
-.user-management-table .ant-spin-nested-loading,
-.user-management-table .ant-spin-container,
-.role-management-table .ant-table-wrapper,
-.role-management-table .ant-spin-nested-loading,
-.role-management-table .ant-spin-container {
+.identity-directory-table :is(.ant-table-wrapper, .ant-spin-nested-loading, .ant-spin-container) {
   display: flex;
   flex: 1;
   min-height: 0;
   flex-direction: column;
 }
 
-.user-management-table .ant-table,
-.role-management-table .ant-table {
+.identity-directory-table :is(.ant-table, .ant-table-container) {
   min-height: 0;
   flex: 1 1 auto;
   display: flex;
   flex-direction: column;
+}
+
+.identity-directory-table .ant-table {
   overflow: hidden;
 }
 
-.user-management-table .ant-table-container,
-.role-management-table .ant-table-container {
-  min-height: 0;
-  flex: 1 1 auto;
-  display: flex;
-  flex-direction: column;
-}
-
-.user-management-table .ant-table-body,
-.role-management-table .ant-table-body {
+.identity-directory-table .ant-table-body {
   flex: 1 1 auto;
   min-height: 0;
 }
 
-.user-management-table .ant-table-header,
-.role-management-table .ant-table-header {
+.identity-directory-table .ant-table-header {
   flex: 0 0 auto;
 }
 
-.user-management-table .ant-table-thead > tr > th {
-  background: #f8fbfc;
-  padding: 8px 8px;
+.identity-directory-table .ant-table-thead > tr > th {
+  background: var(--mf-panel-soft);
+  padding: 8px;
 }
 
-.user-management-table .ant-table-tbody > tr > td {
+.identity-directory-table .ant-table-tbody > tr > td {
   height: 56px;
   padding: 12px 8px;
   vertical-align: middle;
   white-space: nowrap;
 }
 
-.user-management-table .ant-table-cell {
+.identity-directory-table .ant-table-cell {
   line-height: 20px;
 }
 
-.user-management-table .ant-table-content,
-.user-management-table .ant-table-body,
-.role-management-table .ant-table-content,
-.role-management-table .ant-table-body {
+.identity-directory-table :is(.ant-table-content, .ant-table-body) {
   scrollbar-width: auto;
   -ms-overflow-style: auto;
 }
 
-.user-management-table .ant-table-sticky-scroll,
-.role-management-table .ant-table-sticky-scroll {
+.identity-directory-table .ant-table-sticky-scroll {
   display: none;
 }
 
@@ -3035,52 +3017,39 @@ button {
   text-overflow: ellipsis;
 }
 
-.user-management-table .ant-btn-sm {
+.identity-directory-table .ant-btn-sm {
   height: 26px;
   line-height: 24px;
 }
 
-.user-management-table .ant-table-pagination,
-.role-management-table .ant-table-pagination {
-  margin: auto 0 0;
-  padding-top: 10px;
-}
-
-.user-list-panel {
+.identity-directory-list {
   min-width: 0;
   min-height: 0;
   border: 1px solid var(--mf-border);
-  border-radius: 10px;
-  background: #fff;
+  border-radius: var(--mf-panel-radius);
+  background: var(--mf-surface);
   display: flex;
   flex-direction: column;
   overflow: hidden;
 }
 
-.user-list-panel .user-management-table {
-  flex: 1;
-  min-height: 0;
-  padding: 0 12px;
-}
-
-.user-list-panel .user-management-table .ant-table-body {
-  min-height: 0;
-}
-
-.user-management-pagination {
+.identity-directory-footer {
   flex: 0 0 auto;
   display: flex;
+  align-items: center;
   justify-content: flex-end;
+  min-height: calc(32px + 22px + 1px);
   padding: 10px 12px 12px;
-  border-top: 1px solid #eef2f4;
-  background: #fff;
+  border-top: 1px solid var(--mf-border);
+  background: var(--mf-surface);
 }
 
-.user-row-selected > td {
-  background: #eef6f9 !important;
+.identity-directory-table :is(.user-row-selected, .role-row-selected, .is-selected-tenant) > td {
+  background: var(--mf-selected) !important;
 }
 
-.user-table-avatar {
+.identity-directory-avatar {
+  flex: none;
   background: #2f6b7f;
   color: #fff;
   font-size: 13px;
@@ -4987,13 +4956,12 @@ html[data-login-transition="active"]::view-transition-new(root) { animation: log
  html[data-login-transition="active"]::view-transition-old(root), html[data-login-transition="active"]::view-transition-new(root) { animation: none; }
 }
 
-/* User directory: full-height list and account details. */
-.user-management-console { height: calc(100dvh / var(--app-ui-scale) - 170px); min-height: 320px; }
-.user-directory-search { width: min(360px, 100%); }
-.user-management-toolbar { align-items: center; flex-wrap: wrap; }
-.user-directory-person { display: flex; align-items: center; gap: 10px; padding: 4px 0; border: 0; background: transparent; color: inherit; cursor: pointer; text-align: left; font: inherit; width: 100%; }
-.user-directory-person > span:last-child { min-width: 0; }
-.user-directory-person strong { display: block; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.user-directory-person small { display: block; color: var(--mf-text-secondary, #74808b); margin-top: 3px; font-size: 12px; }
-.user-management-table .ant-table-tbody > tr { cursor: pointer; }
-.user-management-pagination .ant-pagination { flex-wrap: wrap; }
+/* Identity directories use a full-height list and details. */
+.identity-directory-search { width: min(360px, 100%); }
+.identity-directory-item { display: flex; align-items: center; gap: 10px; padding: 4px 0; border: 0; background: transparent; color: inherit; cursor: pointer; text-align: left; font: inherit; width: 100%; }
+.identity-directory-item > span:last-child { min-width: 0; }
+.identity-directory-item :is(strong, small) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.identity-directory-item strong { font-weight: 500; }
+.identity-directory-item small { color: var(--mf-muted); margin-top: 3px; font-size: 12px; }
+.identity-directory-table .ant-table-tbody > tr:not(.ant-table-placeholder) { cursor: pointer; }
+.identity-directory-footer .ant-pagination { flex-wrap: wrap; }

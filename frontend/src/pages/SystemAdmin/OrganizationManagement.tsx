@@ -20,6 +20,7 @@ import {
   message,
 } from 'antd';
 import {
+  ApartmentOutlined,
   CloseOutlined,
   EditOutlined,
   HolderOutlined,
@@ -116,7 +117,7 @@ function matchesOrganization(org: Pick<OrgUnitItem, 'name' | 'code' | 'org_type'
 
 const orgEditFormId = 'organization-inline-edit';
 
-export default function OrganizationManagement() {
+export default function OrganizationManagement({ active }: { active: boolean }) {
   const [orgUnits, setOrgUnits] = useState<OrgUnitItem[]>([]);
   const [users, setUsers] = useState<UserItem[] | null>(null);
   const [loading, setLoading] = useState(true);
@@ -135,30 +136,33 @@ export default function OrganizationManagement() {
   const draggedOrgId = useRef<number | null>(null);
   const moveInFlight = useRef(false);
   const saveInFlight = useRef(false);
+  const latestRequest = useRef(0);
   const [createForm] = Form.useForm<OrgFormValues>();
 
-  const fetchData = useCallback(async () => {
-    setLoading(true);
+  const fetchData = useCallback(async (showLoading = true) => {
+    const request = ++latestRequest.current;
+    if (showLoading) setLoading(true);
     try {
       const [orgRes, userRes] = await Promise.all([
         adminListOrgUnits(),
         adminListUsers().catch(() => null),
       ]);
+      if (request !== latestRequest.current) return;
       const nextOrgUnits: OrgUnitItem[] = orgRes.data?.data || [];
       const nextOrgIds = new Set(nextOrgUnits.map((org) => org.id));
       setOrgUnits(nextOrgUnits);
       setCheckedOrgIds((current) => current.filter((id) => nextOrgIds.has(id)));
       setUsers(userRes?.data?.data ?? null);
     } catch {
-      message.error('加载组织失败');
+      if (request === latestRequest.current) message.error('加载组织失败');
     } finally {
-      setLoading(false);
+      if (request === latestRequest.current) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    fetchData();
-  }, [fetchData]);
+    if (active) void fetchData(false);
+  }, [active, fetchData]);
 
   const orgMaps = useMemo(() => {
     const knownIds = new Set(orgUnits.map((org) => org.id));
@@ -433,10 +437,9 @@ export default function OrganizationManagement() {
 
   return (
     <div className="org-management-console">
-      <div className="org-management-toolbar">
-        <div className="org-directory-filters">
-          <Input
-            prefix={<SearchOutlined />}
+      <div className="identity-directory-toolbar">
+        <div className="identity-directory-search org-directory-filters">
+          <Input.Search
             aria-label="搜索组织"
             placeholder="搜索组织、编码或路径"
             value={keyword}
@@ -455,8 +458,8 @@ export default function OrganizationManagement() {
             allowClear
           />
         </div>
-        <Space className="org-directory-actions" size={6} wrap>
-          <Button aria-label="刷新组织列表" title="刷新组织列表" icon={<ReloadOutlined />} loading={loading} disabled={moving || editing} onClick={fetchData} />
+        <Space className="org-directory-actions" wrap>
+          <Button aria-label="刷新组织列表" title="刷新组织列表" icon={<ReloadOutlined />} loading={loading} disabled={moving || editing} onClick={() => void fetchData()} />
           <Button icon={<PlusOutlined />} onClick={() => selectedOrg && openCreate(selectedOrg.id)} disabled={busy || editing || !selectedOrg}>
             新增下级
           </Button>
@@ -465,7 +468,7 @@ export default function OrganizationManagement() {
       </div>
 
       <div className="org-management-workbench">
-        <div className="org-list-panel">
+        <section className="identity-directory-list org-list-panel" aria-label="组织列表">
           {checkedOrgIds.length > 0 && (
             <Space className="org-directory-selection" wrap>
               <Typography.Text type="secondary">已选 {checkedOrgIds.length} 项</Typography.Text>
@@ -552,9 +555,15 @@ export default function OrganizationManagement() {
                     const dropPlacement = treeDrop?.targetId === org.id ? treeDrop.placement : undefined;
                     return (
                       <span className="org-tree-node-label" data-org-id={org.id} data-drop-placement={dropPlacement}>
-                        <span className="org-directory-title">
-                          <strong title={org.name}>{org.name}</strong>
-                          <Tag color={typeMeta.color}>{typeMeta.label}</Tag>
+                        <span className="identity-directory-item org-directory-title">
+                          <Avatar className="identity-directory-avatar" size={32} icon={<ApartmentOutlined />} aria-hidden="true" />
+                          <span>
+                            <span className="org-directory-name">
+                              <strong title={org.name}>{org.name}</strong>
+                              <Tag color={typeMeta.color}>{typeMeta.label}</Tag>
+                            </span>
+                            <small title={org.code}>{org.code}</small>
+                          </span>
                         </span>
                         <span className="org-tree-members">{org.member_count ?? 0}</span>
                         <span>{org.status === 'active' ? <Tag color="green">启用</Tag> : <Tag>停用</Tag>}</span>
@@ -563,15 +572,15 @@ export default function OrganizationManagement() {
                   }}
                 />
               ) : !loading && (
-                <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={filtering ? '没有符合条件的组织' : '暂无组织'} />
+                <Empty className="org-directory-empty" image={Empty.PRESENTED_IMAGE_SIMPLE} description={filtering ? '没有符合条件的组织' : '暂无组织'} />
               )}
             </Spin>
           </div>
-          <div className="org-tree-footer">
-            <span>{filtering ? '匹配' : '共'} {matchingOrgIds.size} 个组织</span>
+          <div className="identity-directory-footer org-tree-footer">
             {treeData.length > 0 && <span className="org-tree-interaction-hint">{filtering ? '清除筛选后可拖动' : '拖入节点调整层级 · 拖到节点间排序 · 双击编辑'}</span>}
+            <span>{filtering ? '匹配' : '共'} {matchingOrgIds.size} 个组织</span>
           </div>
-        </div>
+        </section>
 
         <OrgPreviewPanel
           org={selectedOrg}
@@ -605,7 +614,7 @@ export default function OrganizationManagement() {
 
       <Modal
         title="新建组织"
-        open={createOpen}
+        open={active && createOpen}
         onOk={submitCreate}
         onCancel={() => setCreateOpen(false)}
         forceRender

@@ -25,9 +25,11 @@
   overflow: auto;
 }
 
+.user-management-console,
 .role-management-console,
 .org-management-console {
   flex: 1;
+  min-height: 320px;
 }
 
 .user-management-workbench,
@@ -43,85 +45,21 @@
   overflow: hidden;
 }
 
-.role-list-panel {
-  min-width: 0;
-  min-height: 0;
-  border: 1px solid var(--mf-border);
-  border-radius: 10px;
-  background: #fff;
-}
-
-.role-list-panel {
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-.role-list-panel .role-management-table {
-  flex: 1;
-  min-height: 0;
-}
-
-.role-list-panel .role-management-table .ant-table-body {
-  min-height: 0;
-}
-
-.role-management-table .ant-table-thead > tr > th {
-  background: #f8fbfc;
-  padding: 8px 8px;
-}
-
-.role-management-table .ant-table-tbody > tr > td {
-  height: 58px;
-  padding: 14px 8px;
-  vertical-align: middle;
-}
-
-.role-management-pagination {
-  flex: 0 0 auto;
-  display: flex;
-  justify-content: flex-end;
-  padding: 10px 12px 12px;
-  border-top: 1px solid #eef2f4;
-  background: #fff;
-}
-
-.role-management-pagination .ant-pagination {
-  flex-wrap: wrap;
-}
-
-.role-row-selected > td {
-  background: #eef6f9 !important;
-}
-
-.org-management-toolbar {
-  align-items: center;
-  flex-wrap: wrap;
-}
-
 .org-directory-filters {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 112px;
   gap: 8px;
-  width: min(380px, 100%);
 }
 
 .org-list-panel {
-  --org-tree-row-height: 38px;
-  --org-tree-inline-padding: 12px;
-  --org-tree-selection-width: 28px;
-  --org-tree-grip-width: 24px;
-  --org-tree-level-width: 20px;
-  --org-tree-members-width: 60px;
-  --org-tree-status-width: 64px;
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-  overflow: hidden;
-  border: 1px solid var(--mf-border);
-  border-radius: var(--property-inspector-panel-radius);
-  background: var(--mf-surface);
+  container: org-directory / inline-size;
+  --org-tree-row-height: 64px;
+  --org-tree-inline-padding: 8px;
+  --org-tree-selection-width: clamp(24px, 5cqi, 28px);
+  --org-tree-grip-width: clamp(18px, 4cqi, 24px);
+  --org-tree-level-width: clamp(16px, 3.5cqi, 20px);
+  --org-tree-members-width: clamp(40px, 12cqi, 104px);
+  --org-tree-status-width: clamp(48px, 14cqi, 128px);
 }
 
 .org-directory-selection {
@@ -138,6 +76,11 @@
   min-width: 0;
 }
 
+.org-tree-header,
+.org-tree-scroll {
+  margin-inline: var(--mf-space-medium);
+}
+
 .org-tree-header {
   flex: none;
   min-height: 36px;
@@ -145,10 +88,24 @@
   overflow-y: hidden;
   scrollbar-gutter: stable;
   border-bottom: 1px solid var(--mf-border);
-  background: var(--mf-panel-soft);
+  border-radius: var(--mf-panel-radius) var(--mf-panel-radius) 0 0;
+  background: var(--mf-rail);
   color: var(--mf-text);
-  font-size: var(--ui-text-caption-size);
+  font-size: var(--ui-text-control-size);
   font-weight: 600;
+}
+
+.org-tree-header > span + span {
+  position: relative;
+}
+
+.org-tree-header > span + span::before {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: -8px;
+  width: 1px;
+  background: var(--mf-border);
+  content: '';
 }
 
 .org-tree-column-name {
@@ -163,6 +120,10 @@
   scrollbar-gutter: stable;
 }
 
+.org-tree-scroll > .ant-spin-nested-loading:has(.ant-spin-spinning) {
+  min-height: 100%;
+}
+
 .org-directory-tree {
   background: transparent;
 }
@@ -173,7 +134,7 @@
   min-height: var(--org-tree-row-height);
   margin-block-end: 0;
   padding-inline: var(--org-tree-inline-padding);
-  border-bottom: 1px solid var(--canon-border-soft);
+  border-bottom: 1px solid var(--mf-border);
   line-height: var(--org-tree-row-height);
 }
 
@@ -195,6 +156,16 @@
   width: var(--org-tree-grip-width);
   color: var(--mf-muted);
   cursor: grab;
+}
+
+.org-directory-tree .ant-tree-indent {
+  display: flex;
+  max-inline-size: clamp(8px, calc(100cqi - 260px), min(16cqi, 160px));
+}
+
+.org-directory-tree .ant-tree-indent-unit {
+  flex: 0 1 var(--org-tree-level-width);
+  min-inline-size: 0;
 }
 
 .org-directory-tree .ant-tree-indent-unit,
@@ -224,11 +195,15 @@
   border-color: var(--mf-border-strong);
 }
 
+.org-directory-tree.ant-tree-show-line .ant-tree-treenode-leaf-last .ant-tree-switcher-leaf-line::before {
+  height: 50% !important;
+}
+
 .org-directory-tree .ant-tree-node-content-wrapper {
   display: flex;
   align-items: center;
   min-width: 0;
-  min-height: var(--org-tree-row-height);
+  min-height: calc(var(--org-tree-row-height) - 1px);
   padding-inline: 0;
   border-radius: 0;
 }
@@ -240,14 +215,14 @@
 .org-directory-tree .ant-tree-title {
   flex: 1;
   min-width: 0;
-  line-height: var(--ui-text-caption-line);
+  line-height: var(--ui-text-control-line);
 }
 
 .org-directory-tree .ant-tree-treenode:hover {
   background: var(--mf-hover);
 }
 
-.org-directory-tree .ant-tree-treenode-selected {
+.org-directory-tree .ant-tree-treenode.ant-tree-treenode-selected {
   background: var(--mf-selected);
 }
 
@@ -281,19 +256,14 @@
 }
 
 .org-directory-title {
-  display: flex;
-  align-items: center;
-  gap: 6px;
   min-width: 0;
   padding-inline-end: 8px;
 }
 
-.org-directory-title strong {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-weight: 600;
+.org-directory-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .org-directory-tree .ant-tag {
@@ -301,8 +271,11 @@
 }
 
 .org-tree-members {
+  overflow: hidden;
   color: var(--mf-muted);
   font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .org-tree-context .org-directory-title,
@@ -310,14 +283,20 @@
   color: var(--mf-muted);
 }
 
+.org-directory-empty.ant-empty {
+  margin: 0;
+  padding: 24px 8px;
+  border-bottom: 1px solid var(--mf-border);
+}
+
 .org-tree-footer {
-  display: flex;
-  flex: none;
+  align-items: center;
   flex-wrap: wrap;
-  justify-content: space-between;
   gap: 4px 12px;
-  padding: 8px var(--org-tree-inline-padding);
-  border-top: 1px solid var(--canon-border-soft);
+}
+
+.org-tree-interaction-hint {
+  margin-inline-end: auto;
   color: var(--mf-muted);
   font-size: var(--ui-text-caption-size);
   line-height: var(--ui-text-caption-line);
@@ -683,17 +662,11 @@
   .org-directory-actions .ant-btn {
     padding-inline: 8px;
   }
+}
 
-  .org-list-panel {
-    --org-tree-inline-padding: 8px;
-    --org-tree-selection-width: 24px;
-    --org-tree-grip-width: 18px;
-    --org-tree-level-width: 16px;
-    --org-tree-members-width: 40px;
-    --org-tree-status-width: 48px;
-  }
-
-  .org-directory-title > .ant-tag,
+@container org-directory (max-width: 480px) {
+  .org-directory-title .identity-directory-avatar,
+  .org-directory-name > .ant-tag,
   .org-tree-interaction-hint {
     display: none;
   }

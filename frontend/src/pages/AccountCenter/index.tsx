@@ -1,4 +1,5 @@
 import EffectiveHarnessPreview from './EffectiveHarnessPreview';
+import AccountSecurity from './AccountSecurity';
 import { SkillDetails, ToolDetails, registryRisks } from './RegistryDetails';
 import SkillInstructions from './SkillInstructions';
 import useAISettingsNotification from './useAISettingsNotification';
@@ -13,7 +14,6 @@ import {
   DatabaseOutlined,
   DeleteOutlined,
   FileSearchOutlined,
-  KeyOutlined,
   NodeIndexOutlined,
   RobotOutlined,
   RightOutlined,
@@ -58,6 +58,8 @@ import {
   adminListUsers,
   closeAgentConversation,
   deleteAIMemory,
+  discoverAIServiceModels,
+  type AIModelDiscoveryConnection,
   getAIAgentRegistry,
   parseAIRegistrySkill,
   type SkillMarkdown,
@@ -175,20 +177,21 @@ export default function AccountCenter({ currentApplication }: AccountCenterProps
   const user = useAuthStore((s) => s.user);
   const [accountParams, setAccountParams] = useSearchParams();
   const accountTab = accountParams.get('tab') === 'preferences' || (!accountParams.has('tab') && accountParams.get('section') === 'preferences') ? 'preferences' : 'account';
-  const roles = user?.roles?.length ? user.roles.map((role: any) => role.label || role.name).join(' / ') : '-';
   const roleLabel = user?.is_admin ? '系统管理员' : user?.roles?.[0]?.label || '业务用户';
+  const accountName = user?.display_name || user?.username || '当前账号';
+  const accountContact = user?.email || user?.username;
 
   return (
-    <div className="account-center-page account-preferences-active account-settings-unified">
+    <div className="account-center-page account-settings-unified">
       <div className="account-center-head">
         <Space size={16} align="center">
           <Avatar size={32} icon={<UserOutlined />} style={{ backgroundColor: 'var(--mf-primary)' }} />
           <div>
-            <Title level={3}>{user?.display_name || '系统管理员'}</Title>
-            <Text type="secondary">{user?.email || user?.username || 'admin@manufoundry.local'}</Text>
+            <Title level={3} title={accountName}>{accountName}</Title>
+            {accountContact && accountContact !== accountName && <Text type="secondary" title={accountContact}>{accountContact}</Text>}
           </div>
         </Space>
-        <Tag color={user?.is_admin ? 'gold' : 'blue'}>{roleLabel}</Tag>
+        <Tag title={roleLabel} color={user?.is_admin ? 'gold' : 'blue'}>{roleLabel}</Tag>
       </div>
 
       <div className="account-center-tabs">
@@ -198,59 +201,12 @@ export default function AccountCenter({ currentApplication }: AccountCenterProps
           activeKey={accountTab}
           onChange={tab => { const next = new URLSearchParams(accountParams); next.delete('section'); next.set('tab', tab); setAccountParams(next); }}
           items={[
-            { key: 'account', label: '身份与安全', forceRender: true, children: <AccountSecurityPanel user={user} roleLabel={roleLabel} roles={roles} currentApplication={currentApplication} /> },
+            { key: 'account', label: '身份与安全', forceRender: true, children: <AccountSecurity user={user} applicationName={currentApplication?.name} /> },
             { key: 'preferences', label: '工作偏好', forceRender: true, children: <WorkspacePreferences /> },
           ]}
         />
       </div>
     </div>
-  );
-}
-
-function AccountSecurityPanel({
-  user,
-  roleLabel,
-  roles,
-  currentApplication,
-}: {
-  user: any;
-  roleLabel: string;
-  roles: string;
-  currentApplication?: CurrentApplication | null;
-}) {
-  return (
-    <section className="account-security-workspace" aria-label="身份与安全">
-      <div className="account-security-scroll">
-        <header className="account-security-page-heading">
-          <Title level={2}>身份与安全</Title>
-          <Text type="secondary">查看账号资料，管理登录密码与提醒偏好。</Text>
-        </header>
-        <div className="account-security-layout">
-          <section className="account-security-card account-identity-card" aria-label="账号信息">
-            <header className="account-security-card-heading"><span className="account-security-section-icon"><UserOutlined /></span><div><Title level={3}>账号信息</Title><Text type="secondary">当前账号的身份与使用范围</Text></div><Tag>只读资料</Tag></header>
-            <div className="account-identity-overview"><span>登录账号</span><strong>{user?.username || '-'}</strong><Text type="secondary">{user?.email || '未设置邮箱'}</Text></div>
-            <dl className="account-identity-details">
-              <div><dt>账号</dt><dd>{user?.username || '-'}</dd></div>
-              <div><dt>邮箱</dt><dd>{user?.email || '-'}</dd></div>
-              <div><dt>账号类型</dt><dd>{roleLabel}</dd></div>
-              <div><dt>角色</dt><dd>{roles}</dd></div>
-              <div><dt>当前应用</dt><dd>{currentApplication?.name || '-'}</dd></div>
-            </dl>
-          </section>
-          <section className="account-security-card account-login-card" aria-label="安全设置">
-            <header className="account-security-card-heading"><span className="account-security-section-icon"><KeyOutlined /></span><div><Title level={3}>安全设置</Title><Text type="secondary">登录密码与账号提醒</Text></div></header>
-            <Form layout="vertical" autoComplete="off" className="account-security-form">
-              <div className="account-security-form-fields">
-                <Form.Item label="当前密码" name="currentPassword"><Input.Password autoComplete="new-password" placeholder="请输入当前密码" /></Form.Item>
-                <Form.Item label="新密码" name="newPassword"><Input.Password autoComplete="new-password" placeholder="请输入新密码" /></Form.Item>
-                <div className="account-security-protection"><div><strong>登录保护</strong><p>异地登录提醒</p></div><Form.Item label="异地登录提醒" className="account-security-protection-switch" valuePropName="checked"><Switch aria-label="异地登录提醒" defaultChecked /></Form.Item></div>
-              </div>
-              <footer className="account-security-actions"><p>密码修改与登录保护尚未接入账号服务，当前操作不会更新安全配置。</p><Button type="primary" icon={<KeyOutlined />} onClick={() => message.info('安全配置尚未接入账号服务，未修改密码或登录保护')}>保存安全设置</Button></footer>
-            </Form>
-          </section>
-        </div>
-      </div>
-    </section>
   );
 }
 
@@ -956,6 +912,21 @@ function AISettingsPanel({ canManageGlobalSettings }: { canManageGlobalSettings:
     } finally { setTesting(false); }
   };
 
+  const handleQueryModels = async (serviceId: string) => {
+    if (!canManageGlobalSettings) throw new Error('需要平台管理员权限');
+    const services: AIModelDiscoveryConnection[] = form.getFieldValue('modelServices') || [];
+    const service = services.find(item => item.id === serviceId);
+    if (!service?.baseUrl?.trim()) throw new Error('请先填写当前服务的地址');
+
+    const { id, provider, baseUrl, apiKey, organization, project, timeoutSeconds } = service;
+    try {
+      const response = await discoverAIServiceModels({ id, provider, baseUrl, apiKey, organization, project, timeoutSeconds });
+      return response.data.data.models;
+    } catch (error) {
+      throw new Error(errorText(error));
+    }
+  };
+
   const resetDraft = () => {
     if (!persistedSettings) return;
     form.setFieldsValue({ ...persistedSettings, agentRegistry: form.getFieldValue('agentRegistry') });
@@ -1136,7 +1107,7 @@ function AISettingsPanel({ canManageGlobalSettings }: { canManageGlobalSettings:
     },
   ];
   const settingsSections = [
-    { key: 'connection', children: <ServiceCatalogPanel form={form} values={watchedSettings} onChange={() => { setDirty(true); setConnectionResult(null); }} onTest={handleTestConnection} testing={testing} /> },
+    { key: 'connection', children: <ServiceCatalogPanel form={form} values={watchedSettings} active={activeSettingsSection === 'connection'} onChange={() => { setDirty(true); setConnectionResult(null); }} onTest={handleTestConnection} queryModels={handleQueryModels} testing={testing} /> },
     { key: 'models', children: <PurposeModelsPanel values={watchedSettings} onTest={handleTestConnection} testing={testing} /> },
     ...advancedSections.filter(section => section.key === 'agent-registry'),
     {

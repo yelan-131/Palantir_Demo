@@ -84,8 +84,7 @@ body:has(.tech-white-shell) :is(.ant-modal, .ant-drawer) :is(button, a, input, t
 
 /* Page headings follow the shared scale, separate from compact editor labels. */
 .tech-white-shell .app-content .workspace-page-header h4.ant-typography,
-.tech-white-shell .app-content :is(.shell-page-heading, .runtime-page-bar) h3.ant-typography,
-.tech-white-shell .app-content :is(.preferences-page-heading, .account-security-page-heading) h2.ant-typography {
+.tech-white-shell .app-content :is(.shell-page-heading, .runtime-page-bar) h3.ant-typography {
   font-size: var(--ui-text-title-size) !important;
   font-weight: 600;
   line-height: var(--ui-text-title-line);
@@ -182,20 +181,6 @@ body:has(.tech-white-shell) .ant-drawer-title {
   box-shadow: none;
 }
 
-/* Personal settings use the same form geometry as the management pages. */
-.tech-white-shell :is(.account-security-card, .preferences-group) {
-  border-radius: var(--mf-panel-radius);
-  border-color: var(--mf-border);
-}
-.tech-white-shell .preferences-group-heading {
-  padding: 18px 24px;
-}
-.tech-white-shell .preferences-setting-row {
-  padding-block: 18px;
-}
-.tech-white-shell .user-management-pagination {
-  border-top: 1px solid var(--mf-border);
-}
 .tech-white-shell .data-source-load-error {
   margin-bottom: var(--mf-space-section);
 }
@@ -211,18 +196,14 @@ body:has(.tech-white-shell) .ant-drawer-title {
   .tech-white-shell .settings-tabs.ant-tabs > .ant-tabs-nav .ant-tabs-tab {
     min-height: 44px;
   }
-  .tech-white-shell .user-management-toolbar > .ant-space {
+  .tech-white-shell .identity-directory-toolbar > .ant-space {
     flex-wrap: wrap;
   }
-  .tech-white-shell .user-directory-search {
+  .tech-white-shell .identity-directory-search {
     width: 100%;
   }
   .tech-white-shell .shell-page-loading {
     padding: var(--mf-space-section);
-  }
-  .tech-white-shell .preferences-group-heading,
-  .tech-white-shell .preferences-setting-row {
-    padding: 16px;
   }
 }
 

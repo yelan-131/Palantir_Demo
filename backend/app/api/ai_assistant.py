@@ -51,6 +51,7 @@ from app.services.ai.dynamic_record_drafts import create_dynamic_record_draft_fr
 from app.services.ai.memory import memory_service
 from app.services.ai.orchestrator import run_agent
 from app.services.ai.policies import decide_ai_permission, decide_skill_permission
+from app.services.ai.provider_catalog import MASKED_API_KEY, ProviderCatalogService, fetch_provider_models
 from app.services.ai.providers import ProviderConfigurationError
 from app.services.ai.runtime import agent_runtime
 from app.services.ai.schemas import AIProviderConfig, AgentRequest, AgentResponse, ChatMessage, ChatOptions, DraftSaveRequest
@@ -95,6 +96,10 @@ class ProviderTestRequest(BaseModel):
 
 class AISettingsRequest(BaseModel):
     settings: dict
+
+
+class AIModelCatalogRequest(BaseModel):
+    service: ProviderCatalogService
 
 
 class AIAgentRegistryRequest(BaseModel):
@@ -1970,6 +1975,19 @@ async def test_saved_ai_settings(body: AISettingsRequest | None = None, user: di
         detail = str(exc).replace(provider_config.api_key, "[REDACTED_SECRET]")
         return {"ok": False, "message": mask_sensitive_text(detail)[:600], "engine": "deepseek-harness", "provider": provider_config.provider, "models": checked_models}
 
+
+
+@router.post("/settings/models")
+async def query_provider_model_catalog(body: AIModelCatalogRequest, user: dict = Depends(require_platform_admin)):
+    """Preview the selected service's models without saving settings."""
+    service = body.service
+    if service.apiKey and service.apiKey.get_secret_value().strip() == MASKED_API_KEY:
+        await _load_effective_ai_settings()
+    try:
+        models = await fetch_provider_models(service, AI_SYSTEM_SETTINGS)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"data": {"models": models}}
 
 
 @router.get("/agent-registry")

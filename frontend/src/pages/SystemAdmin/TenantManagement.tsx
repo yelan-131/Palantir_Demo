@@ -1,8 +1,10 @@
 import { PropertyGroup, PropertyInspectorHeader } from '@/components/PropertyInspector';
 import InspectorTabs from '@/components/PropertyInspector/InspectorTabs';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { ComponentRef, MouseEvent } from 'react';
 import {
   Alert,
+  Avatar,
   Button,
   Collapse,
   Drawer,
@@ -10,19 +12,20 @@ import {
   Input,
   InputNumber,
   Modal,
+  Pagination,
   Progress,
   Select,
   Space,
   Spin,
   Table,
   Tag,
-  Tooltip,
   Typography,
   message,
 } from 'antd';
 import type { FormInstance, TableColumnsType } from 'antd';
 import {
   AppstoreOutlined,
+  BankOutlined,
   CloseOutlined,
   CopyOutlined,
   DatabaseOutlined,
@@ -52,6 +55,7 @@ import {
 } from '@/services/api';
 import { formatServerDateTime } from '@/utils/dateTime';
 import { inviteStatusLabel, TenantAuditGroups, TenantMembersGroups } from './TenantActivityPanels';
+import { useVisibleElementWidth } from './useVisibleElementWidth';
 import './tenantFormDialog.css';
 import './tenantConfiguration.css';
 
@@ -187,10 +191,12 @@ function tenantSettingsChanges(values: TenantFormValues, initial: TenantFormValu
   return changes;
 }
 
-export default function TenantManagement() {
+export default function TenantManagement({ active }: { active: boolean }) {
   const [tenants, setTenants] = useState<PlatformTenantItem[]>([]);
+  const [query, setQuery] = useState('');
+  const [tenantPage, setTenantPage] = useState(1);
+  const [tenantPageSize, setTenantPageSize] = useState(100);
   const [selectedTenantId, setSelectedTenantId] = useState<number | null>(null);
-  const [dockDetail, setDockDetail] = useState(false);
   const [detail, setDetail] = useState<PlatformTenantDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [listError, setListError] = useState('');
@@ -206,6 +212,10 @@ export default function TenantManagement() {
   const [saving, setSaving] = useState(false);
   const [recentInvite, setRecentInvite] = useState<PlatformTenantInvite>();
   const workbench = useRef<HTMLDivElement>(null);
+  const workbenchWidth = useVisibleElementWidth(workbench);
+  // Leave enough room for the core columns alongside the properties panel.
+  const dockDetail = workbenchWidth >= 820;
+  const tenantTable = useRef<ComponentRef<typeof Table>>(null);
   const dockedDetail = useRef<HTMLElement>(null);
   const detailTrigger = useRef<HTMLElement | null>(null);
   const currentTenantId = useRef<number | null>(null);
@@ -225,13 +235,27 @@ export default function TenantManagement() {
     setListError('');
     try {
       const res = await platformListTenants();
-      setTenants(res.data?.data || []);
+      const rows = res.data?.data || [];
+      setTenants(rows);
+      return rows;
     } catch (error) {
       setListError(getApiError(error, '加载租户列表失败'));
     } finally {
       setLoading(false);
     }
   }, []);
+
+  const searchTerm = query.trim().toLowerCase();
+  const filteredTenants = useMemo(() => {
+    if (!searchTerm) return tenants;
+    return tenants.filter((tenant) => (
+      [tenant.name, tenant.slug, ...(tenant.domains ?? []).map(({ domain }) => domain)]
+        .some((value) => value.toLowerCase().includes(searchTerm))
+    ));
+  }, [searchTerm, tenants]);
+  const currentPage = Math.min(tenantPage, Math.max(1, Math.ceil(filteredTenants.length / tenantPageSize)));
+  const pageStart = (currentPage - 1) * tenantPageSize;
+  const pagedTenants = filteredTenants.slice(pageStart, pageStart + tenantPageSize);
 
   const loadDetail = useCallback(async (tenantId: number) => {
     const request = ++detailRequest.current;
@@ -251,17 +275,7 @@ export default function TenantManagement() {
     void loadTenants();
   }, [loadTenants]);
 
-  useEffect(() => {
-    const element = workbench.current;
-    if (!element) return;
-    const update = () => setDockDetail(element.clientWidth >= 720);
-    const observer = new ResizeObserver(update);
-    update();
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, []);
-
-  const firstTenantId = tenants[0]?.id;
+  const firstTenantId = filteredTenants[0]?.id;
   useEffect(() => {
     if (!dockDetail || firstTenantId === undefined || defaultSelectionHandled.current) return;
     defaultSelectionHandled.current = true;
@@ -288,21 +302,17 @@ export default function TenantManagement() {
     setDetailTab(tab);
   };
 
-  const openDetail = (tenant: PlatformTenantItem, tab: TenantDetailTab = 'overview') => {
-    if (tenant.id === currentTenantId.current) {
-      changeDetailTab(tab);
-      return;
-    }
-    const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const openDetail = (tenant: PlatformTenantItem, trigger?: HTMLElement) => {
+    if (saving || tenant.id === currentTenantId.current) return;
     leaveDetail(() => {
       defaultSelectionHandled.current = true;
-      detailTrigger.current = trigger;
+      detailTrigger.current = trigger ?? null;
       currentTenantId.current = tenant.id;
       setEditBaseline(null);
       setEditDirty(false);
       setDetail(null);
       setRecentInvite(tenant.adminInvite);
-      setDetailTab(tab);
+      setDetailTab('overview');
       setSelectedTenantId(tenant.id);
       void loadDetail(tenant.id);
     }, '切换租户会丢弃当前详情中尚未保存的修改。');
@@ -420,7 +430,13 @@ export default function TenantManagement() {
       const tenant = res.data.data;
       setCreateOpen(false);
       openDetail(tenant);
-      void loadTenants();
+      setQuery('');
+      const rows = await loadTenants();
+      const createdIndex = rows?.findIndex((row) => row.id === tenant.id) ?? -1;
+      if (createdIndex >= 0) {
+        setTenantPage(Math.floor(createdIndex / tenantPageSize) + 1);
+        requestAnimationFrame(() => tenantTable.current?.scrollTo({ key: tenant.id }));
+      }
       if (tenant.adminInvite?.emailDelivered === false) message.warning('租户已创建，邀请邮件发送失败');
       else message.success('租户已创建，管理员邀请已发送');
     } catch (error) {
@@ -545,30 +561,29 @@ export default function TenantManagement() {
 
   const selectedTenant = detail ?? tenants.find((tenant) => tenant.id === selectedTenantId);
   const detailDocked = dockDetail && selectedTenantId !== null;
+  const showSummaryColumns = !detailDocked && workbenchWidth >= 960;
   const lifecycleTitle = lifecycleTarget === 'suspended' && detail?.status === 'archived'
     ? '取消归档' : lifecycleTarget && lifecycleLabel[lifecycleTarget];
 
   const listSummaryColumns: TableColumnsType<PlatformTenantItem> = [
     {
       title: '邮箱域名',
-      width: 150,
-      render: (_value, record) => record.domains?.length
-        ? record.domains.map((item) => <Tag key={item.id || item.domain} icon={<LinkOutlined />}>{item.domain}</Tag>)
-        : <Typography.Text type="secondary">未绑定</Typography.Text>,
+      width: '15%',
+      ellipsis: true,
+      render: (_value, record) => record.domains?.map(({ domain }) => domain).join('、') || '未绑定',
     },
     {
       title: '运营摘要',
-      width: 200,
-      render: (_value, record) => (
-        <Space size={6} wrap>
-          <Tag>用户 {record.usage?.users ?? 0}</Tag>
-          <Tag>应用 {record.usage?.applications ?? 0}</Tag>
-          <Tag>记录 {record.usage?.dynamicRecords ?? 0}</Tag>
-          <Tag color={record.pendingInvitesCount ? 'blue' : 'default'}>待邀 {record.pendingInvitesCount ?? 0}</Tag>
-        </Space>
-      ),
+      width: '20%',
+      ellipsis: true,
+      render: (_value, record) => [
+        `用户 ${formatCount(record.usage?.users ?? 0)}`,
+        `应用 ${formatCount(record.usage?.applications ?? 0)}`,
+        `记录 ${formatCount(record.usage?.dynamicRecords ?? 0)}`,
+        `待邀 ${formatCount(record.pendingInvitesCount ?? 0)}`,
+      ].join(' · '),
     },
-    { title: '最近登录', dataIndex: 'lastLoginAt', width: 155, render: (value: string | null) => formatTime(value) },
+    { title: '最近登录', dataIndex: 'lastLoginAt', width: '15%', ellipsis: true, render: (value: string | null) => formatTime(value) },
   ];
 
   const detailTitle = selectedTenant?.name ?? '租户详情';
@@ -576,13 +591,24 @@ export default function TenantManagement() {
     <>
       {editBaseline ? (
         <>
-          <Button size="small" type="text" icon={<CloseOutlined />} aria-label="取消更改" title="取消更改" disabled={saving} onClick={closeEdit} />
-          <Button size="small" type="primary" icon={<SaveOutlined />} aria-label="保存租户属性" title="保存租户属性" loading={saving} onClick={() => editForm.submit()} />
+          <Button size="small" type="primary" icon={<SaveOutlined />} aria-label="保存租户属性" loading={saving} onClick={() => editForm.submit()}>保存</Button>
+          <Button size="small" icon={<CloseOutlined />} aria-label="取消更改" disabled={saving} onClick={closeEdit}>取消</Button>
         </>
       ) : (
         <>
           {detail && tenantEditLabels[detailTab] && (
-            <Button ref={editButton} size="small" type="text" icon={<EditOutlined />} aria-label={tenantEditLabels[detailTab]} title={tenantEditLabels[detailTab]} onClick={() => openEdit(detail)} />
+            <Button ref={editButton} size="small" icon={<EditOutlined />} aria-label={tenantEditLabels[detailTab]} title={tenantEditLabels[detailTab]} onClick={() => openEdit(detail)}>编辑</Button>
+          )}
+          {detail && (
+            <Button
+              size="small"
+              type="text"
+              icon={<SendOutlined />}
+              aria-label="邀请租户用户"
+              title="邀请租户用户"
+              disabled={saving || detail.status !== 'active'}
+              onClick={() => openInvite()}
+            />
           )}
           <Button size="small" type="text" aria-label="刷新租户详情" title="刷新租户详情" icon={<ReloadOutlined />} loading={detailLoading} onClick={() => selectedTenantId && loadDetail(selectedTenantId)} />
         </>
@@ -683,65 +709,93 @@ export default function TenantManagement() {
 
   return (
     <div className="tenant-management">
-      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 16, alignItems: 'flex-start' }}>
-        <div>
-          <Typography.Text type="secondary">开通租户、交接管理员并管理工作区的可用状态。</Typography.Text>
-        </div>
+      <div className="identity-directory-toolbar tenant-management-toolbar">
+        <Input.Search
+          className="identity-directory-search tenant-directory-search"
+          aria-label="搜索租户"
+          placeholder="搜索租户名称、标识或邮箱域名"
+          allowClear
+          value={query}
+          onChange={(event) => {
+            setQuery(event.target.value);
+            setTenantPage(1);
+            tenantTable.current?.scrollTo({ top: 0 });
+          }}
+        />
         <Space>
-          <Tooltip title="刷新">
-            <Button icon={<ReloadOutlined />} loading={loading} onClick={loadTenants} />
-          </Tooltip>
+          <Button aria-label="刷新租户列表" title="刷新租户列表" icon={<ReloadOutlined />} loading={loading} onClick={loadTenants} />
           <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>新建租户</Button>
         </Space>
       </div>
 
       <div ref={workbench} className={`tenant-workbench${detailDocked ? ' is-docked' : ''}`}>
-        <section className="tenant-workbench-list" aria-label="租户列表">
+        <section className="identity-directory-list tenant-workbench-list" aria-label="租户列表">
           {listError && <Alert type="error" showIcon message={listError} action={<Button onClick={loadTenants}>重试</Button>} />}
-          <Table
+          <Table<PlatformTenantItem>
+            ref={tenantTable}
+            className="identity-directory-table tenant-management-table"
             rowKey="id"
             size="small"
             loading={loading}
-            dataSource={tenants}
+            dataSource={pagedTenants}
+            locale={{ emptyText: searchTerm ? '未找到匹配的租户' : '暂无租户' }}
+            onRow={(record) => ({
+              onClick: (event: MouseEvent<HTMLTableRowElement>) => openDetail(record, event.currentTarget.querySelector<HTMLButtonElement>('.tenant-directory-item') ?? undefined),
+            })}
             columns={[
               {
-                title: '租户',
-                width: detailDocked ? undefined : 190,
+                title: '租户名称',
+                width: showSummaryColumns ? '18%' : '33%',
                 render: (_value, record) => (
-                  <Space direction="vertical" size={0}>
-                    <Button type="link" style={{ padding: 0 }} onClick={() => openDetail(record)}>{record.name}</Button>
-                    <Typography.Text type="secondary">{record.slug}{record.id === 1 && ' · 平台租户'}</Typography.Text>
-                  </Space>
+                  <button type="button" className="identity-directory-item tenant-directory-item" aria-current={record.id === selectedTenantId || undefined}>
+                    <Avatar className="identity-directory-avatar tenant-table-avatar" size={24} icon={<BankOutlined />} aria-hidden="true" />
+                    <strong title={record.name}>{record.name}</strong>
+                  </button>
+                ),
+              },
+              {
+                title: '租户标识',
+                width: showSummaryColumns ? '13%' : '28%',
+                render: (_value, record) => (
+                  <span className="tenant-directory-slug">
+                    <span title={record.slug}>{record.slug}</span>
+                    {record.id === 1 && <Tag>平台租户</Tag>}
+                  </span>
                 ),
               },
               {
                 title: '可用状态',
                 dataIndex: 'status',
-                width: detailDocked ? 76 : 90,
+                width: showSummaryColumns ? '8%' : '15%',
                 render: (status: TenantStatus) => <Tag color={statusColor[status]}>{statusLabel[status] || status}</Tag>,
               },
               {
                 title: '开通进度',
-                width: detailDocked ? 106 : 132,
+                width: showSummaryColumns ? '11%' : '24%',
                 render: (_value, record) => <OnboardingTag tenant={record} />,
               },
-              ...(detailDocked ? [] : listSummaryColumns),
-              {
-                title: '操作',
-                width: detailDocked ? 132 : 146,
-                fixed: detailDocked ? undefined : 'right',
-                render: (_value, record) => (
-                  <Space size={6}>
-                    <Button size="small" onClick={() => openDetail(record)}>详情</Button>
-                    <Button size="small" icon={<SendOutlined />} onClick={() => openDetail(record, 'members')}>邀请</Button>
-                  </Space>
-                ),
-              },
+              ...(showSummaryColumns ? listSummaryColumns : []),
             ]}
-            pagination={{ hideOnSinglePage: true }}
-            scroll={{ x: detailDocked ? 400 : 950 }}
+            pagination={false}
+            tableLayout="fixed"
+            scroll={{ x: showSummaryColumns ? 920 : 440, y: '100%' }}
             rowClassName={(record) => record.id === selectedTenantId ? 'is-selected-tenant' : ''}
           />
+          <div className="identity-directory-footer tenant-management-pagination">
+            <Pagination
+              current={currentPage}
+              pageSize={tenantPageSize}
+              total={filteredTenants.length}
+              showSizeChanger
+              pageSizeOptions={[20, 50, 100, 200]}
+              showTotal={(total) => `共 ${formatCount(total)} 个租户`}
+              onChange={(page, pageSize) => {
+                setTenantPage(page);
+                setTenantPageSize(pageSize);
+                tenantTable.current?.scrollTo({ top: 0 });
+              }}
+            />
+          </div>
         </section>
         {detailDocked && (
           <aside
@@ -752,7 +806,7 @@ export default function TenantManagement() {
           >
             <PropertyInspectorHeader
               title={detailTitle}
-              context={selectedTenant?.slug}
+              titleAccessory={selectedTenant && <Tag color={statusColor[selectedTenant.status]}>{statusLabel[selectedTenant.status]}</Tag>}
               className="property-inspector-header-compact"
               actions={<>
                 {detailActions}
@@ -768,7 +822,7 @@ export default function TenantManagement() {
         <Drawer
           rootClassName="tenant-detail-drawer"
           title={<PropertyInspectorHeader title={detailTitle} context={selectedTenant?.slug} className="property-inspector-header-compact" />}
-          open={selectedTenantId !== null}
+          open={active && selectedTenantId !== null}
           width="min(400px, 100vw)"
           onClose={closeDetail}
           maskClosable={!editBaseline}
@@ -781,7 +835,7 @@ export default function TenantManagement() {
       <Modal
         className="tenant-form-dialog"
         title="新建租户"
-        open={createOpen}
+        open={active && createOpen}
         width={720}
         centered
         destroyOnHidden
@@ -796,7 +850,7 @@ export default function TenantManagement() {
         <TenantCreateForm form={createForm} onFinish={createTenant} onValuesChange={suggestSlug} />
       </Modal>
 
-      <Modal title="邀请租户用户" open={inviteOpen} okText="发送邀请" onOk={() => inviteForm.submit()} confirmLoading={saving} onCancel={() => { if (!saving) setInviteOpen(false); }} destroyOnClose>
+      <Modal title="邀请租户用户" open={active && inviteOpen} okText="发送邀请" onOk={() => inviteForm.submit()} confirmLoading={saving} onCancel={() => { if (!saving) setInviteOpen(false); }} destroyOnClose>
         <Form form={inviteForm} layout="vertical" onFinish={sendInvite}>
           <Form.Item label="租户">{selectedTenant?.name}</Form.Item>
           <Form.Item label="邮箱" name="email" rules={[{ required: true, type: 'email', message: '请输入有效邮箱' }]}>
@@ -815,7 +869,7 @@ export default function TenantManagement() {
 
       <Modal
         title={lifecycleTitle}
-        open={Boolean(lifecycleTarget)}
+        open={active && Boolean(lifecycleTarget)}
         okText={lifecycleTitle || undefined}
         okButtonProps={{ danger: lifecycleTarget === 'archived' || (lifecycleTarget === 'suspended' && detail?.status === 'active') }}
         onOk={() => lifecycleForm.submit()}

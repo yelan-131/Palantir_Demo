@@ -129,7 +129,7 @@ Authorization: Bearer <token>
 路径省略 `/api/v1` 前缀（`/` 与 `/health` 除外）。处理函数格式为 `模块.函数名`，可直接在 `backend/app/api/` 中搜索。
 
 <!-- api-routes:start -->
-共 431 个接口。
+共 432 个接口。
 
 ### 根路径（2）
 
@@ -174,7 +174,7 @@ Authorization: Bearer <token>
 | `PUT` | `/admin/users/{user_id}/security` | 管理员 | `admin.update_user_security` |
 | `GET` | `/admin/users/{user_id}/sessions` | 管理员 | `admin.list_user_sessions` |
 
-### `ai`（42）
+### `ai`（43）
 
 | 方法 | 路径 | 访问要求 | 处理函数 |
 | --- | --- | --- | --- |
@@ -217,6 +217,7 @@ Authorization: Bearer <token>
 | `PUT` | `/ai/settings` | 平台管理员 | `ai_assistant.update_ai_settings` |
 | `POST` | `/ai/settings/effective` | 管理员 | `ai_assistant.preview_effective_ai_settings` |
 | `GET` | `/ai/settings/harness-update` | 管理员 | `ai_assistant.check_harness_updates` |
+| `POST` | `/ai/settings/models` | 平台管理员 | `ai_assistant.query_provider_model_catalog` |
 | `POST` | `/ai/settings/test` | 平台管理员 | `ai_assistant.test_saved_ai_settings` |
 | `GET` | `/ai/skills` | 登录 | `ai_assistant.get_ai_skills` |
 | `GET` | `/ai/tools` | 登录 | `ai_assistant.get_ai_tools` |

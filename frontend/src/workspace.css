@@ -52,7 +52,7 @@
 .tech-white-shell .app-content .ant-table-tbody > tr > td.ant-table-cell-row-hover {
   background: var(--mf-hover);
 }
-.tech-white-shell .app-content .ant-table-tbody > :is(.ant-table-row-selected, .app-business-row-selected, .user-row-selected, .role-row-selected, .workflow-selected-row) > td {
+.tech-white-shell .app-content .ant-table-tbody > :is(.ant-table-row-selected, .app-business-row-selected, .user-row-selected, .is-selected-tenant, .role-row-selected, .workflow-selected-row) > td {
   background: var(--mf-selected) !important;
 }
 .tech-white-shell .app-content .app-business-data-table .ant-table {
@@ -759,7 +759,7 @@ body:has(.tech-white-shell) :is(.ant-modal-footer, .ant-drawer-footer) {
   border-color: var(--mf-focus) !important;
   outline-color: var(--mf-info-border);
 }
-.tech-white-shell .app-content :is(.analytics-editor-panel-header, .analytics-version-detail, .account-security-card-heading, .preferences-group-heading) {
+.tech-white-shell .app-content :is(.analytics-editor-panel-header, .analytics-version-detail) {
   background: var(--mf-feature-bg);
   border-color: var(--mf-border);
 }

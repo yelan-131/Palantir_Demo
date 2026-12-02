@@ -1,8 +1,10 @@
 import { PropertyGroup, PropertyInspectorHeader } from '@/components/PropertyInspector';
 import InspectorTabs from '@/components/PropertyInspector/InspectorTabs';
 import { isPlatformAdmin, useAuthStore } from '@/stores/authStore';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { ComponentRef } from 'react';
 import {
+  Avatar,
   Button,
   Empty,
   Form,
@@ -19,7 +21,7 @@ import {
   Typography,
   message,
 } from 'antd';
-import { DeleteOutlined, EditOutlined, PlusOutlined, ReloadOutlined } from '@/components/Icon/ant';
+import { DeleteOutlined, EditOutlined, PlusOutlined, ReloadOutlined, SafetyCertificateOutlined } from '@/components/Icon/ant';
 import {
   adminCreateRole,
   adminDeleteRole,
@@ -79,7 +81,7 @@ const aiAgentModeOptions = [
   { label: '关闭', value: 'off' },
 ];
 
-export default function RoleManagement() {
+export default function RoleManagement({ active }: { active: boolean }) {
   const [roles, setRoles] = useState<RoleItem[]>([]);
   const [users, setUsers] = useState<UserItem[]>([]);
   const [templates, setTemplates] = useState<any[]>([]);
@@ -91,26 +93,33 @@ export default function RoleManagement() {
   const [roleInfo, setRoleInfo] = useState<RoleItem | null>(null);
   const [roleInfoSaving, setRoleInfoSaving] = useState(false);
   const [selectedRoleId, setSelectedRoleId] = useState<number | null>(null);
+  const [query, setQuery] = useState('');
   const [rolePage, setRolePage] = useState(1);
   const [rolePageSize, setRolePageSize] = useState(100);
+  const roleTable = useRef<ComponentRef<typeof Table>>(null);
+  const latestRequest = useRef(0);
   const [createForm] = Form.useForm();
   const [roleInfoForm] = Form.useForm<{ label: string; description?: string }>();
 
-  const fetchRoles = useCallback(async () => {
-    setLoading(true);
+  const fetchRoles = useCallback(async (showLoading = true) => {
+    const request = ++latestRequest.current;
+    if (showLoading) setLoading(true);
     try {
       const [rolesRes, templatesRes, usersRes] = await Promise.all([adminListRoles(), adminListRoleTemplates(), adminListUsers()]);
+      if (request !== latestRequest.current) return;
       setRoles(rolesRes.data?.data || []);
       setTemplates(templatesRes.data?.data || []);
       setUsers(usersRes.data?.data || []);
     } catch {
-      message.error('加载角色权限失败');
+      if (request === latestRequest.current) message.error('加载角色权限失败');
     } finally {
-      setLoading(false);
+      if (request === latestRequest.current) setLoading(false);
     }
   }, []);
 
-  useEffect(() => { fetchRoles(); }, [fetchRoles]);
+  useEffect(() => {
+    if (active) void fetchRoles(false);
+  }, [active, fetchRoles]);
 
   useEffect(() => {
     if (!roles.length) {
@@ -186,20 +195,23 @@ export default function RoleManagement() {
     }
   };
 
-  const permissionCount = useMemo(
-    () => roles.reduce((sum, role) => sum + (role.permissions?.length || 0), 0),
-    [roles],
-  );
+  const searchTerm = query.trim().toLowerCase();
+  const filteredRoles = useMemo(() => {
+    if (!searchTerm) return roles;
+    return roles.filter((role) => [role.label, role.name, role.description]
+      .some((value) => value?.toLowerCase().includes(searchTerm)));
+  }, [roles, searchTerm]);
+
+  const permissionCount = filteredRoles.reduce((sum, role) => sum + (role.permissions?.length || 0), 0);
 
   const selectedRole = useMemo(
     () => roles.find((role) => role.id === selectedRoleId) || null,
     [roles, selectedRoleId],
   );
 
-  const pagedRoles = useMemo(() => {
-    const start = (rolePage - 1) * rolePageSize;
-    return roles.slice(start, start + rolePageSize);
-  }, [roles, rolePage, rolePageSize]);
+  const currentPage = Math.min(rolePage, Math.max(1, Math.ceil(filteredRoles.length / rolePageSize)));
+  const pageStart = (currentPage - 1) * rolePageSize;
+  const pagedRoles = filteredRoles.slice(pageStart, pageStart + rolePageSize);
 
   const getBoundUsers = useCallback(
     (role: RoleItem) => users.filter((user) => user.roles?.some((item) => item.id === role.id || item.name === role.name)),
@@ -248,40 +260,61 @@ export default function RoleManagement() {
 
   return (
     <div className="role-management-console">
-      <div className="role-management-toolbar">
-        <div>
-          <Typography.Text type="secondary">
-            {roles.length} 个角色 · {permissionCount} 条权限规则
-          </Typography.Text>
-        </div>
+      <div className="role-management-toolbar identity-directory-toolbar">
+        <Input.Search
+          className="identity-directory-search"
+          aria-label="搜索角色"
+          placeholder="搜索角色名称、编码或描述"
+          allowClear
+          value={query}
+          onChange={(event) => {
+            setQuery(event.target.value);
+            setRolePage(1);
+            roleTable.current?.scrollTo({ top: 0 });
+          }}
+        />
         <Space>
-          <Button icon={<ReloadOutlined />} loading={loading} onClick={fetchRoles} />
+          <Button aria-label="刷新角色列表" title="刷新角色列表" icon={<ReloadOutlined />} loading={loading} onClick={() => void fetchRoles()} />
           <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>新建角色</Button>
         </Space>
       </div>
 
       <div className="role-management-workbench">
-        <div className="role-list-panel">
-          <Table
+        <section className="role-list-panel identity-directory-list" aria-label="角色列表">
+          <Table<RoleItem>
+            ref={roleTable}
             dataSource={pagedRoles}
             rowKey="id"
             loading={loading}
             size="small"
-            className="role-management-table"
-            scroll={{ x: 372, y: '100%' }}
+            className="role-management-table identity-directory-table"
+            tableLayout="fixed"
+            scroll={{ x: 320, y: '100%' }}
             pagination={false}
+            locale={searchTerm ? { emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="未找到匹配的角色" /> } : undefined}
             rowClassName={(role) => (role.id === selectedRoleId ? 'role-row-selected' : '')}
             onRow={(role) => ({
               onClick: () => setSelectedRoleId(role.id),
             })}
             columns={[
-              { title: '角色编码', dataIndex: 'name', width: 92, ellipsis: true },
-              { title: '显示名称', dataIndex: 'label', width: 112, ellipsis: true },
-              { title: '描述', dataIndex: 'description', ellipsis: true },
+              {
+                title: '角色',
+                width: '32%',
+                render: (_value, role) => (
+                  <button type="button" className="identity-directory-item" aria-current={role.id === selectedRoleId || undefined}>
+                    <Avatar className="identity-directory-avatar" size={32} icon={<SafetyCertificateOutlined />} aria-hidden="true" />
+                    <span>
+                      <strong title={role.label || role.name}>{role.label || role.name}</strong>
+                      <small title={role.name}>{role.name}</small>
+                    </span>
+                  </button>
+                ),
+              },
+              { title: '描述', dataIndex: 'description', width: '40%', ellipsis: true },
               {
                 title: '绑定用户',
-                width: 108,
-                render: (_value, role: RoleItem) => {
+                width: '28%',
+                render: (_value, role) => {
                   const boundUsers = getBoundUsers(role);
                   return boundUsers.length ? (
                     <span className="management-tag-line">
@@ -299,21 +332,22 @@ export default function RoleManagement() {
               },
             ]}
           />
-          <div className="role-management-pagination">
+          <div className="role-management-pagination identity-directory-footer">
             <Pagination
-              current={rolePage}
+              current={currentPage}
               pageSize={rolePageSize}
-              total={roles.length}
+              total={filteredRoles.length}
               showSizeChanger
               pageSizeOptions={[20, 50, 100, 200]}
-              showTotal={(total) => `共 ${total} 个角色`}
+              showTotal={(total) => `共 ${total} 个角色 · ${permissionCount} 条权限规则`}
               onChange={(page, pageSize) => {
                 setRolePage(page);
                 setRolePageSize(pageSize);
+                roleTable.current?.scrollTo({ top: 0 });
               }}
             />
           </div>
-        </div>
+        </section>
 
         <RolePreviewPanel
           role={selectedRole}
@@ -326,7 +360,7 @@ export default function RoleManagement() {
 
       <Modal
         title="编辑角色信息"
-        open={roleInfo !== null}
+        open={active && roleInfo !== null}
         onOk={() => roleInfoForm.submit()}
         onCancel={() => setRoleInfo(null)}
         confirmLoading={roleInfoSaving}
@@ -352,7 +386,7 @@ export default function RoleManagement() {
 
       <Modal
         title={`绑定用户 - ${bindingRole?.label || ''}`}
-        open={bindingOpen}
+        open={active && bindingOpen}
         onOk={saveUserBinding}
         onCancel={() => setBindingOpen(false)}
         confirmLoading={bindingSaving}
