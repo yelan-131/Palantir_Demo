@@ -63,8 +63,25 @@ def number(value):
     return result
 
 
-def calculate(expression: str, rows: list[dict], fields: set[str], format: str = 'number'):
+def calculate(expression: str, rows: list[dict], fields: set[str], format: str = 'number', *,
+              calculation_details: dict[str, float | None] | None = None):
     root = parse_expression(expression, fields)
+
+    def aggregate(name, field):
+        if name == 'count' and field is None:
+            return len(rows)
+        values = [item.get(field) for item in rows]
+        values = [value for value in values if value not in (None, '')]
+        if name == 'count':
+            return len(values)
+        if name == 'count_distinct':
+            return len({str(value) for value in values})
+        if not values:
+            return None
+        values = [number(value) for value in values]
+        if name == 'sum':
+            return sum(values)
+        return {'avg': lambda: sum(values) / len(values), 'min': lambda: min(values), 'max': lambda: max(values)}[name]()
 
     def visit(node, row=None):
         if isinstance(node, ast.Constant):
@@ -72,23 +89,12 @@ def calculate(expression: str, rows: list[dict], fields: set[str], format: str =
         if isinstance(node, ast.Name):
             if row is not None:
                 return row.get(node.id)
-            return sum(number(item.get(node.id)) or 0 for item in rows)
+            return aggregate('sum', node.id)
         if isinstance(node, ast.Call):
             name = node.func.id
             if name == 'count_if':
                 return sum(bool(visit(node.args[0], item)) for item in rows)
-            values = [item.get(node.args[0].id) for item in rows] if node.args else []
-            values = [value for value in values if value is not None and value != '']
-            if name == 'count':
-                return len(values) if node.args else len(rows)
-            if name == 'count_distinct':
-                return len({str(value) for value in values})
-            values = [number(value) for value in values]
-            if name == 'sum':
-                return sum(values)
-            if not values:
-                return None
-            return {'avg': lambda: sum(values) / len(values), 'min': lambda: min(values), 'max': lambda: max(values)}[name]()
+            return aggregate(name, node.args[0].id if node.args else None)
         if isinstance(node, ast.UnaryOp):
             value = visit(node.operand, row)
             if isinstance(node.op, ast.Not):
@@ -113,6 +119,10 @@ def calculate(expression: str, rows: list[dict], fields: set[str], format: str =
             return True
         if isinstance(node, ast.BinOp):
             left, right = visit(node.left, row), visit(node.right, row)
+            if (calculation_details is not None and node is root and isinstance(node.op, ast.Div)
+                    and isinstance(node.left, (ast.Call, ast.Name)) and isinstance(node.right, (ast.Call, ast.Name))
+                    and all(value is None or math.isfinite(value) for value in (left, right))):
+                calculation_details.update(numerator=left, denominator=right)
             if left is None or right is None: return None
             left, right = number(left), number(right)
             if isinstance(node.op, ast.Add): return left + right
@@ -188,7 +198,8 @@ def filter_rows(rows, filters):
             for key, value in filters.items())]
 
 
-def build_data(design, datasets, fields_by_dataset, filters=None, widget_filters=None, limit=500, *, widget_rows=None):
+def build_data(design, datasets, fields_by_dataset, filters=None, widget_filters=None, limit=500, *,
+               widget_rows=None, calculation_widget_id=None, component_scoped=False):
     filters, widget_filters = filters or {}, widget_filters or {}
     metrics = {item['id']: item for item in design.get('metrics') or []}
     metric_values, errors, widget_data = {}, [], {}
@@ -201,7 +212,7 @@ def build_data(design, datasets, fields_by_dataset, filters=None, widget_filters
             scoped[key] = []
             errors.append(f'数据集「{dataset_map.get(key, {}).get("name") or key}」：{exc}')
     filtered = {key: filter_rows(rows, {field: value for field, value in filters.items() if ('date' if field == 'dateRange' else field) in fields_by_dataset.get(key, set())}) for key, rows in scoped.items()}
-    def values(rows, ids, dataset_id):
+    def values(rows, ids, dataset_id, calculation_details=None):
         result = {}
         for key in ids:
             metric = metrics.get(key)
@@ -209,14 +220,21 @@ def build_data(design, datasets, fields_by_dataset, filters=None, widget_filters
             if dataset_id not in datasets:
                 result[key] = None
                 continue
-            try: result[key] = calculate(metric.get('expression'), rows, fields_by_dataset.get(dataset_id, set()), metric.get('format'))
+            operands = {} if calculation_details is not None else None
+            try:
+                result[key] = calculate(metric.get('expression'), rows, fields_by_dataset.get(dataset_id, set()),
+                                        metric.get('format'), calculation_details=operands)
             except AnalyticsError as exc:
                 result[key] = None
                 message = f'指标「{metric.get("name")}」：{exc}'
                 if message not in errors: errors.append(message)
+            else:
+                if calculation_details is not None and operands:
+                    calculation_details[key] = operands
         return result
-    for dataset_id, rows in filtered.items():
-        metric_values.update(values(rows, list(metrics), dataset_id))
+    if not component_scoped:
+        for dataset_id, rows in filtered.items():
+            metric_values.update(values(rows, list(metrics), dataset_id))
     for widget in design.get('widgets') or []:
         dataset_id = widget.get('datasetId')
         rows = filtered.get(dataset_id, [])
@@ -229,8 +247,11 @@ def build_data(design, datasets, fields_by_dataset, filters=None, widget_filters
             for row in rows: groups[str(row.get(dimension) if row.get(dimension) is not None else '未填写')].append(row)
         series = [{'name': name, **values(group, ids, dataset_id)} for name, group in sorted(groups.items())]
         if widget.get('type') == 'rank-table': series.sort(key=lambda point: point.get(ids[0]) or 0 if ids else 0, reverse=True)
-        widget_data[widget['id']] = {'metricValues': values(rows, ids, dataset_id), 'series': series[:limit], 'rows': rows[:limit], 'total': len(rows), 'truncated': len(series) > limit or len(rows) > limit}
-        if widget_rows is not None and widget['id'] in widget_rows:
+        calculation_details = {} if widget['id'] == calculation_widget_id else None
+        widget_data[widget['id']] = {'metricValues': values(rows, ids, dataset_id, calculation_details), 'series': series[:limit], 'rows': rows[:limit], 'total': len(rows), 'truncated': len(series) > limit or len(rows) > limit}
+        if calculation_details:
+            widget_data[widget['id']]['calculationDetails'] = calculation_details
+        if component_scoped or (widget_rows is not None and widget['id'] in widget_rows):
             metric_values.update(widget_data[widget['id']]['metricValues'])
     options = {key: sorted({str(row[key]) for rows in scoped.values() for row in rows if key in row and row[key] is not None})[:500] for key in design.get('globalFilters') or [] if key != 'dateRange'}
     return {'metricValues': metric_values, 'widgets': widget_data, 'filterOptions': options, 'errors': errors}

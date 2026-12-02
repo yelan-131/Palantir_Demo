@@ -1,6 +1,6 @@
 # ManuFoundry 文档索引
 
-更新日期 2026-11-20。
+更新日期 2026-12-01。
 
 当前 GitHub 版本为 [0.3.26](releases/release-0.3.26.md)，发布于 2026-11-20。
 
@@ -14,10 +14,10 @@
 
 | 目录 | 内容 | 可信程度 |
 | --- | --- | --- |
-| `architecture/` | 现状：当前代码如何实现 | 已按 0.3.22 的代码核对，开头标注对应版本 |
-| `guides/` | 使用说明：配置人员和业务人员怎么操作 | 已按当前界面核对 |
-| `development/` | 开发指南、API 参考、从零实现规格 | 开发指南与 API 参考对应当前代码；规格文档注明了自己的核对基线 |
-| `operations/` | 部署、私有化部署、测试、版本策略 | 对应当前代码与脚本 |
+| `architecture/` | 系统架构和模块实现 | 以各篇标注的代码版本为准 |
+| `guides/` | 配置人员和业务人员的操作步骤 | 以各篇标注的界面版本为准 |
+| `development/` | 开发指南、API 参考、从零实现规格 | API 清单可用生成脚本检查，其他文档请参照各篇的核对基线 |
+| `operations/` | 部署、私有化部署、测试、版本策略 | 运维命令优先对照当前脚本与配置 |
 | `design/` | 设计与规划：产品意图、阶段方案、Palantir 构想 | 开头标注“状态：设计”或“状态：规划”，可能包含未实现的内容 |
 | `releases/` | 每个版本的发布说明 | 历史记录，只描述当时的情况 |
 | `archive/` | 旧指南、交付记录、UI 优化记录与截图 | 历史记录，不再维护 |
@@ -27,7 +27,7 @@
 | 方面 | 依据 |
 | --- | --- |
 | 接口 | `backend/app/main.py`、`backend/app/api/*`；`python scripts/docs/generate_api_reference.py --check` 可检查 API 参考是否过期 |
-| 前端路由 | `frontend/src/App.tsx` |
+| 前端路由与菜单入口 | `frontend/src/App.tsx`、`frontend/src/config/navigation.ts` |
 | 表结构 | `backend/app/models/relational.py`、`backend/alembic/versions/*` |
 | 部署 | `docker/*.yml`、`backend/Dockerfile`、`frontend/Dockerfile`、`frontend/nginx.conf`、`scripts/deploy-private.*` |
 | 版本 | `release.json`、`backend/app/config.py` 的 `APP_VERSION` |
@@ -38,7 +38,7 @@
 | --- | --- |
 | [系统架构总览](architecture/overview.md) | 系统定位、技术栈、分层、主要数据流、运行模式、当前边界 |
 | [代码框架](architecture/current-framework.md) | 前后端目录与模块清单、页面与路由对应、改代码后该更新哪份文档 |
-| [数据模型](architecture/data-model.md) | 99 张表的分组、表单的两种存储方式与配置写入链路、Neo4j 图模型、迁移历史、种子数据 |
+| [数据模型](architecture/data-model.md) | ORM 表分组、表单存储方式、Neo4j 图模型、迁移历史与种子数据 |
 | [身份与权限体系](architecture/permissions.md) | 认证与会话、租户、管理员与平台管理员、应用与菜单可见性、表单权限、记录范围与字段限制 |
 | [后端开发指南](development/backend.md) | 本地运行、配置项、分层规则、新增接口检查项、迁移与 AI 约定 |
 | [前端开发指南](development/frontend.md) | 命令、环境变量、路由与页面解析、菜单、接口调用、页面约定 |
@@ -51,7 +51,7 @@
 | --- | --- | --- | --- |
 | 低代码平台 | [低代码平台架构](architecture/low-code/platform.md)：界面与 AI 共用的服务、配置与运行分离、存储方式、组件页面、工具注册表 | — | [配置资产生命周期](design/low-code/configuration-lifecycle.md) |
 | 表单 | [表单](architecture/low-code/forms.md)：字段、布局、规则、编码、发布与版本、流程绑定、记录运行时、已知限制 | [业务表单配置指南](guides/low-code/business-form-guide.md)、[表单运行逻辑](guides/low-code/form-interaction-logic.md) | [表单管理交互设计](design/low-code/form-designer-interaction.md) |
-| 应用与菜单 | [应用与应用菜单](architecture/low-code/applications.md)：可见性、菜单节点、默认入口、状态与并发保护 | 见业务表单配置指南中的菜单挂载 | 见配置资产生命周期 |
+| 应用与菜单 | [应用与应用菜单](architecture/low-code/applications.md)：权限组、菜单节点、默认入口、状态与并发保护 | 见[业务表单配置指南](guides/low-code/business-form-guide.md)中的建菜单与编辑页面步骤 | 见配置资产生命周期 |
 | 工作台与通知 | [我的工作台、流程与待办、通知中心](architecture/low-code/workbench.md) | — | — |
 | 权限 | [身份与权限体系](architecture/permissions.md) | — | [SaaS 产品化第一阶段](design/saas-phase-1.md)（租户边界与上线检查） |
 | 知识库与图谱 | [知识库架构](architecture/knowledge/knowledge-base.md)、[图谱集成（Neo4j）](architecture/knowledge/graph.md) | [知识库使用流程](guides/knowledge/knowledge-workflow.md)、[Neo4j 入门](guides/knowledge/neo4j-beginner.md) | — |

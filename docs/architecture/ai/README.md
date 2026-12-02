@@ -1,6 +1,6 @@
 # AI 能力概览
 
-更新日期：2026-11-17（对应代码版本 0.3.22 草稿）
+更新日期：2026-12-01（表单能力、对象关系和确认入口核对至 0.3.27 草稿）
 
 本文是 AI 部分的入口，说明当前代码已经实现的 AI 能力、界面与接口入口、写操作的确认流程、主要约束，以及 AI 运行时仍依赖的演示与静态数据。
 运行时内部机制见 [DeepSeek Harness 运行时](harness-runtime.md)，技能、工具、权限与确认的具体规则见 [AI 技能与工具契约](skill-contract.md)。AIP 风格的产品愿景放在 [AIP 智能层设计](../../design/palantir/aip-intelligence-layer.md)，不代表已实现。
@@ -13,7 +13,7 @@ AI 是业务服务之上的一层适配：模型通过 DeepSeek Harness 运行�
 | --- | --- |
 | 本文 | 能力分类、入口、确认流程概要、约束、静态数据依赖、未实现项 |
 | [DeepSeek Harness 运行时](harness-runtime.md) | SDK 依赖与补丁、一次运行的处理过程、请求级 MCP 桥、工具按需加载、技能投放、模型配置与 DeepSeek 上限、会话与运行记录存储、部署约束 |
-| [AI 技能与工具契约](skill-contract.md) | 注册表结构与生命周期、工具与技能清单、技能版本、`platform.skills.read`、权限判定、确认与幂等、确认令牌存储、页面工具与数据库处理器的区别 |
+| [AI 技能与工具契约](skill-contract.md) | 注册表结构与版本、工具与技能清单、应用范围、权限判定、写操作的确认与幂等 |
 
 代码位置：后端运行时与工具在 `backend/app/services/ai/`，HTTP 入口在 `backend/app/api/ai_assistant.py`、`backend/app/api/ai_harness.py`、`backend/app/api/ai_builder.py` 和 `backend/app/api/knowledge.py`（知识中心对话）；前端浮窗在 `frontend/src/components/AiChatWidget/`，AI 设置在 `frontend/src/pages/AccountCenter/`。
 
@@ -25,6 +25,7 @@ AI 是业务服务之上的一层适配：模型通过 DeepSeek Harness 运行�
 | --- | --- | --- | --- |
 | 知识问答 | `knowledge.search` | 只读 | `rag`；检索方式见[知识库](../knowledge/knowledge-base.md) |
 | 业务数据读取 | `forms.query_records`、`forms.get_record`、`pages.query`、`dashboards.query` | 只读，仍按表单权限、字段权限和数据范围过滤 | `business_query`（记录）或 `qa`（页面与看板数据） |
+| 对象关系查询 | `graph.query_object_relationships` | 只读，返回可访问的已发布对象关系、依据和关系探索定位 | `business_query`，并通过对象关系技能和记录访问校验 |
 | 平台配置读取 | `platform.form_settings.query`、`platform.application_settings.query`、`platform.identity_settings.query`、`forms.preview_publish`、`forms.list_versions` 等 | 只读 | `config`，默认只有管理员角色具备；应用设置查询还要求管理员身份 |
 | 业务记录草稿 | `forms.create_dynamic_record_draft` | 确认后写成目标表单的一条 `draft` 状态记录 | `save_draft`，且对目标表单有新增权限 |
 | 修改业务记录 | `forms.update_record` | 确认后执行 | `save_draft`，对目标记录和字段有修改权限；需要全局执行模式为“确认后执行” |
@@ -44,6 +45,7 @@ AI 是业务服务之上的一层适配：模型通过 DeepSeek Harness 运行�
 - “模型与页面建议”是按关键词匹配的固定字段模板（`backend/app/api/ai_builder.py`），不调用模型，也不经过 Harness。
 - 注册表中还有若干没有处理器的占位工具（例如 `workflow.start`、`notifications.create`、`inventory.get_stock`、`knowledge.ingest_document`），它们的处理器是 `not_implemented`，不会出现在模型可见的工具列表中，详见第 8 节。
 - 如果配置请求缺少关键参数、无法生成确认卡片，模型会调用 `platform.report_configuration_status` 报告“需要补充信息”或“被阻止”，这个工具本身不写任何数据。
+- 表单相关任务先定位所属应用。按应用查找时会纳入已挂载组件页面中的表单数据源。详情见[按应用查找表单](skill-contract.md#45-在应用范围内查找表单)。
 
 ## 3. 入口
 
@@ -68,6 +70,7 @@ AI 是业务服务之上的一层适配：模型通过 DeepSeek Harness 运行�
 | `POST /ai/agent-runs/{run_id}/confirm/stream`、`/confirm` | 确认或拒绝待确认操作 |
 | `POST /ai/agent-runs/{run_id}/cancel` | 取消待确认操作 |
 | `POST /ai/agent-runs/{run_id}/configuration-review` | 确认前修改“新建表单”卡片中的表单名称、字段名称和是否必填 |
+| `POST /ai/agent-runs/{run_id}/record-review`、`/record-review/revise` | 确认前读取或修改记录提案中有权限编辑的字段 |
 | `POST /ai/page-actions/{action_id}/result` | 浏览器回传页面联动操作的执行回执 |
 | `/ai/agent/conversations/*` | 浮窗会话的创建、列表、消息、改名、关闭 |
 | `PUT /ai/settings`、`POST /ai/settings/test`、`POST /ai/provider/test` | 平台管理员可保存全局 AI 设置或测试模型服务。 |
@@ -94,15 +97,15 @@ AI 是业务服务之上的一层适配：模型通过 DeepSeek Harness 运行�
 
 ## 5. 确认与执行
 
-所有非只读工具都遵循同一条规则：模型调用时不写入，只生成确认卡片；用户确认后，后端重新校验并调用业务服务执行。
+服务端写工具先准备确认卡片。用户确认后，后端重新校验并调用业务服务。
 
-1. 浮窗展示确认卡片，列出将要执行的操作和参数摘要。对“新建表单”卡片，用户可以直接修改表单名称、字段名称和必填项，后端会重新校验并换发新的确认令牌，旧标签页里的确认请求随之失效。
+1. 浮窗展示待执行操作和参数摘要。用户可以在新建表单或记录写入的卡片中复核并调整可编辑字段。保存提案后，后端换发确认令牌。
 2. 用户点击确认后，后端核对令牌属于当前用户、未过期（30 分钟），并用数据库条件更新把运行状态从“等待确认”改为“已确认”，保证同一操作只执行一次。
 3. 执行前重新做权限判定；应用、菜单、组件页面类操作还会比对确认时生成的配置快照，配置已经变化则拒绝执行并提示重新发起。
 4. 执行结果写回运行记录。浮窗收到成功回执后，AI 在原对话中继续处理最初的请求。新写入会另生成确认卡片。同一确认请求重复提交时直接返回已有结果。
 5. 用户也可以拒绝或取消，运行状态改为“已取消”。
 
-页面联动工具是例外：`ui.form_designer` 和 `ui.component_page.*` 不生成确认卡片，只修改浏览器中尚未保存的草稿，最终由用户在设计器里保存。表单设计器草稿完成后，浮窗会显示“确认创建”卡片，用户确认后由前端调用设计器自身的保存逻辑；如果草稿指定了目标菜单，后端随后直接准备一张 `forms.publish_to_menu` 确认卡片，这一步不再调用模型。
+页面联动工具 `ui.form_designer` 和 `ui.component_page.*` 更新浏览器内的草稿。表单草稿准备完毕后，浮窗提供「确认创建」，由前端调用设计器保存逻辑。后续发布与菜单交付按执行回执推进。[表单草稿的保存与交付](skill-contract.md#86-表单草稿的保存与交付)
 
 令牌、快照、回执和并发控制的具体规则见[契约文档第 8 节](skill-contract.md#8-写操作与确认)。
 

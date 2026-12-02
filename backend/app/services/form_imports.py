@@ -171,6 +171,16 @@ async def _execute(db, user, form_id, filename, content, mapping, request_key, s
     from app.services.form_schemas import DynamicRecordCreate
     from app.services.form_application_lifecycle import enabled
     managed = await enabled(db, form)
+    source = 'bulk-import'
+    event = await records.change_audit(
+        db,
+        action='import',
+        resource_type='form',
+        resource_id=form.id,
+        tenant_id=form.tenant_id,
+        user_id=current_user_id(user),
+        new_values={'form_id': form.id, 'form_name': form.name, 'count': len(rows), 'source': source},
+    )
     ids = []
     for row_number, row in enumerate(rows, 2):
         try:
@@ -180,7 +190,10 @@ async def _execute(db, user, form_id, filename, content, mapping, request_key, s
                     payload[field.field_name] = convert(field.default_value, field)
             checked = await evaluate(db, user, fields, payload, enforce=True)
             _validate_record_data(checked['fields'], checked['data'])
-            result = await records.create_record(form_id, DynamicRecordCreate(data=payload), db, user, defer_commit=True, draft=managed, source='bulk-import')
+            result = await records.create_record(
+                form_id, DynamicRecordCreate(data=payload), db, user,
+                defer_commit=True, draft=managed, source=source, parent_event_id=event.id,
+            )
             ids.append(result['data']['id'])
         except HTTPException as exc:
             await db.rollback()

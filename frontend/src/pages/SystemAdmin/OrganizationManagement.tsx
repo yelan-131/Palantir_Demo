@@ -1,47 +1,46 @@
-import SettingsTabs from '@/components/SettingsTabs';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { PropertyGroup, PropertyInspectorHeader } from '@/components/PropertyInspector';
+import InspectorTabs from '@/components/PropertyInspector/InspectorTabs';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { DragEvent, Key } from 'react';
 import {
-  Alert,
   Avatar,
-  Badge,
   Button,
-  Descriptions,
+  Dropdown,
   Empty,
   Form,
   Input,
   InputNumber,
   Modal,
-  Pagination,
-  Popconfirm,
   Select,
   Space,
-  Table,
+  Spin,
   Tag,
-  Tooltip,
+  Tree,
   Typography,
   message,
 } from 'antd';
-import type { ColumnsType } from 'antd/es/table';
 import {
-  BranchesOutlined,
-  DeleteOutlined,
+  CloseOutlined,
   EditOutlined,
+  HolderOutlined,
+  MoreOutlined,
   PlusOutlined,
   ReloadOutlined,
+  RightOutlined,
+  SaveOutlined,
   SearchOutlined,
-  TeamOutlined,
-  WarningOutlined,
 } from '@/components/Icon/ant';
 import {
   adminCreateOrgUnit,
   adminDeleteOrgUnit,
-  adminListRoles,
   adminListOrgUnits,
   adminListUsers,
+  adminMoveOrgUnit,
   adminUpdateOrgUnit,
-  listAuditLogs,
+  type OrgMovePlacement,
 } from '@/services/api';
 import { formatServerDateTime } from '@/utils/dateTime';
+import { IdentityInspectorValues } from './IdentityInspectorValues';
 
 interface OrgUnitItem {
   id: number;
@@ -57,39 +56,38 @@ interface OrgUnitItem {
   updated_at?: string | null;
 }
 
-interface OrgTableRecord extends OrgUnitItem {
+type OrgFormValues = Pick<OrgUnitItem, 'name' | 'code' | 'parent_id' | 'org_type' | 'sort_order' | 'status' | 'description'>;
+type OrgParentOption = { label: string; value: number };
+
+interface OrgRecord extends OrgUnitItem {
+  ancestorIds: number[];
   childCount: number;
   descendantsCount: number;
-  level: number;
   parentName: string;
   path: string[];
 }
 
-interface RoleItem {
-  id: number;
-  name: string;
-  label: string;
-  permissions?: Array<{ data_scope?: string; condition_json?: Record<string, unknown> | null }>;
+interface OrgTreeNode {
+  key: number;
+  title: string;
+  org: OrgRecord;
+  children: OrgTreeNode[];
+  disableCheckbox?: boolean;
+  className?: string;
+}
+
+interface OrgTreeDrop {
+  targetId: number;
+  placement: OrgMovePlacement;
 }
 
 interface UserItem {
   id: number;
   username: string;
   display_name?: string;
-  email?: string;
   is_active?: boolean;
-  roles?: RoleItem[];
-  org_units?: Array<{ id: number; name: string; position_title?: string; is_primary?: boolean }>;
-}
-
-interface AuditLogItem {
-  id: number;
-  user_id?: number | null;
-  action: string;
-  resource_type: string;
-  resource_id?: number | null;
-  new_values?: string | null;
-  timestamp?: string | null;
+  roles?: Array<{ name: string; label: string }>;
+  org_units?: Array<{ id: number; position_title?: string; is_primary?: boolean }>;
 }
 
 const ORG_TYPES = [
@@ -108,35 +106,49 @@ function sortOrgs(a: OrgUnitItem, b: OrgUnitItem) {
   return a.id - b.id;
 }
 
+function matchesOrganization(org: Pick<OrgUnitItem, 'name' | 'code' | 'org_type' | 'description'> & { path: string[] }, keyword: string, type?: string) {
+  return (!type || org.org_type === type) && (!keyword
+    || org.name.toLowerCase().includes(keyword)
+    || org.code.toLowerCase().includes(keyword)
+    || org.path.join('/').toLowerCase().includes(keyword)
+    || (org.description || '').toLowerCase().includes(keyword));
+}
+
+const orgEditFormId = 'organization-inline-edit';
+
 export default function OrganizationManagement() {
   const [orgUnits, setOrgUnits] = useState<OrgUnitItem[]>([]);
-  const [users, setUsers] = useState<UserItem[]>([]);
-  const [roles, setRoles] = useState<RoleItem[]>([]);
-  const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
+  const [users, setUsers] = useState<UserItem[] | null>(null);
   const [loading, setLoading] = useState(true);
-  const [modalOpen, setModalOpen] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
   const [editingOrg, setEditingOrg] = useState<OrgUnitItem | null>(null);
+  const [editDirty, setEditDirty] = useState(false);
+  const [savingEdit, setSavingEdit] = useState(false);
   const [selectedOrgId, setSelectedOrgId] = useState<number | null>(null);
-  const [selectedRowKeys, setSelectedRowKeys] = useState<React.Key[]>([]);
+  const [checkedOrgIds, setCheckedOrgIds] = useState<number[]>([]);
+  const [expandedOrgKeys, setExpandedOrgKeys] = useState<Key[] | null>(null);
+  const [filteredExpandedKeys, setFilteredExpandedKeys] = useState<Key[] | null>(null);
   const [keyword, setKeyword] = useState('');
   const [typeFilter, setTypeFilter] = useState<string | undefined>();
-  const [orgPage, setOrgPage] = useState(1);
-  const [orgPageSize, setOrgPageSize] = useState(100);
-  const [form] = Form.useForm();
+  const [moving, setMoving] = useState(false);
+  const [treeDrop, setTreeDrop] = useState<OrgTreeDrop | null>(null);
+  const draggedOrgId = useRef<number | null>(null);
+  const moveInFlight = useRef(false);
+  const saveInFlight = useRef(false);
+  const [createForm] = Form.useForm<OrgFormValues>();
 
   const fetchData = useCallback(async () => {
     setLoading(true);
     try {
-      const [orgRes, userRes, roleRes, auditRes] = await Promise.all([
+      const [orgRes, userRes] = await Promise.all([
         adminListOrgUnits(),
         adminListUsers().catch(() => null),
-        adminListRoles().catch(() => null),
-        listAuditLogs({ page: 1, page_size: 200, resource_type: 'org_unit' }).catch(() => null),
       ]);
-      setOrgUnits(orgRes.data?.data || []);
-      setUsers(userRes?.data?.data || []);
-      setRoles(roleRes?.data?.data || []);
-      setAuditLogs(auditRes?.data?.data || []);
+      const nextOrgUnits: OrgUnitItem[] = orgRes.data?.data || [];
+      const nextOrgIds = new Set(nextOrgUnits.map((org) => org.id));
+      setOrgUnits(nextOrgUnits);
+      setCheckedOrgIds((current) => current.filter((id) => nextOrgIds.has(id)));
+      setUsers(userRes?.data?.data ?? null);
     } catch {
       message.error('加载组织失败');
     } finally {
@@ -149,12 +161,12 @@ export default function OrganizationManagement() {
   }, [fetchData]);
 
   const orgMaps = useMemo(() => {
-    const byId = new Map<number, OrgUnitItem>();
+    const knownIds = new Set(orgUnits.map((org) => org.id));
+    const byId = new Map<number, OrgRecord>();
     const childrenByParent = new Map<number | null, OrgUnitItem[]>();
 
     orgUnits.forEach((org) => {
-      byId.set(org.id, org);
-      const parentId = org.parent_id ?? null;
+      const parentId = org.parent_id != null && knownIds.has(org.parent_id) ? org.parent_id : null;
       const siblings = childrenByParent.get(parentId) || [];
       siblings.push(org);
       childrenByParent.set(parentId, siblings);
@@ -162,329 +174,420 @@ export default function OrganizationManagement() {
 
     childrenByParent.forEach((children) => children.sort(sortOrgs));
 
-    const getPath = (org: OrgUnitItem) => {
-      const path: string[] = [];
-      const visited = new Set<number>();
-      let cursor: OrgUnitItem | undefined = org;
-      while (cursor && !visited.has(cursor.id)) {
-        visited.add(cursor.id);
-        path.unshift(cursor.name);
-        cursor = cursor.parent_id ? byId.get(cursor.parent_id) : undefined;
-      }
-      return path;
-    };
-
-    const countDescendants = (orgId: number): number => {
-      const children = childrenByParent.get(orgId) || [];
-      return children.reduce((total, child) => total + 1 + countDescendants(child.id), 0);
-    };
-
-    const flatten = (nodes: OrgUnitItem[], level = 0, visited = new Set<number>()): OrgTableRecord[] => nodes.flatMap((org) => {
-      if (visited.has(org.id)) return [];
-      const nextVisited = new Set(visited);
-      nextVisited.add(org.id);
-      const children = childrenByParent.get(org.id) || [];
-      const record: OrgTableRecord = {
+    const buildTree = (parent?: OrgRecord): OrgTreeNode[] => (childrenByParent.get(parent?.id ?? null) ?? []).map((org) => {
+      const record: OrgRecord = {
         ...org,
-        childCount: children.length,
-        descendantsCount: countDescendants(org.id),
-        level,
-        parentName: org.parent_id ? byId.get(org.parent_id)?.name || '-' : '-',
-        path: getPath(org),
+        ancestorIds: parent ? [...parent.ancestorIds, parent.id] : [],
+        childCount: childrenByParent.get(org.id)?.length ?? 0,
+        descendantsCount: 0,
+        parentName: parent?.name ?? '-',
+        path: parent ? [...parent.path, org.name] : [org.name],
       };
-      return [record, ...flatten(children, level + 1, nextVisited)];
+      byId.set(org.id, record);
+      const children = buildTree(record);
+      record.descendantsCount = children.reduce((total, child) => total + 1 + child.org.descendantsCount, 0);
+      return { key: org.id, title: org.name, org: record, children };
     });
 
-    const roots = (childrenByParent.get(null) || []).length
-      ? childrenByParent.get(null) || []
-      : orgUnits.filter((org) => !org.parent_id || !byId.has(org.parent_id)).sort(sortOrgs);
-
+    const tree = buildTree();
     return {
       byId,
       childrenByParent,
-      tableRecords: flatten(roots),
+      tree,
+      initialExpandedKeys: [...byId.values()]
+        .filter((org) => org.childCount > 0 && org.ancestorIds.length < 2)
+        .map((org) => org.id),
     };
   }, [orgUnits]);
 
-  useEffect(() => {
-    if (!orgUnits.length) {
-      setSelectedOrgId(null);
-      return;
-    }
-    if (!selectedOrgId || !orgUnits.some((org) => org.id === selectedOrgId)) {
-      setSelectedOrgId(orgUnits[0].id);
-    }
-  }, [orgUnits, selectedOrgId]);
-
-  const filteredRecords = useMemo(() => {
-    const normalizedKeyword = keyword.trim().toLowerCase();
-    return orgMaps.tableRecords.filter((org) => {
-      const matchesKeyword = !normalizedKeyword
-        || org.name.toLowerCase().includes(normalizedKeyword)
-        || org.code.toLowerCase().includes(normalizedKeyword)
-        || org.path.join('/').toLowerCase().includes(normalizedKeyword)
-        || (org.description || '').toLowerCase().includes(normalizedKeyword);
-      const matchesType = !typeFilter || org.org_type === typeFilter;
-      return matchesKeyword && matchesType;
+  const normalizedKeyword = keyword.trim().toLowerCase();
+  const filtering = Boolean(normalizedKeyword || typeFilter);
+  const { treeData, matchingOrgIds, matchingBranchKeys } = useMemo(() => {
+    const matchingOrgIds = new Set<number>();
+    orgMaps.byId.forEach((org) => {
+      if (matchesOrganization(org, normalizedKeyword, typeFilter)) matchingOrgIds.add(org.id);
     });
-  }, [keyword, orgMaps.tableRecords, typeFilter]);
+    const matchingBranchKeys: Key[] = [];
+    const filterTree = (nodes: OrgTreeNode[]): OrgTreeNode[] => nodes.flatMap((node) => {
+      const matches = matchingOrgIds.has(node.key);
+      const children = filterTree(node.children);
+      if (!matches && !children.length) return [];
+      if (children.length) matchingBranchKeys.push(node.key);
+      return [{
+        ...node,
+        children,
+        disableCheckbox: !matches,
+        className: matches ? undefined : 'org-tree-context',
+      }];
+    });
+    return { treeData: filtering ? filterTree(orgMaps.tree) : orgMaps.tree, matchingOrgIds, matchingBranchKeys };
+  }, [filtering, normalizedKeyword, orgMaps, typeFilter]);
 
-  useEffect(() => {
-    setOrgPage(1);
-  }, [keyword, typeFilter]);
+  const firstMatch = matchingOrgIds.values().next().value;
+  const firstMatchingOrg = firstMatch === undefined ? null : orgMaps.byId.get(firstMatch);
+  const selectedOrg = selectedOrgId !== null && (
+    matchingOrgIds.has(selectedOrgId) || matchingBranchKeys.includes(selectedOrgId)
+  ) ? orgMaps.byId.get(selectedOrgId) ?? null : firstMatchingOrg ?? null;
 
-  const pagedRecords = useMemo(() => {
-    const start = (orgPage - 1) * orgPageSize;
-    return filteredRecords.slice(start, start + orgPageSize);
-  }, [filteredRecords, orgPage, orgPageSize]);
+  const revealOrganization = (id: number) => {
+    const org = orgMaps.byId.get(id);
+    if (!org) return;
+    if (!matchingOrgIds.has(id)) {
+      setKeyword('');
+      setTypeFilter(undefined);
+      setFilteredExpandedKeys(null);
+    } else if (filtering) {
+      setFilteredExpandedKeys((current) => [...new Set([...(current ?? matchingBranchKeys), ...org.ancestorIds])]);
+    }
+    setExpandedOrgKeys((current) => [...new Set([...(current ?? orgMaps.initialExpandedKeys), ...org.ancestorIds])]);
+    setSelectedOrgId(id);
+  };
 
-  const selectedOrg = useMemo(
-    () => orgMaps.tableRecords.find((org) => org.id === selectedOrgId) || null,
-    [orgMaps.tableRecords, selectedOrgId],
+  const orgMembership = useMemo(() => {
+    if (!selectedOrg || !users) return null;
+    const directMembers: UserItem[] = [];
+    let branchMemberCount = 0;
+    for (const user of users) {
+      const belongsDirectly = user.org_units?.some((org) => org.id === selectedOrg.id);
+      if (belongsDirectly) directMembers.push(user);
+      if (belongsDirectly || user.org_units?.some((org) => orgMaps.byId.get(org.id)?.ancestorIds.includes(selectedOrg.id))) {
+        branchMemberCount += 1;
+      }
+    }
+    return { directMembers, branchMemberCount };
+  }, [orgMaps.byId, selectedOrg, users]);
+
+  const createParentOptions = useMemo(
+    () => orgUnits.map((org) => ({ label: org.name, value: org.id })),
+    [orgUnits],
   );
-
-  const selectedOrgMembers = useMemo(() => {
-    if (!selectedOrg) return [];
-    return users.filter((user) => user.org_units?.some((org) => org.id === selectedOrg.id));
-  }, [selectedOrg, users]);
-
-  const selectedOrgAuditLogs = useMemo(() => {
-    if (!selectedOrg) return [];
-    return auditLogs.filter((log) => (
-      log.resource_id === selectedOrg.id
-      || Boolean(log.new_values && (
-        log.new_values.includes(selectedOrg.code)
-        || log.new_values.includes(selectedOrg.name)
-      ))
-    ));
-  }, [auditLogs, selectedOrg]);
-
-  const descendantIds = useMemo(() => {
-    if (!editingOrg) return new Set<number>();
-    const collect = (orgId: number): number[] => (orgMaps.childrenByParent.get(orgId) || [])
-      .flatMap((child) => [child.id, ...collect(child.id)]);
-    return new Set(collect(editingOrg.id));
-  }, [editingOrg, orgMaps.childrenByParent]);
-
-  const parentOptions = useMemo(
-    () => orgUnits
-      .filter((org) => org.id !== editingOrg?.id && !descendantIds.has(org.id))
-      .map((org) => ({ label: org.name, value: org.id })),
-    [descendantIds, editingOrg?.id, orgUnits],
+  const editParentOptions = useMemo(
+    () => editingOrg ? createParentOptions.filter(({ value }) => (
+      value !== editingOrg.id && !orgMaps.byId.get(value)?.ancestorIds.includes(editingOrg.id)
+    )) : [],
+    [createParentOptions, editingOrg, orgMaps.byId],
   );
 
   const openCreate = (parentId?: number) => {
-    setEditingOrg(null);
-    form.resetFields();
-    form.setFieldsValue({
+    createForm.resetFields();
+    createForm.setFieldsValue({
       org_type: parentId ? 'team' : 'department',
       parent_id: parentId,
       status: 'active',
       sort_order: 100,
     });
-    setModalOpen(true);
+    setCreateOpen(true);
+  };
+
+  const closeEdit = () => {
+    setEditingOrg(null);
+    setEditDirty(false);
+  };
+
+  const canSwitchOrganization = (id: number) => {
+    if (saveInFlight.current) return false;
+    if (editingOrg && editingOrg.id !== id && editDirty) {
+      message.info({ key: 'organization-edit-pending', content: '请先保存或取消当前编辑' });
+      return false;
+    }
+    return true;
+  };
+
+  const selectOrganization = (id: number) => {
+    if (!canSwitchOrganization(id)) return;
+    if (editingOrg && editingOrg.id !== id) closeEdit();
+    setSelectedOrgId(id);
   };
 
   const openEdit = (record: OrgUnitItem) => {
+    if (editingOrg?.id === record.id || !canSwitchOrganization(record.id)) return;
+    setSelectedOrgId(record.id);
     setEditingOrg(record);
-    form.setFieldsValue(record);
-    setModalOpen(true);
+    setEditDirty(false);
   };
 
-  const submitOrg = async () => {
-    const values = await form.validateFields();
+  const submitCreate = async () => {
+    const values = await createForm.validateFields();
     try {
-      if (editingOrg) {
-        await adminUpdateOrgUnit(editingOrg.id, values);
-        message.success('组织已更新');
-      } else {
-        await adminCreateOrgUnit(values);
-        message.success('组织已创建');
-      }
-      setModalOpen(false);
-      fetchData();
+      await adminCreateOrgUnit(values);
+      message.success('组织已创建');
+      setCreateOpen(false);
+      await fetchData();
     } catch {
-      message.error(editingOrg ? '更新组织失败' : '创建组织失败');
+      message.error('创建组织失败');
+    }
+  };
+
+  const submitEdit = async (values: OrgFormValues) => {
+    if (!editingOrg || saveInFlight.current) return;
+    if (!editDirty) {
+      closeEdit();
+      return;
+    }
+    saveInFlight.current = true;
+    setSavingEdit(true);
+    const updates = { ...values, parent_id: values.parent_id ?? null, sort_order: values.sort_order ?? editingOrg.sort_order };
+    try {
+      await adminUpdateOrgUnit(editingOrg.id, updates);
+      const parent = updates.parent_id === null ? undefined : orgMaps.byId.get(updates.parent_id);
+      const ancestors = parent ? [...parent.ancestorIds, parent.id] : [];
+      const nextPath = [...(parent?.path ?? []), updates.name];
+      setExpandedOrgKeys((current) => [...new Set([...(current ?? orgMaps.initialExpandedKeys), ...ancestors])]);
+      if (!matchesOrganization({ ...updates, path: nextPath }, normalizedKeyword, typeFilter)) {
+        setKeyword('');
+        setTypeFilter(undefined);
+      }
+      setFilteredExpandedKeys(null);
+      setOrgUnits((current) => current.map((org) => org.id === editingOrg.id ? { ...org, ...updates } : org));
+      await fetchData();
+      closeEdit();
+      message.success('组织已更新');
+    } catch {
+      message.error('更新组织失败');
+    } finally {
+      saveInFlight.current = false;
+      setSavingEdit(false);
     }
   };
 
   const updateSelectedStatus = async (status: string) => {
-    if (!selectedRowKeys.length) return;
+    if (!checkedOrgIds.length) return;
     try {
-      await Promise.all(selectedRowKeys.map((id) => adminUpdateOrgUnit(Number(id), { status })));
+      await Promise.all(checkedOrgIds.map((id) => adminUpdateOrgUnit(id, { status })));
       message.success(status === 'active' ? '已批量启用组织' : '已批量停用组织');
-      setSelectedRowKeys([]);
+      setCheckedOrgIds([]);
       fetchData();
     } catch {
       message.error('批量更新组织失败');
     }
   };
 
-  const columns: ColumnsType<OrgTableRecord> = [
-    {
-      title: '组织名称',
-      dataIndex: 'name',
-      width: 260,
-      fixed: 'left',
-      render: (value: string, record) => {
-        const typeMeta = getOrgTypeMeta(record.org_type);
-        return (
-          <div className="org-name-cell" style={{ paddingLeft: record.level * 18 }}>
-            <span className="org-node-dot" />
-            <div className="org-name-content">
-              <Space size={6} wrap>
-                <Typography.Text strong>{value}</Typography.Text>
-                {record.childCount > 0 && <Tag color="processing">{record.childCount} 下级</Tag>}
-                <Tag color={typeMeta.color}>{typeMeta.label}</Tag>
-              </Space>
-              <Typography.Text type="secondary" className="org-path-line">{record.path.join(' / ')}</Typography.Text>
-            </div>
-          </div>
-        );
-      },
-    },
-    { title: '编码', dataIndex: 'code', width: 140 },
-    { title: '上级组织', dataIndex: 'parentName', width: 160 },
-    {
-      title: '成员',
-      dataIndex: 'member_count',
-      width: 90,
-      render: (value?: number) => <Badge count={value || 0} showZero style={{ backgroundColor: 'var(--mf-primary)' }} />,
-    },
-    {
-      title: '状态',
-      dataIndex: 'status',
-      width: 90,
-      render: (value: string) => (value === 'active' ? <Tag color="green">启用</Tag> : <Tag>停用</Tag>),
-    },
-    {
-      title: '影响预览',
-      width: 130,
-      render: (_, record) => (
-        <Space size={4}>
-          <BranchesOutlined />
-          <span>{record.descendantsCount + (record.member_count || 0)} 项</span>
-        </Space>
-      ),
-    },
-    { title: '说明', dataIndex: 'description', ellipsis: true },
-    {
-      title: '操作',
-      width: 112,
-      fixed: 'right',
-      render: (_, record) => (
-        <Space size={4}>
-          <Tooltip title="新增下级">
-            <Button size="small" icon={<PlusOutlined />} onClick={() => openCreate(record.id)} />
-          </Tooltip>
-          <Tooltip title="编辑">
-            <Button size="small" icon={<EditOutlined />} onClick={() => openEdit(record)} />
-          </Tooltip>
-          <Popconfirm title="确定删除该组织？" onConfirm={async () => { await adminDeleteOrgUnit(record.id); fetchData(); }}>
-            <Tooltip title={record.childCount > 0 ? '请先处理下级组织' : (record.member_count || 0) > 0 ? '该组织仍有成员' : '删除'}>
-              <Button
-                size="small"
-                danger
-                icon={<DeleteOutlined />}
-                disabled={record.childCount > 0 || (record.member_count || 0) > 0}
-              />
-            </Tooltip>
-          </Popconfirm>
-        </Space>
-      ),
-    },
-  ];
+  const moveOrganization = (source: OrgRecord, target: OrgRecord, placement: OrgMovePlacement) => {
+    if (moveInFlight.current || source.id === target.id || target.ancestorIds.includes(source.id)) return;
+    const parentId = placement === 'inside' ? target.id : target.parent_id ?? null;
+    const changesParent = parentId !== (source.parent_id ?? null);
+    const saveMove = async () => {
+      if (moveInFlight.current) return;
+      moveInFlight.current = true;
+      setMoving(true);
+      try {
+        await adminMoveOrgUnit(source.id, target.id, placement);
+        const destinationBranch = placement === 'inside' ? [...target.ancestorIds, target.id] : target.ancestorIds;
+        setExpandedOrgKeys((current) => [...new Set([...(current ?? orgMaps.initialExpandedKeys), ...destinationBranch])]);
+        setSelectedOrgId(source.id);
+        await fetchData();
+        message.success(changesParent ? '组织已移动' : '组织顺序已更新');
+      } catch {
+        message.error('组织移动失败');
+        await fetchData();
+      } finally {
+        moveInFlight.current = false;
+        setMoving(false);
+      }
+    };
+
+    if (!changesParent) {
+      void saveMove();
+      return;
+    }
+    const destinationPath = placement === 'inside' ? target.path : target.path.slice(0, -1);
+    Modal.confirm({
+      title: '移动组织',
+      content: `将「${source.name}」及其下级移动到${destinationPath.length ? `「${destinationPath.join(' / ')}」` : '根级'}。移动可能影响按组织层级配置的数据范围。`,
+      okText: '移动',
+      onOk: saveMove,
+    });
+  };
+
+  const busy = loading || moving || savingEdit;
+  const editing = editingOrg !== null;
+  const expandedKeys = filtering
+    ? filteredExpandedKeys ?? matchingBranchKeys
+    : expandedOrgKeys ?? orgMaps.initialExpandedKeys;
+
+  useEffect(() => {
+    if (treeDrop?.placement !== 'inside' || expandedKeys.includes(treeDrop.targetId)
+      || !orgMaps.byId.get(treeDrop.targetId)?.childCount) return;
+    const timer = window.setTimeout(() => {
+      setExpandedOrgKeys((current) => [...(current ?? orgMaps.initialExpandedKeys), treeDrop.targetId]);
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [treeDrop, expandedKeys, orgMaps]);
+
+  const getTreeDrop = (event: DragEvent<HTMLDivElement>, sourceId: number): OrgTreeDrop | null => {
+    if (filtering || busy || editing || !(event.target instanceof Element)) return null;
+    const row = event.target.closest('.ant-tree-treenode');
+    const label = row?.querySelector<HTMLElement>('[data-org-id]');
+    const target = label && orgMaps.byId.get(Number(label.dataset.orgId));
+    if (!row || !target || target.id === sourceId || target.ancestorIds.includes(sourceId)) return null;
+    const bounds = row.getBoundingClientRect();
+    const dropRatio = (event.clientY - bounds.top) / bounds.height;
+    const placement = dropRatio < 0.25 ? 'before' : dropRatio > 0.75 ? 'after' : 'inside';
+    return { targetId: target.id, placement };
+  };
+
+  const clearDrag = () => {
+    draggedOrgId.current = null;
+    setTreeDrop(null);
+  };
 
   return (
     <div className="org-management-console">
       <div className="org-management-toolbar">
-        <div>
-          <Typography.Text type="secondary">
-            维护工厂、部门与班组层级，成员归属在“用户管理”中设置。
-          </Typography.Text>
+        <div className="org-directory-filters">
+          <Input
+            prefix={<SearchOutlined />}
+            aria-label="搜索组织"
+            placeholder="搜索组织、编码或路径"
+            value={keyword}
+            disabled={editing}
+            onChange={(event) => { setKeyword(event.target.value); setFilteredExpandedKeys(null); }}
+            allowClear
+          />
+          <Select
+            aria-label="筛选组织类型"
+            placeholder="全部类型"
+            value={typeFilter}
+            disabled={editing}
+            onChange={(value) => { setTypeFilter(value); setFilteredExpandedKeys(null); }}
+            options={ORG_TYPES.map(({ label, value }) => ({ label, value }))}
+            virtual={false}
+            allowClear
+          />
         </div>
-        <Space wrap>
-          <Button icon={<ReloadOutlined />} loading={loading} onClick={fetchData} />
-          <Button icon={<PlusOutlined />} onClick={() => selectedOrg && openCreate(selectedOrg.id)} disabled={!selectedOrg}>
+        <Space className="org-directory-actions" size={6} wrap>
+          <Button aria-label="刷新组织列表" title="刷新组织列表" icon={<ReloadOutlined />} loading={loading} disabled={moving || editing} onClick={fetchData} />
+          <Button icon={<PlusOutlined />} onClick={() => selectedOrg && openCreate(selectedOrg.id)} disabled={busy || editing || !selectedOrg}>
             新增下级
           </Button>
-          <Button type="primary" icon={<PlusOutlined />} onClick={() => openCreate()}>新建组织</Button>
+          <Button type="primary" icon={<PlusOutlined />} disabled={busy || editing} onClick={() => openCreate()}>新建组织</Button>
         </Space>
       </div>
 
       <div className="org-management-workbench">
         <div className="org-list-panel">
-          <div className="org-toolbar">
-            <Space wrap>
-              <Input
-                prefix={<SearchOutlined />}
-                placeholder="搜索组织、编码或路径"
-                value={keyword}
-                onChange={(event) => setKeyword(event.target.value)}
-                style={{ width: 240 }}
-                allowClear
-              />
-              <Select
-                placeholder="全部类型"
-                value={typeFilter}
-                onChange={setTypeFilter}
-                options={ORG_TYPES.map(({ label, value }) => ({ label, value }))}
-                style={{ width: 130 }}
-                allowClear
-              />
+          {checkedOrgIds.length > 0 && (
+            <Space className="org-directory-selection" wrap>
+              <Typography.Text type="secondary">已选 {checkedOrgIds.length} 项</Typography.Text>
+              <Button size="small" disabled={busy || editing} onClick={() => updateSelectedStatus('active')}>批量启用</Button>
+              <Button size="small" disabled={busy || editing} onClick={() => updateSelectedStatus('inactive')}>批量停用</Button>
+              <Button size="small" onClick={() => setCheckedOrgIds([])}>清除</Button>
             </Space>
-            <Space wrap>
-              {selectedRowKeys.length > 0 && (
-                <>
-                  <Typography.Text type="secondary">已选 {selectedRowKeys.length} 项</Typography.Text>
-                  <Button size="small" onClick={() => updateSelectedStatus('active')}>批量启用</Button>
-                  <Button size="small" onClick={() => updateSelectedStatus('inactive')}>批量停用</Button>
-                  <Button size="small" onClick={() => setSelectedRowKeys([])}>清除</Button>
-                </>
-              )}
-            </Space>
-          </div>
+          )}
 
-          <Table<OrgTableRecord>
-            dataSource={pagedRecords}
-            columns={columns}
-            rowKey="id"
-            loading={loading}
-            size="small"
-            className="org-management-table"
-            pagination={false}
-            rowSelection={{
-              selectedRowKeys,
-              onChange: setSelectedRowKeys,
+          <div className="org-tree-header">
+            <span className="org-tree-column-name">组织名称</span>
+            <span>成员</span>
+            <span>状态</span>
+          </div>
+          <div
+            className="org-tree-scroll"
+            onDragEnterCapture={(event) => {
+              const sourceId = draggedOrgId.current;
+              if (sourceId === null) return;
+              event.stopPropagation();
+              if (getTreeDrop(event, sourceId)) event.preventDefault();
             }}
-            rowClassName={(record) => (record.id === selectedOrgId ? 'org-row-selected' : '')}
-            scroll={{ x: 1080, y: '100%' }}
-            onRow={(record) => ({
-              onClick: () => setSelectedOrgId(record.id),
-            })}
-          />
-          <div className="org-management-pagination">
-            <Pagination
-              current={orgPage}
-              pageSize={orgPageSize}
-              total={filteredRecords.length}
-              showSizeChanger
-              pageSizeOptions={[20, 50, 100, 200]}
-              showTotal={(total) => `共 ${total} 个组织`}
-              onChange={(page, pageSize) => {
-                setOrgPage(page);
-                setOrgPageSize(pageSize);
-              }}
-            />
+            onDragOverCapture={(event) => {
+              const sourceId = draggedOrgId.current;
+              if (sourceId === null) return;
+              event.stopPropagation();
+              const drop = getTreeDrop(event, sourceId);
+              if (drop) event.preventDefault();
+              event.dataTransfer.dropEffect = drop ? 'move' : 'none';
+              setTreeDrop((current) => current?.targetId === drop?.targetId && current?.placement === drop?.placement ? current : drop);
+            }}
+            onDragLeaveCapture={(event) => {
+              if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) {
+                setTreeDrop(null);
+              }
+            }}
+            onDropCapture={(event) => {
+              const sourceId = draggedOrgId.current;
+              if (sourceId === null) return;
+              event.preventDefault();
+              event.stopPropagation();
+              const drop = getTreeDrop(event, sourceId);
+              clearDrag();
+              if (!drop) return;
+              const source = orgMaps.byId.get(sourceId);
+              const target = orgMaps.byId.get(drop.targetId);
+              if (source && target) moveOrganization(source, target, drop.placement);
+            }}
+          >
+            <Spin spinning={busy}>
+              {treeData.length ? (
+                <Tree<OrgTreeNode>
+                  className="org-directory-tree"
+                  aria-label="组织结构"
+                  blockNode
+                  showLine={{ showLeafIcon: false }}
+                  checkable
+                  checkStrictly
+                  draggable={filtering || busy || editing ? false : { icon: <HolderOutlined /> }}
+                  treeData={treeData}
+                  expandedKeys={expandedKeys}
+                  autoExpandParent={false}
+                  selectedKeys={selectedOrg ? [selectedOrg.id] : []}
+                  checkedKeys={checkedOrgIds}
+                  onExpand={filtering ? setFilteredExpandedKeys : setExpandedOrgKeys}
+                  onDragStart={({ node, event }) => {
+                    draggedOrgId.current = node.key;
+                    event.dataTransfer.effectAllowed = 'move';
+                  }}
+                  onDragEnd={clearDrag}
+                  onSelect={(_, { node }) => selectOrganization(node.key)}
+                  onCheck={(_, { node, checked }) => setCheckedOrgIds((current) => checked
+                    ? [...new Set([...current, node.key])]
+                    : current.filter((id) => id !== node.key))}
+                  onDoubleClick={(_, node) => { if (!busy) openEdit(node.org); }}
+                  onKeyDown={(event) => {
+                    if (event.key === 'F2' && !busy && selectedOrg) {
+                      event.preventDefault();
+                      openEdit(selectedOrg);
+                    }
+                  }}
+                  titleRender={({ org }) => {
+                    const typeMeta = getOrgTypeMeta(org.org_type);
+                    const dropPlacement = treeDrop?.targetId === org.id ? treeDrop.placement : undefined;
+                    return (
+                      <span className="org-tree-node-label" data-org-id={org.id} data-drop-placement={dropPlacement}>
+                        <span className="org-directory-title">
+                          <strong title={org.name}>{org.name}</strong>
+                          <Tag color={typeMeta.color}>{typeMeta.label}</Tag>
+                        </span>
+                        <span className="org-tree-members">{org.member_count ?? 0}</span>
+                        <span>{org.status === 'active' ? <Tag color="green">启用</Tag> : <Tag>停用</Tag>}</span>
+                      </span>
+                    );
+                  }}
+                />
+              ) : !loading && (
+                <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={filtering ? '没有符合条件的组织' : '暂无组织'} />
+              )}
+            </Spin>
+          </div>
+          <div className="org-tree-footer">
+            <span>{filtering ? '匹配' : '共'} {matchingOrgIds.size} 个组织</span>
+            {treeData.length > 0 && <span className="org-tree-interaction-hint">{filtering ? '清除筛选后可拖动' : '拖入节点调整层级 · 拖到节点间排序 · 双击编辑'}</span>}
           </div>
         </div>
 
         <OrgPreviewPanel
           org={selectedOrg}
           children={(selectedOrg && orgMaps.childrenByParent.get(selectedOrg.id)) || []}
-          members={selectedOrgMembers}
-          roles={roles}
-          auditLogs={selectedOrgAuditLogs}
+          members={orgMembership?.directMembers ?? null}
+          branchMemberCount={orgMembership?.branchMemberCount}
+          busy={busy}
+          edit={editingOrg && selectedOrg?.id === editingOrg.id ? {
+            initialValues: editingOrg,
+            parentOptions: editParentOptions,
+            saving: savingEdit,
+            onChange: () => setEditDirty(true),
+            onSave: submitEdit,
+            onCancel: closeEdit,
+          } : undefined}
+          onSelectOrganization={revealOrganization}
           onCreateChild={(id) => openCreate(id)}
           onEdit={(org) => openEdit(org)}
           onToggleStatus={async (org) => {
@@ -501,37 +604,45 @@ export default function OrganizationManagement() {
       </div>
 
       <Modal
-        title={editingOrg ? '编辑组织' : '新建组织'}
-        open={modalOpen}
-        onOk={submitOrg}
-        onCancel={() => setModalOpen(false)}
-        destroyOnClose
+        title="新建组织"
+        open={createOpen}
+        onOk={submitCreate}
+        onCancel={() => setCreateOpen(false)}
+        forceRender
       >
-        <Form form={form} layout="vertical">
-          <Form.Item label="组织名称" name="name" rules={[{ required: true, message: '请输入组织名称' }]}>
-            <Input />
-          </Form.Item>
-          <Form.Item label="组织编码" name="code" rules={[{ required: true, message: '请输入组织编码' }]}>
-            <Input placeholder="production" />
-          </Form.Item>
-          <Form.Item label="上级组织" name="parent_id">
-            <Select allowClear options={parentOptions} />
-          </Form.Item>
-          <Form.Item label="组织类型" name="org_type">
-            <Select options={ORG_TYPES.map(({ label, value }) => ({ label, value }))} />
-          </Form.Item>
-          <Form.Item label="排序" name="sort_order">
-            <InputNumber style={{ width: '100%' }} min={0} />
-          </Form.Item>
-          <Form.Item label="状态" name="status">
-            <Select options={[{ label: '启用', value: 'active' }, { label: '停用', value: 'inactive' }]} />
-          </Form.Item>
-          <Form.Item label="说明" name="description">
-            <Input.TextArea rows={3} />
-          </Form.Item>
+        <Form form={createForm} name="organization-create" layout="vertical">
+          <OrgFormFields parentOptions={createParentOptions} />
         </Form>
       </Modal>
     </div>
+  );
+}
+
+function OrgFormFields({ parentOptions, autoFocus = false }: { parentOptions: OrgParentOption[]; autoFocus?: boolean }) {
+  return (
+    <>
+      <Form.Item label="组织名称" name="name" rules={[{ required: true, message: '请输入组织名称' }]}>
+        <Input autoFocus={autoFocus} />
+      </Form.Item>
+      <Form.Item label="组织编码" name="code" rules={[{ required: true, message: '请输入组织编码' }]}>
+        <Input placeholder="production" />
+      </Form.Item>
+      <Form.Item label="上级组织" name="parent_id">
+        <Select allowClear placeholder="根级组织" options={parentOptions} />
+      </Form.Item>
+      <Form.Item label="组织类型" name="org_type">
+        <Select options={ORG_TYPES.map(({ label, value }) => ({ label, value }))} />
+      </Form.Item>
+      <Form.Item label="排序" name="sort_order">
+        <InputNumber style={{ width: '100%' }} min={0} />
+      </Form.Item>
+      <Form.Item label="状态" name="status">
+        <Select options={[{ label: '启用', value: 'active' }, { label: '停用', value: 'inactive' }]} />
+      </Form.Item>
+      <Form.Item label="说明" name="description">
+        <Input.TextArea rows={3} />
+      </Form.Item>
+    </>
   );
 }
 
@@ -539,330 +650,310 @@ function OrgPreviewPanel({
   org,
   children,
   members,
-  roles,
-  auditLogs,
+  branchMemberCount,
+  busy,
+  edit,
+  onSelectOrganization,
   onCreateChild,
   onEdit,
   onToggleStatus,
   onDelete,
 }: {
-  org: OrgTableRecord | null;
+  org: OrgRecord | null;
   children: OrgUnitItem[];
-  members: UserItem[];
-  roles: RoleItem[];
-  auditLogs: AuditLogItem[];
+  members: UserItem[] | null;
+  branchMemberCount?: number;
+  busy: boolean;
+  edit?: {
+    initialValues: OrgUnitItem;
+    parentOptions: OrgParentOption[];
+    saving: boolean;
+    onChange: () => void;
+    onSave: (values: OrgFormValues) => Promise<void>;
+    onCancel: () => void;
+  };
+  onSelectOrganization: (id: number) => void;
   onCreateChild: (id: number) => void;
   onEdit: (org: OrgUnitItem) => void;
-  onToggleStatus: (org: OrgTableRecord) => Promise<void>;
-  onDelete: (org: OrgTableRecord) => Promise<void>;
+  onToggleStatus: (org: OrgRecord) => Promise<void>;
+  onDelete: (org: OrgRecord) => Promise<void>;
 }) {
   const [activeTab, setActiveTab] = useState('detail');
+  const editing = edit !== undefined;
+  useEffect(() => {
+    if (editing) setActiveTab('detail');
+  }, [editing]);
 
   if (!org) {
     return (
-      <div className="org-preview-panel">
-        <Empty description="选择一个组织查看影响范围" />
-      </div>
+      <aside className="org-preview-panel identity-preview property-inspector" aria-label="组织详情">
+        <Empty className="identity-preview-empty" image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无组织可显示" />
+      </aside>
     );
   }
 
   const typeMeta = getOrgTypeMeta(org.org_type);
-  const memberCount = org.member_count || 0;
-  const memberRoleIds = new Set(members.flatMap((member) => member.roles?.map((role) => role.id) || []));
-  const relatedRoleCount = memberRoleIds.size;
-  const dataScopeCount = roles.reduce((count, role) => (
-    count + (role.permissions || []).filter((permission) => (
-      permission.data_scope && permission.data_scope !== 'all'
-    )).length
-  ), 0);
-  const impactItems = [
-    { label: '影响用户', value: memberCount, unit: '人' },
-    { label: '关联角色', value: relatedRoleCount, unit: '个' },
-    { label: '数据范围', value: dataScopeCount, unit: '个' },
-    { label: '下级组织', value: org.childCount, unit: '个' },
-  ];
+  const memberCount = org.member_count ?? members?.length ?? 0;
+  const parentId = org.ancestorIds[org.ancestorIds.length - 1];
+  const statusLabel = org.status === 'active' ? '启用' : '停用';
+  const toggleStatusLabel = org.status === 'active' ? '停用' : '启用';
 
   const tabs = [
     {
       key: 'detail',
       label: '详情',
+      children: edit ? (
+        <PropertyGroup key={org.id} title="组织信息">
+          <Form<OrgFormValues>
+            className="org-inline-edit-form"
+            id={orgEditFormId}
+            name={orgEditFormId}
+            layout="horizontal"
+            colon={false}
+            size="small"
+            disabled={edit.saving}
+            initialValues={edit.initialValues}
+            onValuesChange={edit.onChange}
+            onFinish={edit.onSave}
+            scrollToFirstError={{ focus: true }}
+          >
+            <OrgFormFields parentOptions={edit.parentOptions} autoFocus />
+          </Form>
+        </PropertyGroup>
+      ) : (
+        <>
+          <PropertyGroup title="组织信息">
+            <IdentityInspectorValues items={[
+              { label: '编码', value: <code className="ui-mono">{org.code}</code> },
+              {
+                label: '上级组织',
+                value: parentId === undefined ? (org.parent_id == null ? '根级组织' : null) : (
+                  <Button type="link" size="small" className="org-parent-link" onClick={() => onSelectOrganization(parentId)}>
+                    {org.parentName}
+                  </Button>
+                ),
+              },
+              ...(org.ancestorIds.length ? [{ label: '组织路径', value: org.path.join(' / ') }] : []),
+              { label: '说明', value: org.description },
+            ]} />
+          </PropertyGroup>
+          {(org.created_at || org.updated_at) && (
+            <PropertyGroup title="时间信息" defaultOpen={false}>
+              <IdentityInspectorValues items={[
+                { label: '创建时间', value: formatServerDateTime(org.created_at, '—') },
+                { label: '最近变更', value: formatServerDateTime(org.updated_at, '—') },
+              ]} />
+            </PropertyGroup>
+          )}
+        </>
+      ),
+    },
+    {
+      key: 'members',
+      label: `成员 (${memberCount})`,
+      children: <MembersBlock key={org.id} members={members} orgId={org.id} />,
+    },
+    {
+      key: 'children',
+      label: `下级 (${org.childCount})`,
       children: (
-        <div className="org-detail-grid">
-          <BasicInfoBlock org={org} typeLabel={typeMeta.label} />
-        </div>
+        <ChildrenBlock children={children} onSelect={(id) => {
+          onSelectOrganization(id);
+          setActiveTab('detail');
+        }} />
       ),
     },
     {
       key: 'impact',
       label: '影响范围',
       children: (
-        <ImpactPreviewCard
-          org={org}
-          items={impactItems}
-          onAssess={() => message.info('影响评估会基于成员、角色和数据范围策略生成审批前检查。')}
-        />
+        <>
+          <PropertyGroup title="组织与成员">
+            <IdentityInspectorValues items={[
+              { label: '直属成员', value: `${memberCount} 人` },
+              { label: '直接下级', value: `${org.childCount} 个` },
+              ...(org.descendantsCount ? [
+                { label: '全部下级', value: `${org.descendantsCount} 个` },
+                {
+                  label: '分支成员',
+                  value: branchMemberCount === undefined ? '暂不可用' : `${branchMemberCount} 人（按账号去重）`,
+                },
+              ] : []),
+            ]} />
+          </PropertyGroup>
+          <PropertyGroup title="调整层级">
+            <p className="org-impact-note">移动组织时，其下级会一起移动，成员保留原组织归属。依赖组织层级的数据权限会按新层级匹配。</p>
+          </PropertyGroup>
+        </>
       ),
-    },
-    {
-      key: 'members',
-      label: `成员 (${memberCount})`,
-      children: <MembersBlock members={members} total={memberCount} />,
-    },
-    {
-      key: 'children',
-      label: `下级组织 (${org.childCount})`,
-      children: <ChildrenBlock children={children} />,
-    },
-    {
-      key: 'scope',
-      label: '数据范围',
-      children: <DataScopeBlock org={org} items={impactItems} />,
-    },
-    {
-      key: 'audit',
-      label: '审计记录',
-      children: <AuditBlock records={auditLogs} users={members} />,
     },
   ];
 
   return (
-    <aside className="org-preview-panel">
-      <div className="org-preview-head">
-        <div>
-          <Space size={6} wrap>
-            <Typography.Title level={5}>{org.name}</Typography.Title>
-            {org.status === 'active' ? <Tag color="green">启用</Tag> : <Tag>停用</Tag>}
-          </Space>
-        </div>
-        <Space className="org-head-actions" wrap>
-          <Button size="small" onClick={() => onEdit(org)}>编辑</Button>
-          <Button size="small" onClick={() => onToggleStatus(org)}>{org.status === 'active' ? '停用' : '启用'}</Button>
-          <Button size="small" onClick={() => onCreateChild(org.id)}>新增下级</Button>
-          <Popconfirm title="确定删除该组织？" onConfirm={() => onDelete(org)}>
-            <Button size="small" danger disabled={org.childCount > 0 || memberCount > 0}>删除</Button>
-          </Popconfirm>
-        </Space>
-      </div>
-
-      <SettingsTabs
-        className="org-preview-tabs"
-        activeKey={activeTab}
-        onChange={setActiveTab}
-        items={tabs}
+    <aside className="org-preview-panel identity-preview property-inspector" aria-label="组织详情" aria-busy={edit?.saving}>
+      <PropertyInspectorHeader
+        className="property-inspector-header-compact"
+        title={org.name}
+        titleAccessory={(
+          <span className="identity-preview-tags">
+            <Tag color={typeMeta.color}>{typeMeta.label}</Tag>
+            <Tag color={org.status === 'active' ? 'green' : 'default'}>{statusLabel}</Tag>
+          </span>
+        )}
+        actions={edit ? (
+          <>
+            <Button key="save" size="small" type="primary" icon={<SaveOutlined />} htmlType="submit" form={orgEditFormId} loading={edit.saving}>保存</Button>
+            <Button size="small" icon={<CloseOutlined />} disabled={edit.saving} onClick={edit.onCancel}>取消</Button>
+          </>
+        ) : (
+          <>
+            <Button
+              key="edit"
+              size="small"
+              icon={<EditOutlined />}
+              disabled={busy}
+              onClick={(event) => {
+                event.preventDefault();
+                onEdit(org);
+              }}
+            >
+              编辑
+            </Button>
+            <Dropdown
+              trigger={['click']}
+              placement="bottomRight"
+              menu={{ items: [
+                { key: 'add-child', label: '新增下级', onClick: () => onCreateChild(org.id) },
+                {
+                  key: 'status',
+                  label: toggleStatusLabel,
+                  onClick: async () => {
+                    try {
+                      await onToggleStatus(org);
+                    } catch {
+                      message.error(`${toggleStatusLabel}组织失败`);
+                    }
+                  },
+                },
+                {
+                  key: 'delete',
+                  label: '删除',
+                  danger: true,
+                  disabled: org.childCount > 0 || memberCount > 0,
+                  onClick: () => {
+                    Modal.confirm({
+                      title: '确定删除该组织？',
+                      content: org.name,
+                      okText: '删除',
+                      okButtonProps: { danger: true },
+                      onOk: () => onDelete(org),
+                    });
+                  },
+                },
+              ] }}
+            >
+              <Button size="small" type="text" icon={<MoreOutlined />} aria-label="更多组织操作" disabled={busy} />
+            </Dropdown>
+          </>
+        )}
       />
-
+      <InspectorTabs
+        className="identity-preview-tabs"
+        aria-label="组织详情分类"
+        animated={false}
+        activeKey={editing ? 'detail' : activeTab}
+        onChange={setActiveTab}
+        items={editing ? tabs.map((tab) => ({ ...tab, disabled: tab.key !== 'detail' })) : tabs}
+      />
     </aside>
   );
 }
 
-function BasicInfoBlock({ org, typeLabel }: { org: OrgTableRecord; typeLabel: string }) {
+function MembersBlock({ members, orgId }: { members: UserItem[] | null; orgId: number }) {
+  const [search, setSearch] = useState('');
+  const normalizedSearch = search.trim().toLowerCase();
+  const memberRows = members?.map((member) => ({
+    member,
+    displayName: member.display_name || member.username,
+    membership: member.org_units?.find((unit) => unit.id === orgId),
+  })) ?? [];
+  const visibleMembers = memberRows.filter(({ member, displayName, membership }) =>
+    [displayName, member.username, membership?.position_title].some((value) => value?.toLowerCase().includes(normalizedSearch)),
+  );
+
   return (
-    <section className="org-info-card">
-      <Typography.Text strong>基本信息</Typography.Text>
-      <Descriptions column={1} size="small">
-        <Descriptions.Item label="组织名称">{org.name}</Descriptions.Item>
-        <Descriptions.Item label="编码">{org.code}</Descriptions.Item>
-        <Descriptions.Item label="类型">{typeLabel}</Descriptions.Item>
-        <Descriptions.Item label="上级组织">{org.parentName}</Descriptions.Item>
-        <Descriptions.Item label="状态">{org.status === 'active' ? '启用' : '停用'}</Descriptions.Item>
-        <Descriptions.Item label="说明">{org.description || '-'}</Descriptions.Item>
-        <Descriptions.Item label="创建时间">{formatDateTime(org.created_at)}</Descriptions.Item>
-        <Descriptions.Item label="创建人">未记录</Descriptions.Item>
-        <Descriptions.Item label="最近变更">{formatDateTime(org.updated_at)}</Descriptions.Item>
-      </Descriptions>
-    </section>
+    <PropertyGroup title="直属成员">
+      {(memberRows.length > 1 || search) && (
+        <div className="org-panel-search">
+          <Input
+            size="small"
+            prefix={<SearchOutlined />}
+            aria-label="搜索成员"
+            placeholder="搜索姓名、账号或岗位"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            allowClear
+          />
+        </div>
+      )}
+      {visibleMembers.length ? (
+        <ul className="org-preview-list">
+          {visibleMembers.map(({ member, displayName, membership }) => {
+            const roleLabels = member.roles?.map((role) => role.label || role.name).join('、');
+            const memberContext = [displayName !== member.username ? member.username : null, membership?.position_title]
+              .filter(Boolean).join(' · ');
+            return (
+              <li key={member.id} className="org-member-row">
+                <Avatar size={28}>{displayName.slice(0, 1)}</Avatar>
+                <div className="org-member-copy">
+                  <strong>{displayName}</strong>
+                  {memberContext && <small>{memberContext}</small>}
+                  <small>{roleLabels || '未分配角色'}</small>
+                </div>
+                <span className="identity-preview-tags org-member-membership">
+                  {membership?.is_primary && <Tag color="blue">主组织</Tag>}
+                  <Tag color={member.is_active === false ? 'default' : 'green'}>
+                    {member.is_active === false ? '停用' : '启用'}
+                  </Tag>
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      ) : (
+        <Empty
+          image={Empty.PRESENTED_IMAGE_SIMPLE}
+          description={!members ? '成员数据暂不可用' : normalizedSearch ? '没有匹配的成员' : '暂无直属成员'}
+        />
+      )}
+    </PropertyGroup>
   );
 }
 
-function ImpactPreviewCard({
-  org,
-  items,
-  onAssess,
-}: {
-  org: OrgTableRecord;
-  items: Array<{ label: string; value: number; unit: string }>;
-  onAssess: () => void;
+function ChildrenBlock({ children, onSelect }: {
+  children: OrgUnitItem[];
+  onSelect: (id: number) => void;
 }) {
   return (
-    <section className="org-impact-card">
-      <div className="org-impact-head">
-        <Typography.Text strong>影响预览</Typography.Text>
-        <WarningOutlined />
-      </div>
-      <Alert
-        type="warning"
-        showIcon
-        message={`${org.status === 'active' ? '停用或移动' : '启用'}该组织将影响以下范围`}
-      />
-      <div className="org-impact-list">
-        {items.map((item) => (
-          <div key={item.label}>
-            <span>{item.label}</span>
-            <strong>{item.value}</strong>
-            <em>{item.unit}</em>
-          </div>
-        ))}
-      </div>
-      <Alert
-        type="warning"
-        message="停用后，关联用户将无法访问该组织范围内的数据与应用。"
-      />
-      <Button block onClick={onAssess}>影响评估</Button>
-    </section>
+    <PropertyGroup title="直接下级">
+      {children.length ? (
+        <ul className="org-preview-list">
+          {children.map((child) => (
+            <li key={child.id}>
+              <button type="button" className="org-child-link" onClick={() => onSelect(child.id)}>
+                <span>
+                  <strong>{child.name}</strong>
+                  <small>{getOrgTypeMeta(child.org_type).label} · {child.member_count ?? 0} 人</small>
+                </span>
+                <Tag color={child.status === 'active' ? 'green' : 'default'}>
+                  {child.status === 'active' ? '启用' : '停用'}
+                </Tag>
+                <RightOutlined />
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无下级组织" />}
+    </PropertyGroup>
   );
-}
-
-function MembersBlock({ members, total }: { members: UserItem[]; total: number }) {
-  const visibleMembers = members.slice(0, 5);
-  const visibleCount = visibleMembers.length;
-  const hiddenCount = Math.max(0, total - visibleCount);
-
-  return (
-    <section className="org-section-card">
-      <div className="org-section-head">
-        <Typography.Text strong>成员 ({total})</Typography.Text>
-        <Button type="link" size="small">查看全部</Button>
-      </div>
-      <div className="org-member-summary">
-        <div>
-          <strong>{total}</strong>
-          <span>当前组织成员</span>
-        </div>
-        <div>
-          <strong>{visibleCount}</strong>
-          <span>预览展示</span>
-        </div>
-        <div>
-          <strong>{hiddenCount}</strong>
-          <span>更多成员</span>
-        </div>
-      </div>
-      <div className="org-member-list">
-        {visibleMembers.length ? visibleMembers.map((member, index) => {
-          const displayName = member.display_name || member.username;
-          const primaryOrg = member.org_units?.find((org) => org.is_primary) || member.org_units?.[0];
-          const roleLabel = member.roles?.map((role) => role.label || role.name).join(' / ') || '未分配角色';
-          return (
-            <div key={member.id} className="org-member-row">
-              <Avatar size={34} style={{ backgroundColor: member.is_active === false ? 'var(--mf-faint)' : 'var(--mf-primary)' }}>
-                {displayName.slice(0, 1)}
-              </Avatar>
-              <div>
-                <Space size={6}>
-                  <Typography.Text strong>{displayName}</Typography.Text>
-                  {primaryOrg?.is_primary && <Tag color="blue">主组织</Tag>}
-                </Space>
-                <Typography.Text type="secondary">{primaryOrg?.position_title || roleLabel}</Typography.Text>
-              </div>
-              <Tag color={member.is_active === false ? 'default' : 'green'}>
-                {member.is_active === false ? '停用' : '启用'}
-              </Tag>
-            </div>
-          );
-        }) : (
-          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无成员归属" />
-        )}
-        {hiddenCount > 0 && (
-          <button type="button" className="org-member-more">
-            还有 {hiddenCount} 位成员，点击查看完整成员清单
-          </button>
-        )}
-      </div>
-    </section>
-  );
-}
-
-function ChildrenBlock({ children }: { children: OrgUnitItem[] }) {
-  return (
-    <section className="org-section-card">
-      <div className="org-section-head">
-        <Typography.Text strong>下级组织 ({children.length})</Typography.Text>
-        <Button type="link" size="small">查看全部</Button>
-      </div>
-      <div className="org-child-table">
-        <div>
-          <span>组织</span>
-          <span>成员</span>
-          <span>状态</span>
-        </div>
-        {children.length ? children.map((child) => (
-          <div key={child.id}>
-            <span>{child.name} ({child.code})</span>
-            <span>{child.member_count || 0}</span>
-            <Tag color={child.status === 'active' ? 'green' : 'default'}>
-              {child.status === 'active' ? '启用' : '停用'}
-            </Tag>
-          </div>
-        )) : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无下级组织" />}
-      </div>
-    </section>
-  );
-}
-
-function DataScopeBlock({
-  org,
-  items,
-}: {
-  org: OrgTableRecord;
-  items: Array<{ label: string; value: number; unit: string }>;
-}) {
-  return (
-    <section className="org-section-card">
-      <Typography.Text strong>数据范围</Typography.Text>
-      <Typography.Paragraph type="secondary">
-        数据范围指角色权限在查询业务数据时会套用的组织边界，例如“本部门”“本部门及下级”或“指定组织”。
-      </Typography.Paragraph>
-      <div className="org-scope-list">
-        <span><BranchesOutlined /> 当前路径：{org.path.join(' / ')}</span>
-        <span><TeamOutlined /> 主组织成员：{org.member_count || 0} 人</span>
-        <span><BranchesOutlined /> 下级继承：{org.descendantsCount} 个组织节点</span>
-      </div>
-      <div className="org-preview-stats">
-        {items.slice(1).map((item) => (
-          <div key={item.label}>
-            <span>{item.label}</span>
-            <strong>{item.value}</strong>
-          </div>
-        ))}
-      </div>
-    </section>
-  );
-}
-
-function AuditBlock({ records, users }: { records: AuditLogItem[]; users: UserItem[] }) {
-  const usersById = new Map(users.map((user) => [user.id, user.display_name || user.username]));
-
-  return (
-    <section className="org-section-card">
-      <Typography.Text strong>审计记录</Typography.Text>
-      <div className="org-audit-list">
-        {records.length ? records.slice(0, 6).map((record) => (
-          <div key={record.id}>
-            <i />
-            <span>{formatDateTime(record.timestamp)}</span>
-            <strong>{record.user_id ? usersById.get(record.user_id) || `用户 ${record.user_id}` : '系统'}</strong>
-            <em>{auditActionText(record.action)}</em>
-          </div>
-        )) : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无组织审计记录" />}
-      </div>
-    </section>
-  );
-}
-
-function formatDateTime(value?: string | null) {
-  return formatServerDateTime(value, '未记录');
-}
-
-function auditActionText(action?: string) {
-  const labels: Record<string, string> = {
-    create: '创建组织',
-    create_org_unit: '创建组织',
-    update: '更新组织',
-    update_org_unit: '更新组织',
-    delete: '删除组织',
-    delete_org_unit: '删除组织',
-    disable: '停用组织',
-    sync: '同步组织',
-  };
-  return labels[action || ''] || action || '组织变更';
 }

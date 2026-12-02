@@ -66,6 +66,7 @@ router = APIRouter()
 
 class PagePreview(RuntimeQuery):
     definition: PageDefinition
+    calculation_widget_id: str | None = Field(default=None, min_length=1, max_length=100)
 
 
 class PageBinding(BaseModel):
@@ -278,15 +279,20 @@ async def page_data(code: str, query: RuntimeQuery, request: Request,
 async def preview_page(code: str, body: PagePreview, request: Request,
                        db: AsyncSession = Depends(get_db), user=Depends(require_admin)):
     page = await find_page(db, user, code)
+    definition = body.definition
+    query: RuntimeQuery = body
+    if body.calculation_widget_id is not None:
+        definition, query = component_page_editor_service.calculation_preview_scope(definition, query, body.calculation_widget_id)
     try:
-        await validate_publish(db, user, body.definition)
+        await validate_publish(db, user, definition)
     except ComponentPublishValidationError as error:
         raise HTTPException(error.status_code, detail={
             'errors': [error.detail],
             'widgetErrors': {widget_id: [error.detail] for widget_id in error.widget_targets},
             'widgetTargets': error.widget_targets,
         }, headers=error.headers) from error
-    data = await runtime_data(db, user, page, body.definition, body.filters, body.widget_filters, body.filter_queries, body.chart_values)
+    data = await runtime_data(db, user, page, definition, query.filters, query.widget_filters, query.filter_queries,
+                              query.chart_values, calculation_widget_id=body.calculation_widget_id)
     diagnose_component_data(request, data)
     return {'analyticsData': data}
 
@@ -299,6 +305,8 @@ def diagnose_component_data(request: Request, data: dict) -> None:
 
 # A section release stores a complete runtime snapshot but merges only its own fields.
 _SECTION_DATA = {'dataBinding', 'dimension', 'measure', 'aggregate', 'expression', 'sharedMetricId', 'sharedMetricVersion', 'sharedFields', 'filterFields', 'filterSettings', 'showFilters'}
+_STATISTICAL_PRESENTATION_DEFAULTS = {'decimalPlaces': None, 'percentDisplay': 'number', 'percentTarget': None}
+_SECTION_STATISTICAL_DATA = {'format', 'unit', 'threshold', *_STATISTICAL_PRESENTATION_DEFAULTS}
 _SECTION_RECORD_FILTER_DATA = {'standaloneFilter', 'targetWidgetIds'}
 _SECTION_LIST_DATA = {'sortableColumns', 'displayGroups', 'columns', 'pageSize', 'defaultSort', 'emptyText'}
 _SECTION_FILTER_DATA = {'showKeyword', 'expandAdvanced', 'requiredFields', 'schemes'}
@@ -307,11 +315,15 @@ _SECTION_FILTER_DATA = {'showKeyword', 'expandAdvanced', 'requiredFields', 'sche
 def widget_section(widget, section):
     widget_type = widget.get('type')
     data_keys = _SECTION_DATA | _SECTION_RECORD_FILTER_DATA if widget_type == 'record-filter' else _SECTION_DATA
+    if widget_type in {'metric', 'chart'}:
+        data_keys = data_keys | _SECTION_STATISTICAL_DATA
     result = {k: v for k, v in widget.items() if k not in {'id', 'type', 'listSettings', 'filterSettings'} and ((k in data_keys) == (section == 'data'))}
     if section == 'basic':
         result.setdefault('heightPercent', None)
     elif widget_type == 'record-filter':
         result.setdefault('standaloneFilter', False)
+    elif widget_type in {'metric', 'chart'}:
+        result = {**_STATISTICAL_PRESENTATION_DEFAULTS, **result}
     result['listSettings'] = {k: v for k, v in (widget.get('listSettings') or {}).items() if ((k in _SECTION_LIST_DATA) == (section == 'data'))}
     filter_data_keys = set(FilterSettings.model_fields) if widget_type in {'record-list', 'record-filter'} else _SECTION_FILTER_DATA
     result['filterSettings'] = {k: v for k, v in (widget.get('filterSettings') or {}).items() if ((k in filter_data_keys) == (section == 'data'))}

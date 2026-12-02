@@ -33,6 +33,38 @@ def test_empty_null_and_division_by_zero_are_not_fabricated():
     assert calculate('avg(actual)', [{'actual': None}], FIELDS) is None
     with pytest.raises(AnalyticsError): calculate('sum(actual)', [{'actual': 'bad'}], FIELDS)
 
+
+@pytest.mark.parametrize('rows', [[], [{}, {'actual': None}, {'actual': ''}]])
+def test_sum_distinguishes_missing_values_from_zero(rows):
+    assert calculate('sum(actual)', rows, FIELDS) is None
+    assert calculate('actual', rows, FIELDS) is None
+    assert calculate('count(actual)', rows, FIELDS) == 0
+    assert calculate('count_distinct(actual)', rows, FIELDS) == 0
+    assert calculate('count(*)', rows, FIELDS) == len(rows)
+    assert calculate('sum(actual)', [*rows, {'actual': 0}], FIELDS) == 0
+    assert calculate('actual', [*rows, {'actual': 0}], FIELDS) == 0
+
+
+@pytest.mark.parametrize('expression', ['sum(actual) / sum(target)', 'actual / target'])
+def test_ratio_preserves_missing_operands_and_zero_numerator(expression):
+    details = {}
+    assert calculate(expression, [{'target': 10}], FIELDS, 'percent', calculation_details=details) is None
+    assert details == {'numerator': None, 'denominator': 10}
+    assert calculate(expression, [{'actual': 0, 'target': 10}], FIELDS, 'percent', calculation_details=details) == 0
+    assert details == {'numerator': 0, 'denominator': 10}
+    assert calculate(expression, [{'actual': 5, 'target': 0}], FIELDS, 'percent', calculation_details=details) is None
+    assert details == {'numerator': 5, 'denominator': 0}
+
+
+def test_ratio_details_use_selected_widgets_scoped_rows():
+    data = build_data(design(), {'d': ROWS}, {'d': FIELDS}, filters={'category': '组装'},
+                      widget_rows={'chart': ROWS[1:]}, calculation_widget_id='chart')
+    assert data['widgets']['chart']['total'] == 1
+    assert data['widgets']['chart']['metricValues']['rate'] == 125
+    assert data['widgets']['chart']['calculationDetails'] == {'rate': {'numerator': 50, 'denominator': 40}}
+    assert 'calculationDetails' not in data['widgets']['rank']
+
+
 def test_fixed_metric_id_does_not_override_expression_and_grouped_rates_are_weighted():
     data = build_data(design(), {'d': ROWS}, {'d': FIELDS})
     assert data['metricValues']['metric-total'] == 200
@@ -46,7 +78,7 @@ def test_global_filter_link_target_and_dataset_are_isolated():
     configuration['metrics'].append({'id': 'other-total', 'name': '另一数据集', 'datasetId': 'other', 'expression': 'sum(actual)'})
     data = build_data(configuration, {'d': ROWS, 'other': [{**ROWS[0], 'actual': 999}]}, {'d': FIELDS, 'other': FIELDS}, {'dateRange': ['2026-10-02', '2026-10-02']}, {'rank': {'subject': 'B'}})
     assert data['metricValues']['metric-total'] == 140
-    assert data['metricValues']['other-total'] == 0
+    assert data['metricValues']['other-total'] is None
     assert data['widgets']['chart']['total'] == 2
     assert data['widgets']['rank']['total'] == 1
     assert data['filterOptions']['category'] == ['包装', '组装']

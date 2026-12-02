@@ -1,6 +1,6 @@
 # 前端开发指南
 
-更新日期：2026-11-17（对应代码版本 0.3.22 草稿）
+更新日期：2026-12-01（对应代码版本 0.3.22 草稿，组件页面路由已按 0.3.27 草稿补核）
 
 以代码为准：`frontend/src/App.tsx`（路由与外壳）、`frontend/src/config/navigation.ts`（导航）、`frontend/src/services/api.ts`（接口封装）、`frontend/package.json`（依赖与命令）。
 目录说明见[代码框架](../architecture/current-framework.md#3-前端-frontendsrc)。
@@ -46,7 +46,8 @@ node --test tests/*.test.cjs    # 单元测试（需先安装依赖）
 
 `App.tsx` 中：
 
-- 未登录时只渲染 `/login`，其他路径都跳转到登录页；启动时 `authStore.restore()` 用 `/auth/me` 校验本地令牌。
+- `/login`、`/invite/accept` 和 `/password-reset` 是公开的账号入口。未登录访问业务路由时跳转到登录页。应用启动时用 `/auth/me` 校验已有会话。
+- 已登录且仍需改密的会话会进入 `/change-password`，改密成功后才加载业务工作区。刷新页面时从 `/auth/me` 恢复改密状态。业务接口若返回 `AUTH_PASSWORD_CHANGE_REQUIRED`，也会进入改密页。
 - 登录后渲染外壳：左侧应用栏（`ShellNavigation`）、上下文菜单（应用菜单或设置中心菜单）、页头（页面标题、全局搜索、版本记录、通知中心）、内容区和 AI 助手浮窗。
 - 登录后首次进入 `/` 时，会自动打开应用库中的第一个应用（置顶应用优先）的默认入口；点击左侧“首页”则停留在我的工作台。当前应用 ID 保存在 `localStorage` 的 `mf_current_app_id`。
 - 通过书签或搜索结果打开某个业务页面时，外壳会查找该页面所属的应用并自动切换。
@@ -59,7 +60,10 @@ node --test tests/*.test.cjs    # 单元测试（需先安装依赖）
 
 | 路由 | 页面 |
 | --- | --- |
-| `/login` | 登录 |
+| `/login` | 登录，可用 `?tenant=<租户标识>` 打开专属登录页 |
+| `/invite/accept` | 使用邮件链接预览并接受邀请 |
+| `/password-reset` | 请求密码重置邮件，或从邮件链接设置新密码 |
+| `/change-password` | 已登录且需要强制改密时设置新密码，也可退出并走邮件重置 |
 | `/` | 我的工作台 |
 | `/workflow` | 流程与待办（待审批、我发起的、我已处理的） |
 | `/scheduler` | 日常任务 |
@@ -69,7 +73,7 @@ node --test tests/*.test.cjs    # 单元测试（需先安装依赖）
 | `/dynamic/:slug` | 业务表单页面（见 4.3） |
 | `/program/:programId` | 程序页（见 4.3）；`/program/alert-center` 固定为告警中心 |
 | `/program/material-application` | 料号申请 |
-| `/pages/:code` | 组件页面 |
+| `/pages/:code` | 组件页面，管理员可用 `?edit=1` 打开编辑 |
 | `/studio/business-data/:formId/design` | 业务数据与组件属性，包含表单录入和流程设计 |
 | `/form-settings/:formId` | 权限管理及其他历史链接重定向 |
 | `/studio/*`、`/data-center/*`、`/admin/*` | 由 `pages/NavigationArea` 按路径分发，见 4.2 |
@@ -80,9 +84,8 @@ node --test tests/*.test.cjs    # 单元测试（需先安装依赖）
 
 | 路由 | 名称 | 页面组件 |
 | --- | --- | --- |
-| `/studio/applications` | 应用与菜单 | `SystemAdmin/AppMenuManagement` |
+| `/studio/applications` | 应用与菜单，包含组件页面的创建和编辑入口 | `SystemAdmin/AppMenuManagement` |
 | `/studio/business-data` | 业务数据 | `SystemAdmin/AppMenuManagement`（业务数据模式，`?form=` 定位表单） |
-| `/studio/page-design` | 页面设计 | `ComponentPages/PageDesignWorkspace` |
 | `/studio/templates` | 模板中心 | `TemplateMarket` |
 | `/data-center/assets` | 数据资产（资产目录、连接管理、同步任务） | `DataCenterWorkspace workspace="assets"` |
 | `/data-center/reference` | 基础数据 | `SystemAdmin/ReferenceDataManagement` |
@@ -113,7 +116,7 @@ node --test tests/*.test.cjs    # 单元测试（需先安装依赖）
 | `/dashboard`、`/maintenance`、`/quality`、`/supply-chain` | `/program/production-overview`、`/program/device-health`、`/program/quality-overview`、`/program/supply-overview` |
 | `/ai-assistant` | `/`（AI 助手改为浮窗） |
 | `/reports`、`/rules`、`/system-admin` 等 | 见 `config/navigation.ts` 的 `LEGACY_ROUTES` |
-| `/pages`、`/pages/new` | `/studio/page-design` |
+| `/studio/page-design`、`/pages`、`/pages/new` | `/studio/applications` |
 | 其他未知路径 | `/` |
 
 旧的账号中心分区（`/account-center?section=...`）由 `LEGACY_ACCOUNT_SECTIONS` 映射到新入口。
@@ -140,7 +143,7 @@ node --test tests/*.test.cjs    # 单元测试（需先安装依赖）
 
 ## 8. 开发约定
 
-- 新的业务页面优先用平台能力搭建：在“业务数据”中建表单并发布，在“页面设计”中组合组件，在“应用与菜单”中挂载，不要为单个业务新写固定页面。
+- 新的业务页面优先用平台能力搭建。在「业务数据」发布源表单，然后在「应用与菜单」保存新菜单以生成页面草稿，从菜单的「页面编辑」组合并发布组件。操作步骤见[业务表单配置指南](../guides/low-code/business-form-guide.md)。
 - 确实需要新增固定页面时：在 `src/pages/<名称>/` 新建页面；在 `App.tsx` 中懒加载并注册路由，或者加入 `navigation.ts` 的 `NAVIGATION_ENTRIES` 并在 `NavigationArea` 中分发；需要的接口加到 `services/api.ts`。
 - 表单字段的结构来自后端的表单定义，不要在页面中硬编码字段。
 - 可复用的纯逻辑放在 `src/utils/` 并补充 `tests/*.test.cjs`。测试用 `typescript` 把源文件即时转译后在 `node:vm` 中执行，不依赖浏览器。

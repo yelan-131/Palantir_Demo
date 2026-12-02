@@ -11,7 +11,7 @@ from openpyxl import Workbook
 from tests.test_record_service import environment
 from app.api import forms
 from app.services import form_admin
-from app.models.relational import Form, FormField, FormPermission, DataSource, SystemSetting
+from app.models.relational import AuditLog, Form, FormField, FormPermission, DataSource, SystemSetting
 from app.services import form_option_sources as sources, records
 from app.services.form_imports import parse_file, convert
 
@@ -75,16 +75,26 @@ async def test_external_mapping_backfill_preview_and_secret_boundary(environment
 
 
 @pytest.mark.asyncio
-async def test_atomic_import_mapping_idempotency_and_reload(environment,monkeypatch):
+@pytest.mark.parametrize('approval_enabled', [False, True])
+async def test_atomic_import_mapping_idempotency_and_reload(environment, monkeypatch, approval_enabled):
+    from app.services.form_approval_config import save_approval_settings
+
     db,factory,form,user,client=environment
     await publish(db,form,user,client,monkeypatch,{})
+    if approval_enabled:
+        await save_approval_settings(db, 1, 1, 1, {
+            'enabled': True,
+            'stages': [{'name': 'Review', 'approver_ids': [2], 'approval_mode': 'single'}],
+        })
+        await db.commit()
     content='标题,数量\nFirst,2\nSecond,3\n'.encode()
     response=await client.post('/forms/1/imports/preview',files={'file':('rows.csv',content,'text/csv')});assert response.status_code==200,response.text
     preview=response.json()['data'];assert preview['row_count']==2
     mapping={'0':'title','1':'qty'}
     fields={'mapping':json.dumps(mapping),'request_key':'import-test-0000001','schema_version':str(preview['schema_version'])}
     response=await client.post('/forms/1/imports',data=fields,files={'file':('rows.csv',content)});assert response.status_code==200,response.text
-    assert response.json()['data']['count']==2
+    result = response.json()['data']
+    assert result['count'] == 2
     response=await client.post('/forms/1/imports',data=fields,files={'file':('rows.csv',content)});assert response.status_code==200,response.text
     assert response.json()['data']['replayed'] is True
     async with factory() as fresh:
@@ -92,6 +102,23 @@ async def test_atomic_import_mapping_idempotency_and_reload(environment,monkeypa
         assert len(rows)==2 and {row['data']['qty'] for row in rows}=={2,3}
         receipt=await fresh.scalar(select(SystemSetting).where(SystemSetting.key.like('form_import:1:1:1:%')))
         assert receipt.value['result']['count']==2
+        summaries = (await fresh.scalars(select(AuditLog).where(AuditLog.action == 'import'))).all()
+        assert len(summaries) == 1
+        event = summaries[0]
+        assert (event.tenant_id, event.user_id) == (1, 1)
+        assert (event.resource_type, event.resource_id, event.parent_event_id) == ('form', 1, None)
+        assert json.loads(event.new_values) == {
+            'form_id': 1, 'form_name': form.name, 'count': 2, 'source': 'bulk-import',
+        }
+        details = (await fresh.scalars(select(AuditLog).where(AuditLog.parent_event_id == event.id))).all()
+        assert len(details) == (4 if approval_enabled else 2)
+        assert {(item.tenant_id, item.user_id) for item in details} == {(1, 1)}
+        resource_type = 'physical_record' if form.storage_mode == 'physical_table' else 'dynamic_record'
+        expected = {(record_id, 'create', resource_type) for record_id in result['record_ids']}
+        if approval_enabled:
+            expected.update((record_id, 'draft', 'form_application:1') for record_id in result['record_ids'])
+            assert all(row['_approval']['history'][0]['action'] == 'draft' for row in rows)
+        assert {(item.resource_id, item.action, item.resource_type) for item in details} == expected
 
 
 @pytest.mark.asyncio
@@ -107,6 +134,9 @@ async def test_import_bad_row_rolls_back_all_writes_and_uniqueness(environment,m
     response=await client.post('/forms/1/imports',data=fields,files={'file':('rows.csv',b'title,qty\nSame,2\nSame,3\n')})
     assert response.status_code==409,response.text
     assert (await records.list_records(1,db,user))['total']==0
+    assert not (await db.scalars(select(AuditLog).where(
+        (AuditLog.action == 'import') | AuditLog.parent_event_id.is_not(None),
+    ))).all()
 
 
 @pytest.mark.asyncio
@@ -207,6 +237,10 @@ async def test_concurrent_import_retry_creates_one_batch(environment,monkeypatch
     assert one['record_ids']==two['record_ids']
     assert sorted([one['replayed'],two['replayed']])==[False,True]
     assert (await records.list_records(1,db,user))['total']==2
+    summaries = (await db.scalars(select(AuditLog).where(AuditLog.action == 'import'))).all()
+    assert len(summaries) == 1
+    details = (await db.scalars(select(AuditLog).where(AuditLog.parent_event_id == summaries[0].id))).all()
+    assert {item.resource_id for item in details} == set(one['record_ids'])
 
 @pytest.mark.asyncio
 async def test_import_external_options_read_once_per_batch(environment,monkeypatch):

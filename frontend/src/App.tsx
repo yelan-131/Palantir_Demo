@@ -33,7 +33,7 @@ import {
   ToolOutlined,
   UserOutlined,
 } from '@/components/Icon/ant';
-import { ApplicationRail, ApplicationLibrary, ExtensionLibrary, shellIcon, useApplicationLibrary, type LibraryApp } from './components/ShellNavigation';
+import { ApplicationRail, ApplicationLibrary, shellIcon, useApplicationLibrary, type LibraryApp } from './components/ShellNavigation';
 import { normalizeShellMenu, shellMenuAncestors, applicationNavigation, hasApplicationPage, resolveApplicationEntry } from './utils/shellMenu';
 import { useShellPreferences } from './hooks/useShellPreferences';
 import AiChatWidget from './components/AiChatWidget';
@@ -47,7 +47,9 @@ import NotificationCenter from './components/NotificationCenter';
 import { useThemeCard } from './theme/ThemeCardProvider';
 import { formSettingsRedirect, newBusinessFormDesignPath, settingsNavigationGroups, settingsDestinationKey, LEGACY_ROUTES, NAVIGATION_AREAS, NAVIGATION_ENTRIES, navigationAreaForPath } from './config/navigation';
 import { useAuthStore } from './stores/authStore';
+import { tenantAuthPath } from './pages/Login/links';
 import {
+  authLogout,
   getCurrentRelease,
   listApplicationMenus,
   listApplications,
@@ -66,6 +68,9 @@ const FormSettingsPage = lazy(() => import('./pages/FormSettings'));
 const WorkflowPage = lazy(() => import('./pages/Workflow'));
 const MaterialApplicationsPage = lazy(() => import('./pages/MaterialApplications'));
 const LoginPage = lazy(() => import('./pages/Login'));
+const InviteAcceptPage = lazy(() => import('./pages/Login/Onboarding').then(module => ({ default: module.InviteAcceptPage })));
+const PasswordResetPage = lazy(() => import('./pages/Login/Onboarding').then(module => ({ default: module.PasswordResetPage })));
+const RequiredPasswordChangePage = lazy(() => import('./pages/Login/Onboarding').then(module => ({ default: module.RequiredPasswordChangePage })));
 
 function WorkspaceRoutes({ allowPreview, children }: { allowPreview: boolean; children: React.ReactNode }) {
   const location = useLocation();
@@ -363,6 +368,7 @@ function AppContent() {
   }, [loginArrival]);
   const user = useAuthStore((s) => s.user);
   const logout = useAuthStore((s) => s.logout);
+  const signingOut = useRef(false);
   const activeArea = navigationAreaForPath(location.pathname);
   const activeAreaInfo = NAVIGATION_AREAS.find(area => area.key === activeArea)!;
   const isAdmin = Boolean(user?.is_admin);
@@ -398,6 +404,7 @@ function AppContent() {
   const [menuRetry, setMenuRetry] = useState(0);
   const [applications, setApplications] = useState<ApplicationInfo[]>([]);
   const [applicationsLoading, setApplicationsLoading] = useState(true);
+  const [applicationsLoadFailed, setApplicationsLoadFailed] = useState(false);
   const [selectedApplication, setSelectedApplication] = useState<ApplicationInfo | null>(null);
   // A navigation blocked by unsaved edits must keep the previous application selected.
   const routeApplication = applications.find(app => app.id === location.state?.applicationId);
@@ -428,10 +435,10 @@ function AppContent() {
     defaultApplicationPending.current = false;
     navigate('/', { replace: true, state: { ...location.state, applicationId: first.id } });
   }, [library, location.pathname, location.state, navigate]);
-  const isApplicationWorkspace = activeArea === 'business' && (isApplicationEntry || !['/', '/workflow', '/account-center', '/scheduler', '/plugins', '/more'].includes(location.pathname));
+  const isApplicationWorkspace = activeArea === 'business' && (isApplicationEntry || !['/', '/workflow', '/account-center', '/scheduler', '/more'].includes(location.pathname));
   const isAccountPage = location.pathname === '/account-center';
   const isKnowledgeWorkspace = ['/data-center/knowledge', '/admin/knowledge'].includes(location.pathname);
-  const railKey = isKnowledgeWorkspace ? 'knowledge' : isAccountPage || activeArea === 'admin' || activeArea === 'studio' || activeArea === 'data' || activeArea === 'plugins' ? 'account'
+  const railKey = isKnowledgeWorkspace ? 'knowledge' : isAccountPage || activeArea === 'admin' || activeArea === 'studio' || activeArea === 'data' ? 'account'
     : location.pathname === '/more' ? 'more'
     : location.pathname === '/workflow' ? 'workflow'
     : location.pathname === '/scheduler' ? 'scheduler'
@@ -447,6 +454,7 @@ function AppContent() {
       .then((res) => {
         const apps: ApplicationInfo[] = res.data?.data || [];
         setApplications(apps);
+        setApplicationsLoadFailed(false);
         if (!apps.length) {
           setSelectedApplication(null);
           return;
@@ -458,6 +466,7 @@ function AppContent() {
       })
       .catch(() => {
         message.error('\u5e94\u7528\u5217\u8868\u52a0\u8f7d\u5931\u8d25');
+        setApplicationsLoadFailed(true);
         setApplications([]);
         setSelectedApplication(null);
       })
@@ -596,7 +605,7 @@ function AppContent() {
     return path?.length ? path[path.length - 1] : undefined;
   }, [allMenuItems, selectedKey]);
   const isBusinessDataDesign = /^\/studio\/business-data\/[^/]+\/design\/?$/.test(location.pathname);
-  const runtimeTitle = isApplicationEntry ? currentApplication?.name || '应用' : isAccountPage ? '账号设置' : location.pathname === '/more' ? '应用中心' : location.pathname === '/scheduler' ? '日常任务' : location.pathname === '/plugins' ? '插件与扩展' : isBusinessDataDesign ? '业务数据设计' : areaEntry?.label || currentMenuTitle || (activeArea !== 'business' ? activeAreaInfo.label : getRuntimePageTitle(location.pathname));
+  const runtimeTitle = isApplicationEntry ? currentApplication?.name || '应用' : isAccountPage ? '账号设置' : location.pathname === '/more' ? '应用中心' : location.pathname === '/scheduler' ? '日常任务' : isBusinessDataDesign ? '业务数据设计' : areaEntry?.label || currentMenuTitle || (activeArea !== 'business' ? activeAreaInfo.label : getRuntimePageTitle(location.pathname));
   const releaseRecords = normalizeReleaseRecords(releaseInfo);
   const activeReleaseIndex = releaseRecords.length
     ? Math.min(releaseRecordIndex, releaseRecords.length - 1)
@@ -644,6 +653,19 @@ function AppContent() {
 
   const openWorkspace = () => navigate('/', { state: { workspaceHome: true } });
 
+  const signOut = async () => {
+    if (signingOut.current) return;
+    signingOut.current = true;
+    try {
+      await authLogout();
+    } catch {
+      // Clear the local session even when the server cannot be reached.
+    } finally {
+      logout();
+      navigate(tenantAuthPath('/login', user?.tenant_slug), { replace: true });
+    }
+  };
+
   const openLibraryApp = (entry: LibraryApp) => {
     if (entry.application) switchApplication(entry.application);
     else navigate(entry.path);
@@ -655,8 +677,10 @@ function AppContent() {
 
   const renderHome = () => {
     if (!isApplicationEntry) {
+      const showTenantSetup = isAdmin && (user?.tenant_id ?? 1) > 1
+        && !applicationsLoading && !applicationsLoadFailed && applications.length === 0;
       return defaultApplicationPending.current && (applicationsLoading || applications.length > 0)
-        ? <PageLoader /> : <WorkspacePage />;
+        ? <PageLoader /> : <WorkspacePage showTenantSetup={showTenantSetup} />;
     }
     if (applicationsLoading || routeApplication && (!currentMenus || applicationEntryRoute)) return <PageLoader />;
     if (!routeApplication) return <div className="shell-page-error"><Alert type="warning" showIcon message="此应用不可用" /></div>;
@@ -676,7 +700,7 @@ function AppContent() {
       applicationReady={location.pathname !== '/' || Boolean(isApplicationEntry && currentMenus && !currentMenus.failed && !applicationEntryRoute)} />
     <Layout className={`app-shell tech-white-shell density-${preferences.density}${isKnowledgeWorkspace ? ' shell-knowledge-workspace' : preferences.layout === 'float' ? ' shell-layout-float' : ''}${showContextMenu && smallViewport && !collapsed ? ' shell-menu-overlay-open' : ''}${loginArrival ? ' login-arrival' : ''}`}>
       <a className="shell-skip-link" href="#workspace-main">跳转到页面内容</a>
-      <ApplicationRail library={library} onOpen={openLibraryApp} onHome={openWorkspace} activeKey={railKey} user={user} onLogout={() => { logout(); navigate('/login'); }} />
+      <ApplicationRail library={library} onOpen={openLibraryApp} onHome={openWorkspace} activeKey={railKey} user={user} onLogout={signOut} />
       {showContextMenu && smallViewport && !collapsed && <button className="shell-menu-backdrop" aria-label="收起菜单栏" onClick={() => setCollapsed(true)} />}
       <ConfigProvider theme={canonTheme}>
       {showContextMenu && <Sider id="shell-context-menu" width={216} collapsedWidth={smallViewport ? 0 : 64} collapsed={collapsed} trigger={null} theme="light" className="app-sider shell-context-menu shell-hierarchy-menu" aria-label="菜单栏" aria-hidden={smallViewport && collapsed || undefined} onTransitionEnd={(event) => { if (smallViewport && !collapsed && event.target === event.currentTarget && event.propertyName === 'width') event.currentTarget.querySelector<HTMLButtonElement>('.shell-menu-heading button')?.focus(); }}>
@@ -722,7 +746,6 @@ function AppContent() {
                   <Route path="/" element={renderHome()} />
                   <Route path="/more" element={<ApplicationLibrary library={library} onOpen={openLibraryApp} />} />
                   <Route path="/scheduler" element={<SchedulerPage />} />
-                  <Route path="/plugins" element={<ExtensionLibrary isAdmin={isAdmin} />} />
                   <Route path="/dashboard" element={<Navigate to={normalizeRuntimeRoute('/dashboard') + location.search} replace />} />
 
                   <Route path="/maintenance" element={<Navigate to={normalizeRuntimeRoute('/maintenance') + location.search} replace />} />
@@ -744,7 +767,7 @@ function AppContent() {
                   <Route path="/studio/*" element={<NavigationAreaPage />} />
                   <Route path="/data-center/*" element={<NavigationAreaPage />} />
                   <Route path="/admin/*" element={<NavigationAreaPage />} />
-                  {Object.entries(LEGACY_ROUTES).map(([path, target]) => <Route key={path} path={path} element={<Navigate to={target + location.search} replace />} />)}
+                  {Object.entries(LEGACY_ROUTES).map(([path, target]) => <Route key={path} path={path} element={<Navigate to={{pathname: target, search: location.search, hash: location.hash}} replace />} />)}
 
                   <Route path="/workflow" element={<WorkflowPage />} />
 
@@ -832,8 +855,14 @@ function AppContent() {
 }
 
 export default function App() {
-  const { isAuthenticated, restore } = useAuthStore();
+  const { isAuthenticated, restore, user } = useAuthStore();
   const [restored, setRestored] = useState(false);
+  const { search, state } = useLocation();
+  const requestedTenant = new URLSearchParams(search).get('tenant')?.trim().toLowerCase();
+  const alreadyInRequestedTenant = isAuthenticated && !state?.reauthenticate
+    && (!requestedTenant || user?.tenant_slug === requestedTenant);
+  const requiresPasswordChange = user?.force_password_change === true;
+  const workspaceRedirect = !isAuthenticated ? '/login' : requiresPasswordChange ? '/change-password' : null;
 
   useEffect(() => {
     if (!restored || isAuthenticated) return;
@@ -854,9 +883,20 @@ export default function App() {
   if (!restored) return <PageLoader />;
 
   return (
-    <Routes>
-      <Route path="/login" element={isAuthenticated ? <Navigate to="/" replace state={{ loginArrival: document.documentElement.dataset.loginTransition !== 'active' }} /> : <LoginPage />} />
-      <Route path="/*" element={isAuthenticated ? <AppContent /> : <Navigate to="/login" replace />} />
-    </Routes>
+    <Suspense fallback={<PageLoader />}>
+      <Routes>
+        <Route path="/login" element={alreadyInRequestedTenant
+          ? requiresPasswordChange
+            ? <Navigate to="/change-password" replace />
+            : <Navigate to="/" replace state={{ loginArrival: document.documentElement.dataset.loginTransition !== 'active' }} />
+          : <LoginPage key={requestedTenant} />} />
+        <Route path="/invite/accept" element={<InviteAcceptPage />} />
+        <Route path="/password-reset" element={<PasswordResetPage />} />
+        <Route path="/change-password" element={isAuthenticated && requiresPasswordChange
+          ? <RequiredPasswordChangePage key={`${user?.tenant_id}:${user?.id}`} />
+          : <Navigate to={isAuthenticated ? '/' : '/login'} replace />} />
+        <Route path="/*" element={workspaceRedirect ? <Navigate to={workspaceRedirect} replace /> : <AppContent />} />
+      </Routes>
+    </Suspense>
   );
 }

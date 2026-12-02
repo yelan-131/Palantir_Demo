@@ -39,12 +39,14 @@ def read_filters(value, nested=False):
         raise HTTPException(422, '筛选条件格式无效')
 
 
-async def load_data(db, tenant_id, form, design, *, user, filters=None, widget_filters=None, limit=500, resolve_shared=True, widget_record_queries=None):
+async def load_data(db, tenant_id, form, design, *, user, filters=None, widget_filters=None, limit=500,
+                    resolve_shared=True, widget_record_queries=None, calculation_widget_id=None, component_scoped=False):
     """Use the same row, statistics and field boundary for every dashboard view."""
     filters, widget_filters = read_filters(filters), read_filters(widget_filters, True)
     if not widget_record_queries:
         from app.services.plain_aggregates import load_plain
-        plain = await load_plain(db, tenant_id, form, design, user=user, filters=filters, widget_filters=widget_filters, limit=limit, resolve_shared=resolve_shared)
+        plain = await load_plain(db, tenant_id, form, design, user=user, filters=filters, widget_filters=widget_filters,
+                                 limit=limit, resolve_shared=resolve_shared, component_scoped=component_scoped)
         if plain is not None:
             return plain
     shared_errors = []
@@ -113,7 +115,11 @@ async def load_data(db, tenant_id, form, design, *, user, filters=None, widget_f
         widget = widget_map.get(widget_id)
         if not widget or any(key not in dataset_fields.get(widget.get('datasetId'), set()) for key in conditions):
             raise HTTPException(422, '组件筛选字段不可用')
-    data = build_data(design, dataset_rows, dataset_fields, filters, widget_filters, limit, widget_rows=widget_rows)
+    calculation_query = (widget_record_queries or {}).get(calculation_widget_id)
+    if calculation_widget_id in widget_query_errors or (calculation_query and not calculation_query['ready']):
+        calculation_widget_id = None
+    data = build_data(design, dataset_rows, dataset_fields, filters, widget_filters, limit, widget_rows=widget_rows,
+                      calculation_widget_id=calculation_widget_id, component_scoped=component_scoped)
     data['errors'] = list(dict.fromkeys(shared_errors + dataset_errors + design_errors(design) + data['errors']))
     data['widgetErrors'] = widget_query_errors
     for widget_id in widget_query_errors:

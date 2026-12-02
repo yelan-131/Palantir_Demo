@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { BookOpen, Ellipsis, History, House, Network, Workflow, Wrench } from 'lucide-react';
+import { BookOpen, Ellipsis, History, House, Workflow } from 'lucide-react';
 import { Button, Card, ConfigProvider, Empty, Form, Input, Modal, Select, Space, Switch, Tag, Tooltip, Typography } from 'antd';
 import AccountMenu, { type AccountMenuUser } from '../AccountMenu';
 import { AppIcon, Icon, type IconSize } from '../Icon';
@@ -116,13 +116,4 @@ export function ApplicationLibrary({ library, onOpen }: { library: LibraryApp[];
       <Typography.Text type="secondary">仅调整你的应用入口显示，业务应用配置与权限仍沿用现有设置。</Typography.Text>
     </Modal>
   </section>;
-}
-
-export function ExtensionLibrary({ isAdmin }: { isAdmin: boolean }) {
-  const navigate = useNavigate();
-  const entries = [
-    { name: '数据资产', description: '管理数据源、资产目录和同步任务。', path: '/data-center/assets', icon: <Icon icon={Network} size={20} /> },
-    ...(isAdmin ? [{ name: 'AI 技能与工具', description: '管理已注册的 Agent 技能、工具和平台模型设置。', path: '/admin/ai?tab=agent-registry', icon: <Icon icon={Wrench} size={20} /> }] : []),
-  ];
-  return <section><div className="shell-library-grid">{entries.map(entry => <Card key={entry.path}><span className="shell-library-icon">{entry.icon}</span><Typography.Title level={4}>{entry.name}</Typography.Title><Typography.Paragraph type="secondary">{entry.description}</Typography.Paragraph><Button onClick={() => navigate(entry.path)}>进入 →</Button></Card>)}</div></section>;
 }

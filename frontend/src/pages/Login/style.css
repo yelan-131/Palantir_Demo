@@ -31,7 +31,7 @@
 .technology-login-access { display: flex; align-items: center; justify-content: center; padding: 48px clamp(28px,4vw,64px); background: var(--canon-canvas); }
 .technology-login-form { width: 100%; max-width: 400px; }
 .technology-login-form-head { margin-bottom: 28px; }
-.technology-login-form-head h2.ant-typography { margin: 0 0 6px; color: var(--canon-text); font-size: var(--ui-text-title-size); line-height: var(--ui-text-title-line); font-weight: 600; letter-spacing: -.01em; }
+.technology-login-form-head :is(h1, h2).ant-typography { margin: 0 0 6px; color: var(--canon-text); font-size: var(--ui-text-title-size); line-height: var(--ui-text-title-line); font-weight: 600; letter-spacing: -.01em; }
 .technology-login-form-head .ant-typography-secondary { color: var(--canon-muted); font-size: var(--ui-text-body-size); }
 .technology-login-form .ant-form-item { margin-bottom: 20px; }
 .technology-login-form .ant-form-item-label { padding-bottom: 6px; }
@@ -41,11 +41,28 @@
 .technology-login-form .ant-input::placeholder { color: var(--canon-muted); }
 .technology-login-form .ant-input-prefix { margin-right: 8px; color: var(--canon-muted); }
 .technology-login-form .ant-btn { height: 40px; font-size: var(--ui-text-body-size); font-weight: 500; }
-.technology-login-help { display: flex; justify-content: flex-end; margin: -8px 0 16px; }
-.technology-login-help .ant-btn { height: auto; min-height: 32px; padding: 4px 0; font-size: var(--ui-text-caption-size); }
+.technology-login-tenant { overflow-wrap: anywhere; }
+.technology-login-help { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 16px; margin: -8px 0 16px; }
+.technology-login-help :is(.ant-btn, a) { display: inline-flex; align-items: center; height: auto; min-height: 32px; padding: 4px 0; font-size: var(--ui-text-control-size); }
 .technology-login-error { margin-bottom: 16px; }
 .technology-login-form .technology-login-divider { margin: 20px 0; color: var(--canon-muted); font-size: var(--ui-text-caption-size); }
 .technology-login-auth-note { margin-top: 20px; color: var(--canon-muted); font-size: var(--ui-text-caption-size); line-height: var(--ui-text-caption-line); text-align: center; }
+
+.technology-login-action {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto 1fr;
+}
+
+.technology-login-action .technology-login-intro { padding-block: 20px; }
+.technology-login-action .technology-login-access { align-items: flex-start; padding-block-start: clamp(36px, 10vh, 96px); }
+.technology-login-action .technology-login-form :where(h1, p, dd) { overflow-wrap: anywhere; }
+.technology-login-action .technology-login-form-head .ant-typography { display: block; }
+.technology-login-action dt { color: var(--canon-muted); font-size: var(--ui-text-control-size); }
+.technology-login-action dd { margin: 2px 0 12px; font-size: var(--ui-text-body-size); }
+.technology-login-action .technology-login-return { display: inline-flex; align-items: center; min-height: 32px; margin-top: 16px; }
+.technology-login-action .technology-login-form,
+.technology-login-action .technology-login-form-head,
+.technology-login-action .ant-form-item { animation: none; }
 
 @media (max-width: 1100px) and (min-width: 901px) {
   .technology-login { grid-template-columns: minmax(420px,1fr) minmax(380px,1fr); }
@@ -74,7 +91,7 @@
   .technology-login-intro { padding: 16px 20px; }
   .technology-login-description { display: none; }
   .technology-login-access { align-items: flex-start; padding: 32px 20px; }
-  .technology-login-form-head h2.ant-typography { font-size: var(--ui-text-heading-size); line-height: var(--ui-text-heading-line); }
+  .technology-login-form-head :is(h1, h2).ant-typography { font-size: var(--ui-text-heading-size); line-height: var(--ui-text-heading-line); }
 }
 
 /* Gentle, one-time arrivals keep the login form steady. */

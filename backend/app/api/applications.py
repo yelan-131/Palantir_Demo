@@ -17,7 +17,7 @@ from app.api.deps import current_tenant_id, current_user_id, get_current_user, g
 from app.core.audit import write_audit_log
 from app.core.db import safe_db_call
 from app.core.permissions import has_permission
-from app.core.production_errors import database_unavailable, diagnose_operation, seed_data_required
+from app.core.production_errors import database_unavailable, diagnose_operation
 from app.services.application_menus import empty_menu_key
 from app.services.field_uniqueness import lock as lock_tenant_writes
 from app.services.applications import (
@@ -545,8 +545,6 @@ async def admin_list_applications(user: dict = Depends(require_admin), db: Async
     result = await safe_db_call(_query)
     if result is None:
         raise database_unavailable("Applications database unavailable")
-    if not result.get("data"):
-        raise seed_data_required("No applications found. Run the application seed before using application administration.")
     return result
 
 

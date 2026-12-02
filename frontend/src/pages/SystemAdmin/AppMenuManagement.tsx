@@ -3,6 +3,7 @@ import { useMenuMarquee } from './useMenuMarquee';
 import { menuRowDrop, moveAppOrder, moveMenuNode, type MenuDrop } from './assemblyOrdering';
 import InspectorTabs from '@/components/PropertyInspector/InspectorTabs';
 import { PropertyGroup, PropertyInspectorHeader } from '@/components/PropertyInspector';
+import { StateBlock } from '@/components/StateBlock';
 import { shellIcon } from '@/components/ShellNavigation';
 import { businessDataDesignPath } from '@/config/navigation';
 import { useShellPreferences } from '@/hooks/useShellPreferences';
@@ -1094,7 +1095,8 @@ export default function AppMenuManagement({ businessData = false, initialFormId 
   if (loadError) return <Alert type="error" showIcon message={loadError} action={<Button onClick={() => setLoadAttempt(value => value + 1)}>重试</Button>} />;
 
   if (!businessData && !selectedApp) {
-    return <Empty description="暂无可管理应用"><Button icon={<PlusOutlined />} onClick={createDraftApp}>新增应用</Button></Empty>;
+    return <StateBlock kind="empty" title="还没有应用" description="先建立应用草稿，再添加菜单和业务表单。"
+      action={<Button type="primary" icon={<PlusOutlined />} onClick={createDraftApp}>创建第一个应用</Button>} />;
   }
 
   return (
@@ -1299,7 +1301,9 @@ function AssemblyWorkspace({
   onSaveMenu: (onSaved: () => void) => void;
   onDeleteMenu: () => void;
 }) {
-  const [propertyTarget, setPropertyTarget] = useState<'app' | 'form' | 'menu'>(businessData ? 'form' : 'menu');
+  const [propertyTarget, setPropertyTarget] = useState<'app' | 'form' | 'menu'>(
+    businessData ? 'form' : selectedAppId < 0 ? 'app' : 'menu',
+  );
   const [editingMenuKey, setEditingMenuKey] = useState<string>();
   useEffect(() => setEditingMenuKey(undefined), [selectedAppId, selectedMenuKey]);
   const menuEditing = Boolean(selectedMenu && (selectedMenu.isDraftEntry || editingMenuKey === selectedMenu.key));

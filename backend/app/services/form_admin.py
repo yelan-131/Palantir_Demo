@@ -225,6 +225,7 @@ async def list_form_permissions(*, form_id: int, db: AsyncSession, user: dict):
 
 async def create_form_permission(*, form_id: int, body: FormPermissionCreate, db: AsyncSession, user: dict):
     from app.models.relational import Form, FormField, FormPermission, Role
+    from app.services.records import change_audit
 
     tenant_id = current_tenant_id(user)
     form = await db.get(Form, form_id)
@@ -242,6 +243,12 @@ async def create_form_permission(*, form_id: int, body: FormPermissionCreate, db
             raise HTTPException(404, "Field not found")
     permission = FormPermission(tenant_id=tenant_id, form_id=form_id, **body.dict())
     db.add(permission)
+    await db.flush()
+    await change_audit(
+        db, action="create_form_permission", resource_type="form", resource_id=form_id,
+        tenant_id=tenant_id, user_id=current_user_id(user),
+        new_values=_permission_payload(permission),
+    )
     await db.commit()
     await db.refresh(permission)
     return {"data": _permission_payload(permission)}
@@ -249,10 +256,14 @@ async def create_form_permission(*, form_id: int, body: FormPermissionCreate, db
 
 async def update_form_permission(*, form_id: int, permission_id: int, body: FormPermissionUpdate, db: AsyncSession, user: dict):
     from app.models.relational import FormField, FormPermission
+    from app.services.records import change_audit
 
     tenant_id = current_tenant_id(user)
-    permission = await db.get(FormPermission, permission_id)
-    if not permission or permission.form_id != form_id or permission.tenant_id != tenant_id:
+    permission = await db.scalar(select(FormPermission).where(
+        FormPermission.id == permission_id, FormPermission.form_id == form_id,
+        FormPermission.tenant_id == tenant_id,
+    ).with_for_update())
+    if permission is None:
         raise HTTPException(404, "Permission not found")
     updates = body.dict(exclude_unset=True)
     if updates.get("field_name"):
@@ -262,8 +273,16 @@ async def update_form_permission(*, form_id: int, permission_id: int, body: Form
         )
         if not existing_field:
             raise HTTPException(404, "Field not found")
+    previous = _permission_payload(permission)
     for key, value in updates.items():
         setattr(permission, key, value)
+    current = _permission_payload(permission)
+    if previous != current:
+        await change_audit(
+            db, action="update_form_permission", resource_type="form", resource_id=form_id,
+            tenant_id=tenant_id, user_id=current_user_id(user),
+            old_values=previous, new_values=current,
+        )
     await db.commit()
     await db.refresh(permission)
     return {"data": _permission_payload(permission)}
@@ -271,12 +290,21 @@ async def update_form_permission(*, form_id: int, permission_id: int, body: Form
 
 async def delete_form_permission(*, form_id: int, permission_id: int, db: AsyncSession, user: dict):
     from app.models.relational import FormPermission
+    from app.services.records import change_audit
 
     tenant_id = current_tenant_id(user)
-    permission = await db.get(FormPermission, permission_id)
-    if not permission or permission.form_id != form_id or permission.tenant_id != tenant_id:
+    permission = await db.scalar(select(FormPermission).where(
+        FormPermission.id == permission_id, FormPermission.form_id == form_id,
+        FormPermission.tenant_id == tenant_id,
+    ).with_for_update())
+    if permission is None:
         raise HTTPException(404, "Permission not found")
     await db.delete(permission)
+    await change_audit(
+        db, action="delete_form_permission", resource_type="form", resource_id=form_id,
+        tenant_id=tenant_id, user_id=current_user_id(user),
+        old_values=_permission_payload(permission),
+    )
     await db.commit()
     return {"ok": True}
 

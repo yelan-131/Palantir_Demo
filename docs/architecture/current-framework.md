@@ -1,6 +1,6 @@
 # 代码框架
 
-更新日期：2026-11-17（对应代码版本 0.3.22 草稿）
+更新日期：2026-12-01（对应代码版本 0.3.22 草稿，页面入口与迁移索引已按 0.3.27 草稿补核）
 
 本文按目录说明代码放在哪里、各模块负责什么。整体架构和运行流程见[系统架构总览](overview.md)。
 
@@ -87,15 +87,15 @@ release.json        发布清单，后端 /api/v1/release/current 读取此文�
 
 ### 2.6 `app/models`
 
-- `relational.py`：全部 99 张关系表的 SQLAlchemy 模型，分组见[数据模型](data-model.md)。
+- `relational.py`：关系表的 SQLAlchemy 模型，分组见[数据模型](data-model.md)。
 - `graph_models.py`：Neo4j 节点标签与关系类型常量。
 
 ### 2.7 迁移、测试与脚本
 
 | 目录 | 内容 |
 | --- | --- |
-| `backend/alembic/versions/` | 45 个迁移文件，`0021` 有两个并行分支，在 `0022` 合并；当前最新为 `0044_component_page_ai_tools` |
-| `backend/tests/` | 110 个 `test_*.py`；`legacy_agent/` 保存旧版规划器的测试 |
+| `backend/alembic/versions/` | Alembic 迁移文件，版本与分支见[迁移历史](data-model.md#5-迁移历史) |
+| `backend/tests/` | `test_*.py` 存放后端用例，`legacy_agent/` 存放旧版 Agent 测试的辅助代码 |
 | `backend/scripts/` | 验收和运维脚本：多用户与审批验收、组件页面填充与校验、PostgreSQL 记录校验、看板 AI 注册表升级、基础数据初始化、料号申请拆分迁移等。多数脚本默认只读或演练（dry-run），只允许连接本机地址 |
 
 ## 3. 前端 `frontend/src`
@@ -126,7 +126,7 @@ release.json        发布清单，后端 /api/v1/release/current 读取此文�
 | `Workflow` | `/workflow` 流程与待办（入口 `index.tsx`；同目录的 `MyApprovals`、`MyApplications`、`WorkflowList`、`DispatchLog` 是未被引用的旧组件） |
 | `Scheduler` | `/scheduler` 日常任务 |
 | `NavigationArea` | `/studio/*`、`/data-center/*`、`/admin/*` 的分发页，按路径渲染下列页面，也提供 `/account-center` |
-| `ComponentPages` | 组件页面画布与属性面板（`/pages/:code`、`/studio/page-design`），以及表单页面入口 `FormPageEntry`（`/dynamic/:slug`、`/program/:programId`） |
+| `ComponentPages` | 组件页面画布与属性面板（`/pages/:code`，菜单的「页面编辑」带 `?edit=1`），以及表单页面入口 `FormPageEntry`（`/dynamic/:slug`、`/program/:programId`） |
 | `FormSettings` | `/studio/business-data/:formId/design` 内编辑录入和流程。角色权限从原权限管理入口打开 |
 | `DynamicPage` | 未启用组件页面时的业务记录列表与表单 |
 | `AppPrograms` | 未启用组件页面时的 `/program/*` 程序页；内部复用 `Dashboard` |

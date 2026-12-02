@@ -1,0 +1,305 @@
+.metric-calculation-summary {
+  min-inline-size: 0;
+  margin: 0;
+  color: var(--mf-text);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.metric-calculation-workspace,
+.metric-calculation-configuration,
+.metric-calculation-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-inline-size: 0;
+}
+
+.metric-calculation-workspace {
+  container: metric-calculation / inline-size;
+  gap: 10px;
+  padding: 10px;
+}
+
+.metric-calculation-configuration {
+  --property-label-width: 72px;
+  --property-row-height: var(--property-control-height);
+  gap: 10px;
+}
+
+.metric-calculation-mode {
+  inline-size: 100%;
+  min-inline-size: 0;
+}
+
+.metric-calculation-mode .ant-segmented-item {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+}
+
+.metric-calculation-mode .ant-segmented-item-label {
+  padding-inline: 4px;
+  font-size: 12px;
+}
+
+.metric-calculation-fields {
+  gap: 8px;
+}
+
+.metric-calculation-fields .property-inspector-row {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.metric-calculation-operand {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+  gap: 6px;
+  align-items: center;
+  color: var(--mf-muted);
+}
+
+.metric-calculation-operand-controls {
+  display: grid;
+  grid-template-columns: minmax(76px, .85fr) minmax(0, 1fr);
+  gap: 6px;
+  min-inline-size: 0;
+}
+
+.metric-calculation-operand-controls > .ant-select {
+  min-inline-size: 0;
+  font-size: 12px;
+}
+
+.metric-calculation-operand-controls > .ant-select-single {
+  height: var(--property-control-height);
+}
+
+.metric-calculation-formula,
+.metric-calculation-shared-formula,
+.metric-calculation-field-option code {
+  font-family: var(--ui-font-mono, monospace);
+}
+
+.metric-calculation-fields .metric-calculation-formula {
+  min-block-size: 66px;
+  padding: 8px 10px;
+  line-height: 1.6;
+}
+
+.metric-calculation-shared-formula {
+  display: block;
+  padding: 8px 10px;
+  color: var(--mf-text);
+  background: var(--mf-panel-soft);
+  border-radius: 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.metric-calculation-field-option {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  overflow-wrap: anywhere;
+}
+
+.metric-calculation-field-option code {
+  color: var(--mf-muted);
+}
+
+.metric-calculation-operators {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  color: var(--mf-muted);
+}
+
+.metric-calculation-operators > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+
+.metric-calculation-operators .ant-btn {
+  min-inline-size: 24px;
+  padding-inline: 0;
+  font-family: var(--ui-font-mono, monospace);
+}
+
+.metric-calculation-expression-editor {
+  display: contents;
+}
+
+.component-metric-trial {
+  display: grid;
+  gap: 10px;
+  min-inline-size: 0;
+  padding: 10px;
+  color: var(--mf-text);
+  overflow-wrap: anywhere;
+}
+
+.component-metric-trial-readout,
+.component-metric-trial-groups li {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.component-metric-trial-readout {
+  align-items: center;
+}
+
+.component-metric-trial-readout > .ant-btn {
+  flex: none;
+}
+
+.component-metric-trial :is(p, ul, dl, dd, h4) {
+  margin: 0;
+}
+
+.component-metric-trial :is(p, dt),
+.component-metric-trial-scope {
+  color: var(--mf-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.component-metric-trial-value {
+  display: block;
+  font-size: var(--ui-text-title-size, 26px);
+  line-height: 1.25;
+  font-weight: 600;
+}
+
+.component-metric-trial-details {
+  border-block-start: 1px solid var(--mf-border);
+}
+
+.component-metric-trial-details > summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 6px;
+  min-block-size: 26px;
+  margin-block-start: 4px;
+  border-radius: 4px;
+  list-style: none;
+  color: var(--mf-primary-strong);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.component-metric-trial-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.component-metric-trial-details[open] > summary > .anticon {
+  transform: rotate(180deg);
+}
+
+.component-metric-trial-detail-content {
+  display: grid;
+  gap: 10px;
+  padding-block: 6px 2px;
+}
+
+.component-metric-trial-details:not([open]) > .component-metric-trial-detail-content {
+  display: none;
+}
+
+.component-metric-trial-breakdown {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(66px, 1fr));
+  gap: 6px 12px;
+}
+
+.component-metric-trial-breakdown dd {
+  margin-block-start: 2px;
+  font-weight: 600;
+}
+
+.component-metric-trial h4 {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.component-metric-trial-scope-settings,
+.component-metric-trial-groups {
+  display: grid;
+  gap: 4px;
+}
+
+.component-metric-trial-conditions {
+  padding-inline-start: 16px;
+  color: var(--mf-muted);
+}
+
+.component-metric-trial-groups ul {
+  padding: 0;
+  list-style: none;
+}
+
+.component-metric-trial-groups li {
+  align-items: baseline;
+  padding-block: 2px;
+}
+
+.component-metric-trial-groups li strong {
+  text-align: end;
+}
+
+.component-metric-trial-scope-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-inline-size: 100%;
+  min-block-size: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--mf-primary-strong);
+  font: inherit;
+  font-weight: 600;
+  text-align: start;
+  cursor: pointer;
+}
+
+.component-metric-trial-scope-action .anticon {
+  flex: none;
+}
+
+.component-metric-trial-scope-action:disabled {
+  color: var(--mf-muted);
+  cursor: not-allowed;
+}
+
+.component-metric-trial-details > summary:hover > span:first-child,
+.component-metric-trial-scope-action:not(:disabled):hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.component-metric-trial-details > summary:focus-visible,
+.component-metric-trial-scope-action:focus-visible {
+  outline: 2px solid var(--mf-primary);
+  outline-offset: 2px;
+}
+
+@container metric-calculation (max-width: 215px) {
+  .metric-calculation-operand-controls {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .metric-calculation-operand {
+    align-items: start;
+  }
+
+  .metric-calculation-operand > span {
+    padding-block-start: 4px;
+  }
+}

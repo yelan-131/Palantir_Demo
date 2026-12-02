@@ -2,7 +2,8 @@ import type {ComponentPresentation} from './presentation';
 import type {FilterSettings, ListSettings, ToolbarGroup} from './businessComponents';
 import type {StructuredFilter} from './filterControls';
 import type {AnalyticsWidgetAppearance} from '../AppPrograms/analyticsWidgetAppearance';
-export type WidgetType = 'record-list' | 'record-filter' | 'metric' | 'chart' | 'workspace';
+import type {WidgetType} from './widgetRegistry';
+export type {WidgetType} from './widgetRegistry';
 export const heightPercentStops = [25, 33, 50, 75, 100] as const;
 export interface PageWidget {
   id: string;
@@ -33,6 +34,9 @@ export interface PageWidget {
   interaction?: 'filter' | 'none' | 'drilldown' | 'navigate';
   chartType?: 'bar' | 'line' | 'pie' | 'rank-table';
   format?: 'number' | 'percent' | 'currency' | 'duration';
+  decimalPlaces?: number | null;
+  percentDisplay?: 'number' | 'progress';
+  percentTarget?: number | null;
   unit?: string;
   threshold?: string;
   appearance?: AnalyticsWidgetAppearance;

@@ -20,6 +20,7 @@ PUBLIC_ROUTES = {
     ("GET", "/api/v1/release/current"),
     ("GET", "/api/v1/productization/readiness"),
     ("POST", "/api/v1/auth/login"),
+    ("POST", "/api/v1/auth/invite/preview"),
     ("POST", "/api/v1/auth/invite/accept"),
     ("GET", "/api/v1/auth/oidc/config"),
     ("POST", "/api/v1/auth/oidc/login-url"),

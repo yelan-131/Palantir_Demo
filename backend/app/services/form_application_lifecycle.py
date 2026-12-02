@@ -62,14 +62,14 @@ async def events(db, form, record_id):
         .order_by(AuditLog.id))).all()
 
 
-async def audit(db, form, record_id, user, action, **detail):
+async def audit(db, form, record_id, user, action, *, parent_event_id=None, **detail):
     uid = current_user_id(user)
     actor = await db.scalar(select(User).where(User.id == uid, User.tenant_id == form.tenant_id))
     detail.update(action=action, actor_id=uid, actor_name=(actor.display_name or actor.username) if actor else str(uid),
         created_at=datetime.now(timezone.utc).isoformat())
     db.add(AuditLog(tenant_id=form.tenant_id, user_id=uid, action=action,
         resource_type=f'form_application:{form.id}', resource_id=record_id,
-        new_values=json.dumps(detail, ensure_ascii=False)))
+        parent_event_id=parent_event_id, new_values=json.dumps(detail, ensure_ascii=False)))
     await db.flush()
 
 

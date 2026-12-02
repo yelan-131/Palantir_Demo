@@ -3,10 +3,12 @@ import { isAxiosError } from 'axios';
 import { flushSync } from 'react-dom';
 import { LockKeyhole, ShieldCheck, UserRound } from 'lucide-react';
 import { Icon } from '@/components/Icon';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useEffect, useRef, useState } from 'react';
 import { authLoginWithMfa, getOidcLoginUrl } from '@/services/api';
 import { useAuthStore } from '@/stores/authStore';
+import LoginBrand from './Brand';
+import { tenantAuthPath } from './links';
 import './style.css';
 
 const platformIntroductions = [
@@ -44,10 +46,12 @@ export default function LoginPage() {
   const introductionTabs = useRef<(HTMLButtonElement | null)[]>([]);
   const introduction = platformIntroductions[introductionIndex];
   const [mfaOpen, setMfaOpen] = useState(false);
-  const [mfaPending, setMfaPending] = useState<{ username: string; password: string } | null>(null);
+  const [mfaPending, setMfaPending] = useState<{ username: string; password: string; tenantSlug?: string } | null>(null);
   const [loginForm] = Form.useForm();
   const [mfaForm] = Form.useForm();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const tenantSlug = searchParams.get('tenant')?.trim().toLowerCase() || undefined;
   const login = useAuthStore((s) => s.login);
   const [entering, setEntering] = useState(false);
   const navigationTimer = useRef<number | null>(null);
@@ -57,11 +61,16 @@ export default function LoginPage() {
     if (navigationTimer.current !== null) window.clearTimeout(navigationTimer.current);
   }, []);
 
-  const enterWorkspace = (token: string, user: Parameters<typeof login>[1]) => {
+  const completeLogin = (token: string, user: Parameters<typeof login>[1], requiresPasswordChange?: boolean) => {
+    if (requiresPasswordChange ?? user.force_password_change) {
+      login(token, user, requiresPasswordChange);
+      navigate('/change-password', { replace: true });
+      return;
+    }
     setEntering(true);
     const commit = (native: boolean) => {
       flushSync(() => {
-        login(token, user);
+        login(token, user, requiresPasswordChange);
         navigate('/', { replace: true, state: { loginArrival: !native } });
       });
     };
@@ -127,18 +136,26 @@ export default function LoginPage() {
     setLoginError('');
     setLoading(true);
     try {
-      const res = await authLoginWithMfa(values.username, values.password);
+      const res = await authLoginWithMfa(values.username, values.password, undefined, tenantSlug);
       const data = res.data;
       if (data.requires_mfa || data.mfa_required) {
-        setMfaPending(values);
+        setMfaPending({ ...values, tenantSlug });
         setMfaOpen(true);
         message.info('请输入 MFA 验证码');
         return;
       }
-      enterWorkspace(data.token, data.user);
+      completeLogin(data.token, data.user, data.requires_password_change);
     } catch (error) {
       const status = isAxiosError(error) ? error.response?.status : undefined;
-      setLoginError(status === 401 ? '账号或密码不正确，请检查后重试。' : status === 429 ? '尝试次数过多，请稍后重试。' : status === 403 ? '当前账号无法登录，请联系组织管理员。' : '暂时无法登录，请检查网络或稍后重试。');
+      const loginErrors: Record<number, string> = {
+        401: '账号或密码不正确，请检查后重试。',
+        403: '当前账号或工作空间无法登录，请联系管理员。',
+        404: tenantSlug ? '此工作空间的登录链接无效，请联系管理员。' : '无法根据邮箱找到工作空间，请使用管理员提供的专属登录链接。',
+        409: '无法根据邮箱确认工作空间，请使用管理员提供的专属登录链接。',
+        423: '账号已锁定，请稍后重试或联系管理员。',
+        429: '尝试次数过多，请稍后重试。',
+      };
+      setLoginError((status && loginErrors[status]) || '暂时无法登录，请检查网络或稍后重试。');
     } finally {
       setLoading(false);
     }
@@ -149,11 +166,11 @@ export default function LoginPage() {
     const values = await mfaForm.validateFields();
     setLoading(true);
     try {
-      const res = await authLoginWithMfa(mfaPending.username, mfaPending.password, values.code);
+      const res = await authLoginWithMfa(mfaPending.username, mfaPending.password, values.code, mfaPending.tenantSlug);
       const data = res.data;
       setMfaOpen(false);
       setMfaPending(null);
-      enterWorkspace(data.token, data.user);
+      completeLogin(data.token, data.user, data.requires_password_change);
     } catch {
       message.error('MFA 验证失败');
       clearMfaPending();
@@ -167,7 +184,7 @@ export default function LoginPage() {
     setSsoLoading(true);
     try {
       const username = String(loginForm.getFieldValue('username') || '').trim();
-      const res = await getOidcLoginUrl(`${window.location.origin}/login`, { loginHint: username || undefined });
+      const res = await getOidcLoginUrl(`${window.location.origin}/login`, { tenantSlug, loginHint: username || undefined });
       if (res.data?.url) {
         window.location.href = res.data.url;
         return;
@@ -183,7 +200,7 @@ export default function LoginPage() {
   return (
     <main className={`technology-login${entering ? ' is-entering-workspace' : ''}`} aria-busy={entering} data-transition-mode={nativeTransition ? 'snapshot' : 'fade'}>
       <section className="technology-login-intro" aria-label="平台介绍">
-        <div className="technology-login-brand"><span className="technology-login-brand-mark" aria-hidden="true">MF</span><strong>ManuFoundry</strong><span>制造数智平台</span></div>
+        <LoginBrand />
         <div className="technology-login-description">
           <span className="technology-login-kicker"><i /> 制造业数据工作空间</span>
           <Typography.Title level={1}>连接制造现场<br /><em>让数据驱动协作</em></Typography.Title>
@@ -239,7 +256,11 @@ export default function LoginPage() {
         <div className="technology-login-form">
           <div className="technology-login-form-head">
             <Typography.Title level={2}>登录你的工作空间</Typography.Title>
-            <Typography.Text type="secondary">使用组织账号登录，继续你的工作</Typography.Text>
+            {tenantSlug ? (
+              <Typography.Text type="secondary" className="technology-login-tenant">工作空间标识 <strong>{tenantSlug}</strong></Typography.Text>
+            ) : (
+              <Typography.Text type="secondary">使用组织账号登录，继续你的工作</Typography.Text>
+            )}
           </div>
 
         <Form
@@ -255,7 +276,10 @@ export default function LoginPage() {
           <Form.Item name="password" label="密码" rules={[{ required: true, message: '请输入密码' }]}>
             <Input.Password prefix={<Icon icon={LockKeyhole} />} placeholder="请输入密码" autoComplete="current-password" />
           </Form.Item>
-          <div className="technology-login-help"><Button type="link" onClick={() => setHelpOpen(true)}>无法登录？联系管理员</Button></div>
+          <div className="technology-login-help">
+            <Link to={tenantAuthPath('/password-reset', tenantSlug)}>忘记密码</Link>
+            <Button type="link" onClick={() => setHelpOpen(true)}>无法登录？联系管理员</Button>
+          </div>
           {loginError && <Alert className="technology-login-error" type="error" showIcon message={loginError} role="alert" />}
           <Button type="primary" htmlType="submit" loading={loading} disabled={ssoLoading} block className="technology-login-submit">
             {loading ? '正在登录…' : '登录'}
@@ -271,7 +295,7 @@ export default function LoginPage() {
         </div>
       </section>
       <Modal title="登录帮助" open={helpOpen} onCancel={() => setHelpOpen(false)} footer={<Button type="primary" onClick={() => setHelpOpen(false)}>知道了</Button>}>
-        <Typography.Paragraph>忘记密码、尚未获得账号或账号无法登录时，请通过组织内部通讯录或 IT 服务渠道联系平台管理员，申请重置密码或确认账号权限。</Typography.Paragraph>
+        <Typography.Paragraph>尚未获得账号或账号无法登录时，请通过组织内部通讯录或 IT 服务渠道联系管理员，确认账号权限和工作空间登录链接。</Typography.Paragraph>
         <Typography.Paragraph>使用企业 SSO 的用户，请确认组织已开通该方式，并使用企业身份账号登录。</Typography.Paragraph>
       </Modal>
       <Modal title="MFA 验证" open={mfaOpen} onOk={submitMfa} onCancel={clearMfaPending} confirmLoading={loading}>

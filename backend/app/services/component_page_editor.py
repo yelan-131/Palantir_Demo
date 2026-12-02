@@ -12,7 +12,7 @@ from app.core.permissions import get_user_role_ids, allowed_form_fields
 from app.models.relational import ComponentPage, ComponentPageVersion, OrgUnit, UserOrgMembership
 from app.services.records import runtime_fields, change_audit
 from app.services.analytics_data import load_data
-from app.services.component_page_definitions import PageDefinition, analytics_design, bound_host, check_audience, check_host, find_page, published, source_definitions, source_form, validate_draft_sources, validate_publish
+from app.services.component_page_definitions import PageDefinition, analytics_design, bound_host, check_audience, check_host, find_page, published, source_definitions, source_form, validate_draft_sources, validate_publish, widget_source_id
 
 
 class PageWrite(BaseModel):
@@ -147,14 +147,53 @@ def invalid_runtime_query(message: str) -> HTTPException:
     return coded_error(422, 'COMPONENT_QUERY_INVALID', message)
 
 
-async def runtime_data(db, user, page, definition, filters, widget_filters=None, filter_queries=None, chart_values=None):
+def calculation_preview_scope(definition: PageDefinition, query: RuntimeQuery, widget_id: str) -> tuple[PageDefinition, RuntimeQuery]:
+    target = next((widget for widget in definition.widgets if widget.id == widget_id and widget.type in {'metric', 'chart'}), None)
+    if target is None:
+        raise invalid_runtime_query('指标试算目标无效')
+
+    source_id = widget_source_id(definition, target)
+    widgets = [target.model_copy(update={'targetWidgetIds': []})]
+    filter_queries, chart_values = {}, {}
+    for widget in definition.widgets:
+        if widget.id == widget_id or widget_id not in widget.targetWidgetIds or widget_source_id(definition, widget) != source_id:
+            continue
+        if widget.type == 'record-filter':
+            if widget.id in query.filter_queries:
+                filter_queries[widget.id] = query.filter_queries[widget.id]
+            elif widget.filterSettings.schemes is not None or not widget.filterSettings.requiredFields:
+                continue
+            widgets.append(widget.model_copy(update={'targetWidgetIds': [widget_id]}))
+        elif widget.type == 'chart' and widget.interaction == 'filter' and widget.id in query.chart_values:
+            # Validate the chart's linkage and dimension without involving its own metric.
+            widgets.append(widget.model_copy(update={'targetWidgetIds': [widget_id], 'aggregate': 'count',
+                'measure': None, 'expression': None, 'sharedMetricId': None, 'sharedMetricVersion': None, 'sharedFields': []}))
+            chart_values[widget.id] = query.chart_values[widget.id]
+
+    follows_global_filters = source_id == definition.sourceFormId
+    scoped_definition = definition.model_copy(update={
+        'widgets': widgets, 'filterFields': definition.filterFields if follows_global_filters else [],
+    })
+    scoped_query = RuntimeQuery(
+        filters=query.filters if follows_global_filters else {},
+        widget_filters={widget_id: query.widget_filters[widget_id]} if widget_id in query.widget_filters else {},
+        filter_queries=filter_queries, chart_values=chart_values)
+    return scoped_definition, scoped_query
+
+
+async def runtime_data(db, user, page, definition, filters, widget_filters=None, filter_queries=None, chart_values=None,
+                       *, calculation_widget_id=None):
     widget_filters = widget_filters or {}
     statistical_ids = {w.id for w in definition.widgets if w.type in {'metric', 'chart'}}
     if set(widget_filters) - statistical_ids:
         raise invalid_runtime_query('组件筛选目标无效')
+    if calculation_widget_id is not None and calculation_widget_id not in statistical_ids:
+        raise invalid_runtime_query('指标试算目标无效')
     if set(filters) - set(definition.filterFields):
         raise invalid_runtime_query('筛选字段未配置')
     record_queries = linked_record_queries(definition, filter_queries or {}, chart_values or {})
+    if calculation_widget_id is not None:
+        definition = definition.model_copy(update={'widgets': [widget for widget in definition.widgets if widget.id == calculation_widget_id]})
     groups = source_definitions(definition)
     result = {'widgets': {}, 'metricValues': {}, 'filterOptions': {}, 'errors': [],
               'widgetErrors': {}, 'datasetSources': {}, 'fieldLabels': {}}
@@ -164,7 +203,8 @@ async def runtime_data(db, user, page, definition, filters, widget_filters=None,
             data = await runtime_source_data(db, user, page, group,
                 filters if group.sourceFormId == definition.sourceFormId else {},
                 {key: value for key, value in widget_filters.items() if key in ids},
-                {key: value for key, value in record_queries.items() if key in ids})
+                {key: value for key, value in record_queries.items() if key in ids},
+                calculation_widget_id=calculation_widget_id if calculation_widget_id in ids else None)
         except HTTPException as exc:
             # Keep the legacy single-source response; isolate unavailable sources on mixed pages.
             if len(groups) == 1 or exc.status_code not in {403, 404}:
@@ -189,7 +229,8 @@ async def runtime_data(db, user, page, definition, filters, widget_filters=None,
     return result
 
 
-async def runtime_source_data(db, user, page, definition, filters, widget_filters=None, record_queries=None):
+async def runtime_source_data(db, user, page, definition, filters, widget_filters=None, record_queries=None, *,
+                              calculation_widget_id=None):
     widget_filters = widget_filters or {}
     statistical_ids = {w.id for w in definition.widgets if w.type in {'chart', 'metric'}}
     if set(widget_filters) - statistical_ids or any(len(value) > 2000 for conditions in widget_filters.values() for value in conditions.values()):
@@ -204,7 +245,9 @@ async def runtime_source_data(db, user, page, definition, filters, widget_filter
             raise HTTPException(403, '无权查看页面筛选字段')
         from app.services.plain_aggregates import distinct_values
         return {'filterOptions': await distinct_values(db, user, form, list(definition.filterFields)), 'errors': []}
-    return await load_data(db, page.tenant_id, form, analytics_design(definition), user=user, filters=filters, widget_filters=widget_filters, widget_record_queries=record_queries)
+    return await load_data(db, page.tenant_id, form, analytics_design(definition), user=user, filters=filters,
+                           widget_filters=widget_filters, widget_record_queries=record_queries,
+                           calculation_widget_id=calculation_widget_id, component_scoped=True)
 
 
 def linked_record_queries(definition, filter_queries, chart_values):

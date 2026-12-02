@@ -1,15 +1,15 @@
 # 数据模型
 
-更新日期：2026-11-17（对应代码版本 0.3.22 草稿，迁移最新为 `0044_component_page_ai_tools`）
+更新日期：2026-12-01（表结构、迁移和页面装配流程核对至 0.3.27 草稿）
 
-以代码为准：`backend/app/models/relational.py`（99 张表）、`backend/app/models/graph_models.py`（Neo4j 标签）、`backend/alembic/versions/`（45 个迁移）、`backend/app/services/form_engine/`（表单物理表）。
+关系表定义见 `backend/app/models/relational.py`，Neo4j 标签见 `backend/app/models/graph_models.py`，数据库迁移见 `backend/alembic/versions/`，表单物理表由 `backend/app/services/form_engine/` 管理。
 
 ## 1. 存储组成
 
 | 存储 | 内容 |
 | --- | --- |
-| PostgreSQL（或本地 SQLite） | 下文列出的 99 张 ORM 表，以及表单物理表 |
-| 表单物理表 | 物理存储表单的业务数据，表名 `business_<编码>`；新建表单带租户前缀 `t<租户ID>_business_<编码>`；分析类表单使用 `analysis_` 前缀 |
+| PostgreSQL（或本地 SQLite） | 下文列出的 105 张 ORM 表，以及按需创建的表单物理表 |
+| 表单物理表 | 物理存储表单的业务数据。新表命名为 `t<租户ID>_business_<编码>` 或 `t<租户ID>_analysis_<编码>`，历史表可沿用无租户前缀的 `business_<编码>` 或 `analysis_<编码>` |
 | Neo4j | 制造业对象图，可由种子数据或同步接口重建 |
 | 文件目录 | 表单附件（`FORM_FILE_STORAGE_DIR`）、知识资产（`KNOWLEDGE_STORAGE_DIR`） |
 
@@ -34,7 +34,7 @@
 | 表 | 用途 |
 | --- | --- |
 | `tenants` | 租户；`status` 为 `active` 才能登录；`config`、`limits` 为 JSON。租户 1 是平台租户 |
-| `tenant_domains`、`tenant_invites`、`tenant_exports` | 租户域名、邀请、脱敏导出任务 |
+| `tenant_domains`、`tenant_invites`、`tenant_exports` | 租户域名、邀请及邮件投递结果、脱敏导出任务 |
 | `users` | 账号；包含锁定、强制改密、MFA、单点登录标识等字段 |
 | `org_units`、`user_org_memberships` | 组织树与成员，作为数据范围权限的依据 |
 | `roles`、`user_roles` | 角色与用户角色 |
@@ -46,7 +46,7 @@
 
 | 表 | 用途 |
 | --- | --- |
-| `applications` | 应用：编码、图标、默认入口 `default_route`、状态、是否置顶 |
+| `applications` | 应用：编码、发布后的编码锁 `code_locked`、访问权限组 `access_groups`、默认入口 `default_route`、状态、图标和置顶设置 |
 | `application_roles`、`application_menus` | 应用可见角色、旧版应用菜单 |
 | `application_menu_nodes` | 应用菜单树：节点类型、关联表单 `form_id` 或路由、是否默认入口、排序、`config`（权限等） |
 | `application_forms` | 应用与表单的绑定 |
@@ -92,17 +92,18 @@
 | `audit_logs` | 审计日志（登录、权限变更、业务记录写入等） |
 | `system_settings` | 键值形式的平台设置，例如 AI 设置 |
 
-### 2.8 数据集成与语义资产（13）
+### 2.8 数据集成与语义资产（19）
 
 | 表 | 用途 |
 | --- | --- |
-| `data_sources`、`data_source_metadata`、`data_source_sync_status` | 外部数据源、扫描得到的元数据、同步状态 |
-| `pipelines`、`pipeline_runs` | 数据管道与运行记录 |
+| `data_sources`、`data_source_metadata`、`data_source_sync_status` | 外部数据源、扫描得到的元数据和样例、元数据扫描状态 |
+| `pipelines`、`pipeline_runs` | 同步管线配置与模拟运行记录 |
+| `mapped_form_sync_bindings` | 保存 PostgreSQL 来源连接、来源表、对象编码和目标表单；同一租户下该组合唯一 |
+| `mapped_form_sync_runs` | 同步绑定的执行回执，记录执行人、可选来源主键、起止时间、状态、读入和写入计数及错误信息 |
 | `ontology_objects`、`ontology_fields`、`ontology_relations` | 本体对象、字段、关系 |
 | `ontology_object_sources`、`ontology_source_properties` | 对象的记录来源表单（一个对象可有多个来源，记录取并集）、业务主键与属性到表单字段的映射 |
 | `ontology_relation_rules` | 关系的实例匹配规则，目前为 `property_match`（来源对象属性值等于目标对象主键） |
-| `ontology_object_sources`、`ontology_source_properties` | 对象的记录来源表单（一个对象可有多个来源，记录取并集）、业务主键与属性到表单字段的映射 |
-| `ontology_relation_rules` | 关系的实例匹配规则，目前为 `property_match`（来源对象属性值等于目标对象主键） |
+| `ontology_record_metadata` | 按租户、对象、来源表单和记录 ID 保存对象记录的标签、自定义属性、属性显示名称、隐藏设置和独立 Markdown 笔记。读取时以来源记录的创建时间核对记录身份 |
 | `ontology_mappings`、`ontology_mapping_layouts` | 数据资产到本体的映射及映射画布布局 |
 | `ontology_candidates` | 由元数据或 AI 生成、待审核的本体候选 |
 | `ontology_versions`、`ontology_publish_logs` | 本体发布版本与发布日志 |
@@ -147,15 +148,16 @@
 
 | 步骤 | 写入 |
 | --- | --- |
-| 创建应用 | `applications` |
-| 在应用下创建表单 | `forms`、`application_forms`、默认的 `form_layouts` 与 `form_actions`；物理表单同时建表 |
+| 保存应用草稿 | `applications`；配置访问权限时同步写入 `application_roles` |
+| 保存业务表单草稿 | `forms`、默认的 `form_layouts` 与 `form_actions`；物理表单同时建表。显式传入应用关联时写入 `application_forms` |
 | 添加字段 | `form_fields`；物理表单同时加列（校验字段名、类型和启用字段数量上限） |
 | 配置页面、按钮、权限、审批 | `form_layouts`、`form_actions`、`form_permissions`、`workflow_bindings` |
-| 装配菜单 | `application_forms`、`application_menu_nodes` |
-| 发布 | `form_versions`（由 `services/form_versions.py` 校验后保存快照） |
+| 发布表单 | `form_versions`（由 `services/form_versions.py` 校验后保存快照） |
+| 保存新菜单 | `application_menu_nodes` 与自动创建的 `component_pages` 草稿。页面组件引用来源表单时，引用保存在页面定义中 |
+| 发布页面 | `component_page_versions`，并更新 `component_pages.published_version` |
 | 录入业务数据 | `dynamic_records.data` 或表单物理表 |
 
-运行时，应用菜单优先读取 `application_menu_nodes`，表单菜单指向前端 `/dynamic/<表单 ID 或编码>`。该页面按最新发布快照渲染字段；表单从未发布时，退回读取字段元数据。
+运行时，应用菜单优先读取 `application_menu_nodes`。组件页面菜单指向 `/pages/<页面编码>`，发布后进入应用导航；兼容的直接表单菜单可指向 `/dynamic/<表单 ID 或编码>`。菜单可见性和记录访问规则见[应用与应用菜单](low-code/applications.md)。
 
 ## 4. Neo4j 图模型
 
@@ -167,7 +169,7 @@
 
 ## 5. 迁移历史
 
-`0001_initial` 用**当前**模型执行 `create_all`：已有数据库是当年逐个迁移升级上来的，全新数据库则在第一步就建出全部表，后续迁移会跳过已存在的对象。`0021` 有两个并行迁移，在 `0022` 合并。
+当前草稿包含 53 个 Alembic 迁移，唯一迁移头为 `0052_tenant_invite_delivery`。`0021` 有两个并行迁移，在 `0022` 合并。全新数据库在 `0001_initial` 中用当前 ORM 模型执行 `create_all`。后续迁移须兼容已存在的表、列和索引，继续执行数据回填、种子安装等步骤。
 
 | 迁移 | 内容 |
 | --- | --- |
@@ -188,6 +190,12 @@
 | `0038_analytics_shared_metrics` | 共享指标库 |
 | `0039_component_pages` | 组件页面 |
 | `0040`–`0044` | 组件画布 AI 工具、内置技能创建器、注册表按租户隔离、应用菜单 AI 工具、组件页面 AI 工具 |
+| `0045_user_contact_details` | 为数据库中的 `users` 增加 `phone` 列，将 `avatar_url` 列转换为 `Text` |
+| `0046_application_code_lock`、`0047_application_access_groups` | 应用编码锁及历史状态回填、应用访问权限组 |
+| `0048_application_workspace_ai`、`0049_workflow_design_ai` | 安装应用工作区与流程设计的内置 AI 技能及工具 |
+| `0050_mapped_form_sync` | 映射同步绑定和执行回执 |
+| `0051_ontology_record_metadata` | 对象记录元数据 |
+| `0052_tenant_invite_delivery` | 为租户邀请增加可空的 `email_delivered`，记录邮件投递结果 |
 
 新增迁移的规则见[后端开发指南](../development/backend.md#6-数据库与迁移)。
 

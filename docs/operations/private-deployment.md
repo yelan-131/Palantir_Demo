@@ -1,6 +1,6 @@
 # 私有化部署
 
-更新日期：2026-11-17（对应代码版本 0.3.22 草稿）
+更新日期：2026-12-01（对应代码版本 0.3.27 草稿，核对安装、迁移、诊断与回滚命令）
 
 本文面向在客户或私有环境中安装、升级和回滚 ManuFoundry 的运维人员，覆盖预构建镜像的在线安装、离线安装、部署诊断、备份与回滚。开发环境和当前生产服务器的 Compose 用法见[部署](deployment.md)。
 
@@ -14,11 +14,11 @@
 
 当前版本不提供 Kubernetes 部署和集群高可用。
 
-一次部署包含四个容器：`manufoundry-postgres`（PostgreSQL 16）、`manufoundry-neo4j`（Neo4j 5 社区版，含 APOC）、`manufoundry-backend` 和 `manufoundry-frontend`。PostgreSQL、Neo4j 和后端端口只绑定到 `127.0.0.1`，对外只暴露前端端口（`FRONTEND_PORT`，默认 80）。数据保存在三个命名卷中：`postgres_data`、`neo4j_data` 和表单附件卷 `form_files`。
+一次部署包含 `manufoundry-postgres`（PostgreSQL 16）、`manufoundry-neo4j`（Neo4j 5 社区版，配置启动时加载 APOC）、`manufoundry-backend` 和 `manufoundry-frontend`。PostgreSQL、Neo4j 和后端的宿主端口只绑定到 `127.0.0.1`。前端发布 `FRONTEND_PORT`（默认 80），转发到容器端口 80。默认持久化卷保存 PostgreSQL、Neo4j 和表单附件。知识库上传文件的独立备份见第 7 节。
 
 ## 2. 所需文件
 
-部署主机上需要以下文件（保持仓库中的相对目录结构，脚本按此定位）：
+部署主机需要 Docker、`docker compose` 和可用 `python` 命令启动的 Python 3。以下文件须保留仓库中的相对路径。本文的命令从这些文件所在目录的根目录执行。
 
 | 文件 | 用途 |
 | --- | --- |
@@ -43,81 +43,99 @@
 | `CORS_ORIGINS` | 明确列出的前端来源，JSON 数组格式，不能包含 `*` |
 | `SECRET_KEY` | JWT 签名密钥，至少 32 个字符，不能是模板占位值 |
 | `POSTGRES_PASSWORD`、`NEO4J_PASSWORD` | 数据库密码 |
-| `SMTP_HOST` 等 `SMTP_*` | 邮件服务，用于邀请和密码重置 |
+| `SMTP_HOST` 等 `SMTP_*` | 后端容器可访问的邮件服务，用于邀请和密码重置 |
 | `FRONTEND_PORT`、`BACKEND_PORT` | 前端对外端口和后端本机端口 |
 | `GHCR_USERNAME`、`GHCR_TOKEN` | 可选，仅在线安装且镜像为私有时需要 |
 
 除上表外，还有两项要求需要特别注意：
 
-- **`SMTP_HOST` 必须填写。** 后端镜像以 `APP_MODE=production` 运行，启动时会检查 `SECRET_KEY`、`CORS_ORIGINS` 和 `SMTP_HOST`（见 `backend/app/config.py` 中的 `validate_runtime`）。模板中 `SMTP_HOST` 为空，`scripts/doctor.py` 也不检查这一项；不填写时后端进程会在启动时退出，表现为后端容器反复重启、健康检查失败。
-- **全新安装需要 `PALANTIR_SEED_ADMIN_PASSWORD`。** 首次对空库执行迁移时，迁移 `0010` 会创建 `admin` 账号，并从该环境变量读取初始密码；变量缺失时迁移报错退出。这个变量不在 `.env.private.example` 中，release compose 也不会把它传给后端容器，因此需要按第 4 节的方式在执行迁移时单独提供。请使用强密码，并通过安全渠道交给客户管理员。
+- **`SMTP_HOST` 必须填写。** 后端镜像以 `APP_MODE=production` 运行，启动时会校验 `SECRET_KEY`、`CORS_ORIGINS` 和 `SMTP_HOST`。环境变量模板将 `SMTP_HOST` 留空，`doctor.py` 的静态检查也不会发现该项缺失。未填写时后端进程会退出。
+- **全新安装需要 `PALANTIR_SEED_ADMIN_PASSWORD`。** 迁移 `0010` 创建缺失的 `admin` 账号时从该环境变量读取初始密码。release Compose 未转发该变量，因此按第 4 节在一次性迁移容器中单独传入。
 
-可选变量 `PALANTIR_SEED_DEMO_PASSWORD` 只在迁移 `0011` 中用于创建演示账号；生产环境通常不设置它，此时迁移只输出警告并跳过演示账号。私有化部署也不会导入制造业演示数据（未设置 `ENABLE_MANUFACTURING_DEMO_SEED`），安装后是一个空的租户。
+默认部署跳过演示账号和制造业演示业务数据。空租户可以在「应用与菜单」点击「创建第一个应用」。[业务表单配置指南](../guides/low-code/business-form-guide.md#91-创建应用和菜单页面)
 
-AI 相关变量中，release compose 只向后端传入 `AI_PROVIDER`、`AI_BASE_URL`、`OPENAI_API_KEY` 和 `OPENAI_MODEL`。模板默认的 `AI_PROVIDER=mock` 不在后端支持的提供方列表中，会按 `glm` 处理；没有提供密钥时 AI 功能不可用。更直接的做法是部署完成后，由管理员在“后台设置 → AI 与平台设置”中配置模型服务。
+release Compose 向后端传入 `AI_PROVIDER`、`AI_BASE_URL`、`OPENAI_API_KEY` 和 `OPENAI_MODEL`。后端会将模板的默认提供方 `mock` 回退为 `glm`。要使用 AI 模型，在部署后通过「后台设置 → AI 与平台设置」或受支持的环境配置提供模型服务和凭据。
 
 ## 4. 在线安装
 
-1. 准备 `.env`（见第 3 节）。
-2. 运行部署脚本。
+### 首次安装与空库迁移
 
-   Linux：
+准备第 3 节的 `.env`。使用私有镜像时先登录相应镜像仓库。在线安装执行下面三条命令，待 PostgreSQL 和 Neo4j 健康后再迁移。此前 Docker 主机上已导入全部镜像的离线安装，按第 5 节启动数据库后直接执行迁移。
 
-   ```bash
-   cp .env.private.example .env
-   vim .env
-   ./scripts/deploy-private.sh
-   ```
+```bash
+python scripts/doctor.py --env .env --compose docker/docker-compose.release.yml --skip-runtime
+docker compose --env-file .env -f docker/docker-compose.release.yml pull backend frontend
+docker compose --env-file .env -f docker/docker-compose.release.yml up -d --wait postgres neo4j
+```
 
-   Windows PowerShell：
+Linux Bash 中读取密码并启动一次性迁移容器。
 
-   ```powershell
-   Copy-Item .env.private.example .env
-   notepad .env
-   .\scripts\deploy-private.ps1
-   ```
+```bash
+(
+  printf '初始管理员密码: ' >&2
+  IFS= read -rs PALANTIR_SEED_ADMIN_PASSWORD
+  printf '\n' >&2
+  export PALANTIR_SEED_ADMIN_PASSWORD
+  docker compose --env-file .env -f docker/docker-compose.release.yml \
+    run --rm --no-deps --pull never -e PALANTIR_SEED_ADMIN_PASSWORD backend alembic upgrade head
+)
+```
 
-   bash 脚本支持 `--env <文件>` 和 `--compose <文件>`；PowerShell 脚本对应 `-EnvFile` 和 `-ComposeFile`。
+Windows PowerShell 使用相同的 Compose 服务。
 
-3. 如果这是对空数据库的首次安装，脚本会在迁移步骤失败（原因见第 3 节）。此时容器已经启动，在主机上手动执行迁移并传入初始管理员密码：
+```powershell
+$adminPassword = Read-Host '初始管理员密码' -AsSecureString
+$env:PALANTIR_SEED_ADMIN_PASSWORD = [Net.NetworkCredential]::new('', $adminPassword).Password
+try {
+  docker compose --env-file .env -f docker/docker-compose.release.yml run --rm --no-deps --pull never -e PALANTIR_SEED_ADMIN_PASSWORD backend alembic upgrade head
+  if ($LASTEXITCODE -ne 0) { throw '数据库迁移失败' }
+} finally {
+  Remove-Item Env:PALANTIR_SEED_ADMIN_PASSWORD -ErrorAction SilentlyContinue
+}
+```
 
-   ```bash
-   docker exec -e PALANTIR_SEED_ADMIN_PASSWORD='<初始管理员密码>' manufoundry-backend alembic upgrade head
-   ```
+迁移成功后启动应用并按第 6 节验证。若已尝试用部署脚本初始化空库，且迁移因缺少初始密码失败，可以从这里的迁移步骤继续，现有数据库卷应保留。
 
-   不要把密码写进脚本或命令历史可被他人读取的位置；可以先在当前 shell 中 `read -s` 读入变量再引用。迁移成功后，运行 `python scripts/doctor.py --env .env --compose docker/docker-compose.release.yml --wait 60` 完成部署后检查。
+```bash
+docker compose --env-file .env -f docker/docker-compose.release.yml up -d --pull never backend frontend
+python scripts/doctor.py --env .env --compose docker/docker-compose.release.yml --wait 60
+```
 
-4. 用 `admin` 和上一步设置的密码登录，立即修改密码，并按需开启多因素认证。
+最后使用新建的 `admin` 登录，修改初始密码，并按需开启多因素认证。
 
-部署脚本依次执行以下操作：
+### 已有环境升级
 
-1. 在线模式下，如果 `.env` 中配置了 `GHCR_USERNAME` 和 `GHCR_TOKEN`，先执行 `docker login`，再拉取 `backend` 和 `frontend` 镜像。
-2. 运行 `doctor.py --skip-runtime` 做部署前检查。
-3. 启动 `postgres` 和 `neo4j`，再启动 `backend` 和 `frontend`（Compose 会等待依赖服务健康）。
-4. 在后端容器内执行 `alembic upgrade head`。全新空库从第一个迁移建到最新迁移，0.3.22 已修复此前对空库执行迁移失败的问题。
-5. 运行 `doctor.py --wait 60` 做部署后检查。
+先按第 7 节备份，查看[版本说明](../releases)中的升级要求，然后在 `.env` 更新 `IMAGE_TAG`。部署脚本会拉取应用镜像、执行静态诊断、启动服务、在后端运行迁移，再执行部署后诊断。配置了 `GHCR_USERNAME` 和 `GHCR_TOKEN` 时，在线脚本会先登录 `ghcr.io`。
 
-bash 脚本使用 `set -e`，任何一步失败都会中止。PowerShell 脚本不会因为 `docker` 等外部命令返回非零而中止，需要逐步查看输出，确认迁移和诊断都成功。
+```bash
+bash scripts/deploy-private.sh
+```
 
-升级到新版本时，修改 `.env` 中的 `IMAGE_TAG` 后重新运行部署脚本即可。已有数据库中 `admin` 已经存在，迁移不再需要初始管理员密码。升级前先按第 7 节备份，并阅读对应版本的[版本说明](../releases)，确认是否有需要额外执行的升级步骤。
+```powershell
+.\scripts\deploy-private.ps1
+```
+
+Bash 脚本支持 `--env <文件>` 和 `--compose <文件>`，PowerShell 对应 `-EnvFile` 和 `-ComposeFile`。Bash 遇到失败命令会退出。Windows PowerShell 可能在外部命令失败后继续执行，应核对迁移输出并按第 6 节再次验证。
 
 ## 5. 离线安装
 
-离线包是一个 zip 文件，其中包含后端和前端镜像的 `*.tar` 文件。部署脚本会解压它，对每个 tar 执行 `docker load`，之后流程与在线安装相同（不访问镜像仓库）。PostgreSQL 和 Neo4j 的基础镜像（`postgres:16-alpine`、`neo4j:5-community`）也必须在主机上可用，如果离线包中没有，需要另外导入。
+离线包采用 zip 格式，内含可用 `docker load -i` 导入的 `*.tar` 镜像文件。主机需要具备与 release Compose 一致的后端、前端、`postgres:16-alpine` 和 `neo4j:5-community` 镜像。用 `docker compose --env-file .env -f docker/docker-compose.release.yml config --images` 核对所需的完整镜像名、仓库及标签。
 
-Linux：
+Neo4j 的默认 `NEO4J_PLUGINS` 配置可能在启动时下载 APOC。完全断网时，先准备与 Neo4j 镜像版本匹配的本地 APOC 插件并关闭自动下载，再运行部署。对已有数据库可用下列脚本解包并升级。Linux 脚本需要 `unzip`。
 
 ```bash
-./scripts/deploy-private.sh --offline ./palantir-demo-offline-<IMAGE_TAG>.zip
+bash scripts/deploy-private.sh --offline './palantir-demo-offline-<IMAGE_TAG>.zip'
 ```
-
-Windows PowerShell：
 
 ```powershell
-.\scripts\deploy-private.ps1 -Offline .\palantir-demo-offline-<IMAGE_TAG>.zip
+.\scripts\deploy-private.ps1 -Offline '.\palantir-demo-offline-<IMAGE_TAG>.zip'
 ```
 
-`.env` 中的 `IMAGE_NAMESPACE` 和 `IMAGE_TAG` 必须与离线包中镜像的名称和标签一致，否则 Compose 找不到已加载的镜像。首次安装同样需要按第 4 节第 3 步单独执行迁移。
+脚本在离线模式跳过显式 `pull`，后续 `up` 仍按 Compose 的拉取策略运行。首次安装时先解包并逐个导入镜像，再用以下命令启动数据库，随后按第 4 节执行迁移和启动应用。完全断网的已有环境也可采用手动命令，加 `--pull never` 让缺少镜像时直接报错。
+
+```bash
+docker compose --env-file .env -f docker/docker-compose.release.yml up -d --pull never --wait postgres neo4j
+```
 
 ## 6. 诊断
 
@@ -127,7 +145,7 @@ Windows PowerShell：
 python scripts/doctor.py --env .env --compose docker/docker-compose.release.yml
 ```
 
-只做静态检查、不访问运行中的服务时加 `--skip-runtime`；需要等待服务启动时加 `--wait <秒数>`。
+需要跳过 HTTP 和容器内 Alembic 检查时加 `--skip-runtime`，脚本仍会探测本机端口。需要等待 HTTP 健康检查时加 `--wait <秒数>`。
 
 `doctor.py` 的检查内容如下：
 
@@ -135,49 +153,55 @@ python scripts/doctor.py --env .env --compose docker/docker-compose.release.yml
 - `.env` 中的必填项：`IMAGE_NAMESPACE`、`IMAGE_TAG`、`APP_PUBLIC_URL`、`CORS_ORIGINS`、`SECRET_KEY`、`POSTGRES_PASSWORD`、`NEO4J_PASSWORD`。`SECRET_KEY` 必须至少 32 位，且不能包含 `change-me` 或 `replace`。
 - 前端、后端、PostgreSQL、Neo4j 端口是否在监听。这一项只做报告，不会判定失败。
 - 运行时检查：后端 `http://127.0.0.1:<BACKEND_PORT>/health`，以及通过前端反向代理访问 `/api/v1/release/current`。
-- 后端运行时执行 `alembic current` 并显示当前迁移版本。这一项只做提示，不会判定失败；确认迁移是否到最新版本需要人工比对。
+- 在后端容器运行 `alembic current`，结果只作提示。应另外将其输出与 `docker exec manufoundry-backend alembic heads` 比对，确认数据库已用上目标镜像的迁移。
 
-`doctor.py` 不检查 `SMTP_HOST` 和 `PALANTIR_SEED_ADMIN_PASSWORD`。后端容器反复重启时，先查看 `docker logs manufoundry-backend` 中的启动错误。
+`doctor.py` 不校验 `SMTP_HOST` 和 `PALANTIR_SEED_ADMIN_PASSWORD`。后端容器启动失败时，用 `docker compose --env-file .env -f docker/docker-compose.release.yml ps -a` 和 `docker logs manufoundry-backend` 查找原因。部署后还应通过对外入口检查 `/api/v1/system/readiness` 的 JSON 正文和 `/api/v1/release/current` 的版本。若只有 `postgresRequired` 为 `false`，检查 release Compose 是否在 `services.backend.environment` 显式传入了 `DATABASE_BACKEND: postgresql`。仓库默认未设置该项，应用仍通过 PostgreSQL 运行，但就绪配置检查要求显式声明。
 
 ## 7. 备份
 
 升级前必须备份数据库和数据卷。最小的 PostgreSQL 备份：
 
 ```bash
-docker exec manufoundry-postgres pg_dump -U manufoundry manufoundry > backup-$(date +%Y%m%d%H%M).sql
+backup_file="backup-$(date +%Y%m%d%H%M).sql"
+docker exec manufoundry-postgres sh -c 'exec pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > "$backup_file" &&
+  test -s "$backup_file"
 ```
 
-如果在 `.env` 中修改过 `POSTGRES_USER` 或 `POSTGRES_DB`，替换命令中对应的值。
+该命令读取容器内的 `POSTGRES_USER` 和 `POSTGRES_DB`。只有 `pg_dump` 成功且文件非空时才保留为可用备份。
 
-表单附件保存在 `form_files` 卷中，Neo4j 数据保存在 `neo4j_data` 卷中，也需要一并备份。卷的实际名称带有 Compose 项目名前缀，用 `docker volume ls` 查看。知识库上传的原始文件默认写入后端容器内的 `/app/storage/knowledge_assets`，release compose 没有为它挂载卷，容器重建后这些文件会丢失；如果要在私有化环境中使用知识库文件上传，需要先解决持久化问题。
+表单附件保存在 `form_files` 卷中，Neo4j 数据保存在 `neo4j_data` 卷中，需一并备份。卷的实际名称带有 Compose 项目名前缀，可用 `docker volume ls` 查看。知识库上传原始文件默认保存在后端容器的 `/app/storage/knowledge_assets`。release Compose 没有为该路径挂载卷。重建容器前，如果使用了知识库上传，从当前容器复制文件并为该目录配置持久化存储。
 
-**警告：恢复操作会覆盖现有数据。** 恢复数据库或数据卷前，先在独立环境中演练恢复流程并核对数据，再在生产环境执行；执行前停止 `backend` 和 `frontend`，避免恢复过程中有新写入。
+```bash
+docker cp manufoundry-backend:/app/storage/knowledge_assets './knowledge-assets-backup'
+```
+
+**警告：恢复操作会覆盖现有数据。** 先在独立环境演练数据库和数据卷的恢复并核对数据。正式恢复前停止 `backend` 和 `frontend`，避免恢复过程中有新写入。
 
 ## 8. 回滚
 
-回滚脚本只切换应用镜像版本：它把 `.env` 中的 `IMAGE_TAG` 改为指定值，拉取镜像，重新启动 `backend` 和 `frontend`，再运行 `doctor.py --wait 60`。
+在线回滚脚本先将 `.env` 中的 `IMAGE_TAG` 改为目标值，再拉取应用镜像、重新启动 `backend` 和 `frontend` 并运行 `doctor.py --wait 60`。
 
 Linux：
 
 ```bash
-./scripts/rollback-private.sh <IMAGE_TAG>
+bash scripts/rollback-private.sh '<IMAGE_TAG>'
 ```
 
 Windows PowerShell：
 
 ```powershell
-.\scripts\rollback-private.ps1 -ImageTag <IMAGE_TAG>
+.\scripts\rollback-private.ps1 -ImageTag '<IMAGE_TAG>'
 ```
 
 bash 脚本同样支持 `--env` 和 `--compose`，PowerShell 脚本支持 `-EnvFile` 和 `-ComposeFile`。
 
 使用回滚前需要了解以下限制：
 
-- **回滚不会降级数据库。** 新版本执行过的迁移仍然保留。如果新版本包含不兼容的结构变更，旧版本代码可能无法正常运行。这类问题应先检查迁移内容和数据状态，必要时从第 7 节的备份恢复，而不是只切换镜像。
-- 回滚脚本先改写 `.env`，再执行 `docker compose pull`。离线环境无法访问镜像仓库时，bash 脚本会在拉取步骤中止，但 `.env` 中的 `IMAGE_TAG` 已经是目标值。此时确认旧版本镜像仍在本机（`docker images`），然后执行：
+- **镜像回滚会保留已应用的数据库迁移。** 回滚前核对目标镜像与当前数据库结构的兼容性。如需恢复旧结构和数据，按第 7 节准备并验证备份。
+- 离线回滚先确认本机有目标标签的应用镜像，再编辑 `.env` 中的 `IMAGE_TAG`，使用以下命令。此前在线脚本若在拉取镜像时中断，应核对 `.env`，因为脚本在拉取前就写入目标标签。
 
   ```bash
-  docker compose --env-file .env -f docker/docker-compose.release.yml up -d backend frontend
+  docker compose --env-file .env -f docker/docker-compose.release.yml up -d --pull never --no-deps backend frontend
   python scripts/doctor.py --env .env --compose docker/docker-compose.release.yml --wait 60
   ```
 

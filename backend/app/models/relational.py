@@ -548,6 +548,7 @@ class TenantInvite(TimestampMixin, Base):
     revoked_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     revoked_by: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     replaced_by_invite_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    email_delivered: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
     invited_by: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id"), nullable=True)
 
@@ -1285,6 +1286,7 @@ class Rule(Base):
 
 class AuditLog(Base):
     __tablename__ = "audit_logs"
+    __table_args__ = (Index("ix_audit_logs_tenant_parent", "tenant_id", "parent_event_id"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     tenant_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, index=True)
@@ -1292,6 +1294,9 @@ class AuditLog(Base):
     action: Mapped[str] = mapped_column(String(50))
     resource_type: Mapped[str] = mapped_column(String(100))
     resource_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    parent_event_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("audit_logs.id", name="fk_audit_logs_parent_event"), nullable=True
+    )
     old_values: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     new_values: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     timestamp: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())

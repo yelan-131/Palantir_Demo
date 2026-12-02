@@ -2,19 +2,22 @@
 
 import json
 from datetime import datetime
-from typing import Annotated, Optional
+from typing import Annotated, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
-from pydantic import BaseModel, ConfigDict, StringConstraints
-from sqlalchemy import or_, select
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
-from app.api.deps import current_tenant_id, current_user_id, get_db, require_admin
+from app.api.deps import current_tenant_id, current_user_id, get_db, require_admin, require_platform_admin
 from app.config import settings
 from app.core.audit import write_audit_log
 from app.core.production_errors import database_unavailable
 from app.core.permissions import evaluate_form_permission, has_permission
 from app.core.security import hash_password
+from app.models.relational import AuditLog, OrgUnit, Tenant
+from app.services.audit_classification import category_expression, risk_expression
 from app.services.iam import ROLE_TEMPLATES, get_oidc_config, load_iam_settings, revoke_session, save_iam_settings, validate_password_policy
 from app.services.roles import stage_role
 from app.services.tenant_onboarding import assert_tenant_quota
@@ -114,6 +117,13 @@ class OrgUnitUpdate(BaseModel):
     sort_order: Optional[int] = None
     status: Optional[str] = None
     description: Optional[str] = None
+
+
+class OrgUnitMove(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    target_id: int = Field(gt=0)
+    placement: Literal["before", "inside", "after"]
 
 
 # ── Mock data ─────────────────────────────────────────────
@@ -402,21 +412,38 @@ async def update_user(user_id: int, body: UserUpdate, user_ctx: dict = Depends(r
     """更新用户."""
     async def _query(db):
         from app.models.relational import OrgUnit, User, UserOrgMembership, UserRole
+        from app.services.records import change_audit
+
         tenant_id = current_tenant_id(user_ctx)
-        user = await db.get(User, user_id)
-        if not user or user.tenant_id != tenant_id:
+        user = await db.scalar(select(User).where(
+            User.id == user_id, User.tenant_id == tenant_id,
+        ).with_for_update())
+        if user is None:
             return None
+        old_access = {}
+        new_access = {}
         if body.display_name is not None:
             user.display_name = body.display_name
         if body.email is not None:
             user.email = body.email
         if body.avatar_url is not None:
             user.avatar_url = body.avatar_url
-        if body.is_active is not None:
+        if body.is_active is not None and body.is_active != user.is_active:
+            old_access["is_active"] = user.is_active
+            new_access["is_active"] = body.is_active
             user.is_active = body.is_active
-        if body.is_admin is not None:
+        if body.is_admin is not None and body.is_admin != user.is_admin:
+            old_access["is_admin"] = user.is_admin
+            new_access["is_admin"] = body.is_admin
             user.is_admin = body.is_admin
         if body.role_ids is not None:
+            previous_roles = sorted(set((await db.scalars(select(UserRole.role_id).where(
+                UserRole.user_id == user_id, UserRole.tenant_id == tenant_id,
+            ))).all()))
+            next_roles = sorted(set(body.role_ids))
+            if previous_roles != next_roles:
+                old_access["role_ids"] = previous_roles
+                new_access["role_ids"] = next_roles
             await db.execute(
                 UserRole.__table__.delete().where(UserRole.user_id == user_id, UserRole.tenant_id == tenant_id)
             )
@@ -457,6 +484,12 @@ async def update_user(user_id: int, body: UserUpdate, user_ctx: dict = Depends(r
                     membership.position_title = body.position_title
                 if body.primary_org_unit_id is not None:
                     membership.is_primary = membership.org_unit_id == body.primary_org_unit_id
+        if new_access:
+            await change_audit(
+                db, action="update_user_access", resource_type="user", resource_id=user_id,
+                user_id=current_user_id(user_ctx), tenant_id=tenant_id,
+                old_values=old_access, new_values=new_access,
+            )
         await db.commit()
         return {"id": user.id}
 
@@ -469,9 +502,13 @@ async def delete_user(user_id: int, user_ctx: dict = Depends(require_admin)):
     """删除用户."""
     async def _query(db):
         from app.models.relational import User, UserOrgMembership, UserRole
+        from app.services.records import change_audit
+
         tenant_id = current_tenant_id(user_ctx)
-        user = await db.get(User, user_id)
-        if not user or user.tenant_id != tenant_id:
+        user = await db.scalar(select(User).where(
+            User.id == user_id, User.tenant_id == tenant_id,
+        ).with_for_update())
+        if user is None:
             return None
         await db.execute(UserRole.__table__.delete().where(UserRole.user_id == user_id, UserRole.tenant_id == tenant_id))
         await db.execute(UserOrgMembership.__table__.delete().where(
@@ -479,6 +516,11 @@ async def delete_user(user_id: int, user_ctx: dict = Depends(require_admin)):
             UserOrgMembership.tenant_id == tenant_id,
         ))
         await db.delete(user)
+        await change_audit(
+            db, action="delete_user", resource_type="user", resource_id=user_id,
+            user_id=current_user_id(user_ctx), tenant_id=tenant_id,
+            old_values={"is_active": user.is_active, "is_admin": user.is_admin},
+        )
         await db.commit()
         return {"ok": True}
 
@@ -493,8 +535,10 @@ async def update_user_security(user_id: int, body: UserSecurityAction, user_ctx:
     from app.models.relational import User
 
     tenant_id = current_tenant_id(user_ctx)
-    user = await db.get(User, user_id)
-    if not user or user.tenant_id != tenant_id:
+    user = await db.scalar(
+        select(User).where(User.id == user_id, User.tenant_id == tenant_id).with_for_update()
+    )
+    if user is None:
         raise HTTPException(404, "User not found")
     changes = body.dict(exclude_unset=True)
     if body.password:
@@ -591,6 +635,28 @@ def _org_audit_payload(org):
     }
 
 
+async def _lock_org_structure(db: AsyncSession, tenant_id: int) -> None:
+    # Serialize edits to the hierarchy before reading it, including inserts into empty branches.
+    if db.get_bind().dialect.name == "sqlite":
+        await db.execute(text("BEGIN IMMEDIATE"))
+    else:
+        await db.execute(select(Tenant.id).where(Tenant.id == tenant_id).with_for_update())
+
+
+def _validate_org_parent(org_id: int, parent_id: int | None, orgs_by_id: dict[int, OrgUnit]) -> None:
+    visited = set()
+    while parent_id is not None:
+        if parent_id == org_id:
+            raise HTTPException(400, "上级组织不能是自身或其下级组织")
+        if parent_id in visited:
+            raise HTTPException(409, "上级组织的层级存在循环")
+        parent = orgs_by_id.get(parent_id)
+        if parent is None:
+            raise HTTPException(400, "父级组织不存在")
+        visited.add(parent_id)
+        parent_id = parent.parent_id
+
+
 @router.get("/org-units")
 async def list_org_units(user_ctx: dict = Depends(require_admin)):
     """List organization units used as the source of data-scope permissions."""
@@ -635,9 +701,8 @@ async def list_org_units(user_ctx: dict = Depends(require_admin)):
 async def create_org_unit(body: OrgUnitCreate, user_ctx: dict = Depends(require_admin)):
     """Create an organization unit."""
     async def _query(db):
-        from app.models.relational import OrgUnit
-
         tenant_id = current_tenant_id(user_ctx)
+        await _lock_org_structure(db, tenant_id)
         existing = await db.scalar(select(OrgUnit).where(OrgUnit.tenant_id == tenant_id, OrgUnit.code == body.code))
         if existing:
             raise HTTPException(400, "组织编码已存在")
@@ -669,14 +734,14 @@ async def create_org_unit(body: OrgUnitCreate, user_ctx: dict = Depends(require_
 async def update_org_unit(org_id: int, body: OrgUnitUpdate, user_ctx: dict = Depends(require_admin)):
     """Update an organization unit."""
     async def _query(db):
-        from app.models.relational import OrgUnit
-
         tenant_id = current_tenant_id(user_ctx)
+        updates = body.model_dump(exclude_unset=True)
+        if "parent_id" in updates or "sort_order" in updates:
+            await _lock_org_structure(db, tenant_id)
         org = await db.get(OrgUnit, org_id)
         if not org or org.tenant_id != tenant_id:
             return None
         old_values = _org_audit_payload(org)
-        updates = body.dict(exclude_unset=True)
         if not updates:
             return {"id": org.id}
         if "code" in updates and updates["code"] != org.code:
@@ -684,11 +749,8 @@ async def update_org_unit(org_id: int, body: OrgUnitUpdate, user_ctx: dict = Dep
             if existing:
                 raise HTTPException(400, "组织编码已存在")
         if "parent_id" in updates and updates["parent_id"] is not None:
-            if updates["parent_id"] == org_id:
-                raise HTTPException(400, "父级组织不能是自己")
-            parent = await db.get(OrgUnit, updates["parent_id"])
-            if not parent or parent.tenant_id != tenant_id:
-                raise HTTPException(400, "父级组织不存在")
+            orgs = await db.scalars(select(OrgUnit).where(OrgUnit.tenant_id == tenant_id))
+            _validate_org_parent(org_id, updates["parent_id"], {unit.id: unit for unit in orgs})
         for key, value in updates.items():
             setattr(org, key, value)
         await db.commit()
@@ -708,13 +770,75 @@ async def update_org_unit(org_id: int, body: OrgUnitUpdate, user_ctx: dict = Dep
     return result if result is not None else _admin_db_fallback({"id": org_id})
 
 
+@router.post("/org-units/{org_id}/move")
+async def move_org_unit(org_id: int, body: OrgUnitMove, user_ctx: dict = Depends(require_admin)):
+    """Place an organization next to a sibling or inside a target organization."""
+    from app.services.records import change_audit
+
+    tenant_id = current_tenant_id(user_ctx)
+
+    async def _query(db):
+        await _lock_org_structure(db, tenant_id)
+        orgs = (await db.scalars(
+            select(OrgUnit).where(OrgUnit.tenant_id == tenant_id).order_by(OrgUnit.sort_order, OrgUnit.id)
+        )).all()
+        orgs_by_id = {unit.id: unit for unit in orgs}
+        org = orgs_by_id.get(org_id)
+        target = orgs_by_id.get(body.target_id)
+        if org is None or target is None:
+            raise HTTPException(404, "组织不存在")
+        if org.id == target.id:
+            raise HTTPException(400, "不能将组织移动到自身")
+
+        parent_id = target.id if body.placement == "inside" else target.parent_id
+        _validate_org_parent(org.id, parent_id, orgs_by_id)
+        current_siblings = [unit for unit in orgs if unit.parent_id == parent_id]
+        siblings = [unit for unit in current_siblings if unit.id != org_id]
+        if body.placement == "inside":
+            index = len(siblings)
+        else:
+            index = siblings.index(target)
+            if body.placement == "after":
+                index += 1
+        siblings.insert(index, org)
+
+        if org.parent_id == parent_id and siblings == current_siblings:
+            return {"id": org.id, "parent_id": org.parent_id, "sort_order": org.sort_order}
+
+        old_values = _org_audit_payload(org)
+        org.parent_id = parent_id
+        for sort_order, sibling in enumerate(siblings):
+            sibling.sort_order = sort_order
+
+        new_values = _org_audit_payload(org)
+        await change_audit(
+            db,
+            action="update_org_unit",
+            resource_type="org_unit",
+            resource_id=org.id,
+            user_id=current_user_id(user_ctx),
+            tenant_id=tenant_id,
+            old_values=old_values,
+            new_values={
+                **new_values,
+                "target_id": target.id,
+                "placement": body.placement,
+            },
+        )
+        await db.commit()
+        return {"id": org_id, "parent_id": parent_id, "sort_order": new_values["sort_order"]}
+
+    return await _try_db(_query)
+
+
 @router.delete("/org-units/{org_id}")
 async def delete_org_unit(org_id: int, user_ctx: dict = Depends(require_admin)):
     """Delete an empty organization unit."""
     async def _query(db):
-        from app.models.relational import OrgUnit, UserOrgMembership
+        from app.models.relational import UserOrgMembership
 
         tenant_id = current_tenant_id(user_ctx)
+        await _lock_org_structure(db, tenant_id)
         org = await db.get(OrgUnit, org_id)
         if not org or org.tenant_id != tenant_id:
             return None
@@ -874,11 +998,18 @@ async def delete_role(role_id: int, user_ctx: dict = Depends(require_admin)):
     """删除角色."""
     async def _query(db):
         from app.models.relational import Role
+        from app.services.records import change_audit
+
         tenant_id = current_tenant_id(user_ctx)
         role = await db.get(Role, role_id)
         if not role or role.tenant_id != tenant_id:
             return None
         await db.delete(role)
+        await change_audit(
+            db, action="delete_role", resource_type="role", resource_id=role_id,
+            user_id=current_user_id(user_ctx), tenant_id=tenant_id,
+            old_values={"name": role.name},
+        )
         await db.commit()
         return {"ok": True}
 
@@ -900,7 +1031,7 @@ async def get_iam_settings(user_ctx: dict = Depends(require_admin), db: AsyncSes
 
 
 @router.put("/iam/settings")
-async def update_iam_settings(body: IamSettingsUpdate, user_ctx: dict = Depends(require_admin), db: AsyncSession = Depends(get_db)):
+async def update_iam_settings(body: IamSettingsUpdate, user_ctx: dict = Depends(require_platform_admin), db: AsyncSession = Depends(get_db)):
     saved = await save_iam_settings(db, body.dict(), updated_by=str(current_user_id(user_ctx)))
     await db.commit()
     oidc = get_oidc_config()
@@ -956,6 +1087,86 @@ async def simulate_permission(
 
 # ── Audit Logs ──────────────────────────────────────────
 
+def _audit_positive_form_id(value: object) -> int | None:
+    if isinstance(value, str) and len(value) <= 10 and value.isascii() and value.isdecimal():
+        value = int(value)
+    # Form.id is a signed SQL Integer.
+    return value if type(value) is int and 0 < value <= 2_147_483_647 else None
+
+
+def _audit_json_object(value: str | None) -> dict:
+    if not value:
+        return {}
+    try:
+        payload = json.loads(value)
+    except (ValueError, RecursionError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def _audit_form_reference(event: AuditLog) -> tuple[int | None, str | None]:
+    family, separator, suffix = event.resource_type.partition(":")
+    if separator and family in {"form_application", "alert", "material"}:
+        form_id = _audit_positive_form_id(suffix)
+        if form_id is None:
+            return None, None
+    elif event.resource_type in {"form", "platform_form"}:
+        form_id = _audit_positive_form_id(event.resource_id)
+    elif event.resource_type in {"physical_record", "dynamic_record"}:
+        form_id = None
+    else:
+        return None, None
+
+    changes = [_audit_json_object(event.new_values), _audit_json_object(event.old_values)]
+    if form_id is None:
+        for change in changes:
+            form_id = _audit_positive_form_id(change.get("form_id"))
+            if form_id is not None:
+                break
+    for change in changes:
+        name = change.get("form_name")
+        source_id = _audit_positive_form_id(change.get("form_id"))
+        if isinstance(name, str) and name.strip() and (source_id is None or source_id == form_id):
+            return form_id, name.strip()
+    return form_id, None
+
+
+async def _audit_form_context(
+    db: AsyncSession, tenant_id: int, events: list[AuditLog],
+) -> dict[int, tuple[int | None, str | None]]:
+    from app.models.relational import Form
+
+    references = {event.id: _audit_form_reference(event) for event in events}
+    form_ids = {form_id for form_id, name in references.values() if form_id is not None and name is None}
+    names = {}
+    if form_ids:
+        rows = await db.execute(
+            select(Form.id, Form.name).where(Form.tenant_id == tenant_id, Form.id.in_(form_ids))
+        )
+        names = {form_id: name for form_id, name in rows}
+    return {
+        event_id: (form_id, name or names.get(form_id))
+        for event_id, (form_id, name) in references.items()
+    }
+
+
+def _audit_payload(event: AuditLog, form_context: dict[int, tuple[int | None, str | None]]) -> dict:
+    form_id, form_name = form_context[event.id]
+    return {
+        "id": event.id,
+        "tenant_id": event.tenant_id,
+        "user_id": event.user_id,
+        "action": event.action,
+        "resource_type": event.resource_type,
+        "resource_id": event.resource_id,
+        "form_id": form_id,
+        "form_name": form_name,
+        "old_values": event.old_values,
+        "new_values": event.new_values,
+        "timestamp": event.timestamp.isoformat() if event.timestamp else None,
+    }
+
+
 @router.get("/audit-logs")
 async def list_audit_logs(
     resource_type: Optional[str] = None,
@@ -964,16 +1175,30 @@ async def list_audit_logs(
     keyword: Optional[str] = None,
     start_time: Optional[datetime] = None,
     end_time: Optional[datetime] = None,
+    category: Literal["auth", "access", "configuration", "business", "data", "ai", "other"] | None = None,
+    risk: Literal["normal", "high"] | None = None,
+    group_batches: bool = False,
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     user: dict = Depends(require_admin),
 ):
     """审计日志查询."""
     async def _query(db):
-        from sqlalchemy import func as sa_func
-        from app.models.relational import AuditLog
         tenant_id = current_tenant_id(user)
         filters = [AuditLog.tenant_id == tenant_id]
+        event_category = category_expression()
+        event_risk = risk_expression()
+        detail = aliased(AuditLog)
+        related = select(detail.id).where(
+            detail.tenant_id == AuditLog.tenant_id,
+            detail.parent_event_id == AuditLog.id,
+        ).correlate(AuditLog)
+        if group_batches:
+            filters.append(AuditLog.parent_event_id.is_(None))
+        if category:
+            filters.append(event_category == category)
+        if risk:
+            filters.append(event_risk == risk)
         if resource_type:
             filters.append(AuditLog.resource_type == resource_type)
         if action:
@@ -984,49 +1209,53 @@ async def list_audit_logs(
             filters.append(AuditLog.timestamp >= start_time)
         if end_time:
             filters.append(AuditLog.timestamp <= end_time)
-        if keyword:
+        if keyword and keyword.strip():
             pattern = f"%{keyword.strip()}%"
-            filters.append(or_(
+            matches = [
                 AuditLog.action.ilike(pattern),
                 AuditLog.resource_type.ilike(pattern),
                 AuditLog.old_values.ilike(pattern),
                 AuditLog.new_values.ilike(pattern),
-            ))
+            ]
+            if group_batches:
+                matches.append(related.where(or_(detail.old_values.ilike(pattern), detail.new_values.ilike(pattern))).exists())
+            filters.append(or_(*matches))
 
-        q = select(AuditLog).where(*filters).order_by(AuditLog.timestamp.desc())
-        count_q = select(sa_func.count()).select_from(q.subquery())
-        total = await db.scalar(count_q)
-        summary_q = (
-            select(AuditLog.resource_type, sa_func.count())
+        counts = await db.execute(
+            select(AuditLog.resource_type, AuditLog.action, event_category, event_risk, func.count())
             .where(*filters)
-            .group_by(AuditLog.resource_type)
+            .group_by(AuditLog.resource_type, AuditLog.action, event_category, event_risk)
         )
-        summary_result = await db.execute(summary_q)
-        resource_counts = {row[0] or "unknown": row[1] for row in summary_result.fetchall()}
-        action_q = (
-            select(AuditLog.action, sa_func.count())
+        resource_counts, action_counts, category_counts, risk_counts = {}, {}, {}, {}
+        total = 0
+        for resource, event_action, kind, level, count in counts:
+            for tally, key in (
+                (resource_counts, resource or "unknown"), (action_counts, event_action or "unknown"),
+                (category_counts, kind), (risk_counts, level),
+            ):
+                tally[key] = tally.get(key, 0) + count
+            total += count
+
+        result = await db.execute(
+            select(AuditLog, event_category, event_risk, related.exists())
             .where(*filters)
-            .group_by(AuditLog.action)
+            .order_by(AuditLog.timestamp.desc(), AuditLog.id.desc())
+            .offset((page - 1) * page_size)
+            .limit(page_size)
         )
-        action_result = await db.execute(action_q)
-        action_counts = {row[0] or "unknown": row[1] for row in action_result.fetchall()}
-        q = q.offset((page - 1) * page_size).limit(page_size)
-        result = await db.execute(q)
-        logs = result.scalars().all()
+        rows = result.all()
+        form_context = await _audit_form_context(db, tenant_id, [row[0] for row in rows])
         return {
             "data": [
-                {
-                    "id": l.id, "tenant_id": l.tenant_id, "user_id": l.user_id, "action": l.action,
-                    "resource_type": l.resource_type, "resource_id": l.resource_id,
-                    "old_values": l.old_values, "new_values": l.new_values,
-                    "timestamp": l.timestamp.isoformat() if l.timestamp else None,
-                }
-                for l in logs
+                {**_audit_payload(event, form_context), "category": kind, "risk": level, "has_details": has_details}
+                for event, kind, level, has_details in rows
             ],
             "total": total, "page": page, "page_size": page_size,
             "summary": {
                 "resource_counts": resource_counts,
                 "action_counts": action_counts,
+                "category_counts": category_counts,
+                "risk_counts": risk_counts,
             },
         }
 
@@ -1036,5 +1265,32 @@ async def list_audit_logs(
         "total": 0,
         "page": page,
         "page_size": page_size,
-        "summary": {"resource_counts": {}, "action_counts": {}},
+        "summary": {"resource_counts": {}, "action_counts": {}, "category_counts": {}, "risk_counts": {}},
     })
+
+
+@router.get("/audit-logs/{event_id}/details")
+async def list_audit_details(
+    event_id: int,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    user: dict = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    tenant_id = current_tenant_id(user)
+    event = await db.scalar(select(AuditLog.id).where(
+        AuditLog.id == event_id, AuditLog.tenant_id == tenant_id, AuditLog.parent_event_id.is_(None),
+    ))
+    if event is None:
+        raise HTTPException(404, "Audit event not found")
+    filters = (AuditLog.tenant_id == tenant_id, AuditLog.parent_event_id == event_id)
+    total = await db.scalar(select(func.count()).select_from(AuditLog).where(*filters))
+    result = await db.scalars(
+        select(AuditLog).where(*filters).order_by(AuditLog.id).offset((page - 1) * page_size).limit(page_size)
+    )
+    details = list(result.all())
+    form_context = await _audit_form_context(db, tenant_id, details)
+    return {
+        "data": [_audit_payload(detail, form_context) for detail in details],
+        "total": total, "page": page, "page_size": page_size,
+    }

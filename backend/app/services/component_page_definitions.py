@@ -13,6 +13,7 @@ from app.core.principal import current_tenant_id
 from app.core.production_errors import coded_error
 from app.core.permissions import get_user_role_ids, has_form_permission
 from app.models.relational import ComponentPage, ComponentPageVersion, Form, Role, User, OrgUnit
+from app.services.component_registry import PageComponentType
 from app.services.form_application_lifecycle import APPROVAL_STATUS_FIELD
 from app.services.records import RECORD_LIST_METADATA_FIELDS, runtime_fields
 from app.services.analytics_runtime import source_errors, design_errors
@@ -217,7 +218,7 @@ class ComponentPresentation(BaseModel):
 class PageWidget(BaseModel):
     accessGroups: list[ToolbarGroup] | None = Field(default=None, max_length=20)
     id: str = Field(min_length=1, max_length=100)
-    type: Literal['record-list', 'record-filter', 'metric', 'chart', 'workspace']
+    type: PageComponentType
     workspaceModule: Literal['overview', 'continuation', 'recent', 'support', 'forms'] | None = None
     title: str = Field(min_length=1, max_length=100)
     width: Literal[6, 8, 12, 18, 24] = 24
@@ -243,8 +244,11 @@ class PageWidget(BaseModel):
     interaction: Literal['filter', 'none', 'drilldown', 'navigate'] = 'filter'
     chartType: Literal['bar', 'line', 'pie', 'rank-table'] = 'bar'
     format: Literal['number', 'percent', 'currency', 'duration'] = 'number'
+    decimalPlaces: int | None = Field(default=None, ge=0, le=4, strict=True, exclude_if=lambda value: value is None)
+    percentDisplay: Literal['number', 'progress'] = Field(default='number', exclude_if=lambda value: value == 'number')
+    percentTarget: float | None = Field(default=None, ge=0.01, le=10000, strict=True, exclude_if=lambda value: value is None)
     unit: str = Field(default='', max_length=30)
-    threshold: str = Field(default='', max_length=100)
+    threshold: str = Field(default='', max_length=200)
     appearance: WidgetAppearance = Field(default_factory=WidgetAppearance)
     presentation: ComponentPresentation | None = None
 

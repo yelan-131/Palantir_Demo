@@ -97,9 +97,11 @@ test('a field override and its reset preserve inheritance for sibling appearance
 });
 
 const model=load('../src/pages/ComponentPages/model.ts');
+const widgetRegistry=load('../src/pages/ComponentPages/widgetRegistry.ts');
 const businessComponents=load('../src/pages/ComponentPages/businessComponents.ts');
 const widgetSourceImpact=load('../src/pages/ComponentPages/widgetSourceImpact.ts',name=>name==='./model'?model:require(name));
 const analyticsAppearance=load('../src/pages/AppPrograms/analyticsWidgetAppearance.ts');
+const metricEditor=()=>null;
 const {default:Inspector,pageSections}=load('../src/pages/ComponentPages/Inspector.tsx', name => {
  if (name==='react') return {...React,useLayoutEffect(){},useRef(){return {current:undefined};},useState(){return [undefined,()=>{}];}};
  if (name==='./PresentationSettings') return Settings;
@@ -108,10 +110,13 @@ const {default:Inspector,pageSections}=load('../src/pages/ComponentPages/Inspect
  if (name==='@/components/Icon/ant') return icons;
  if (name==='./inspectorCapabilities') return {inspectorTabs};
  if (name==='./model') return model;
+ if (name==='./widgetRegistry') return widgetRegistry;
  if (name==='./businessComponents') return businessComponents;
  if (name==='./widgetSourceImpact') return widgetSourceImpact;
  if (name==='../AppPrograms/analyticsWidgetAppearance') return analyticsAppearance;
  if (name==='./ListConfigurationPreview') return {useListConfigurationPreview:()=>undefined};
+ if (name==='./MetricCalculationEditor') return metricEditor;
+ if (name==='./MetricTrial' || name==='./SharedMetricPicker') return ()=>null;
  if (name==='./ToolbarGroups') return {__esModule:true,default:()=>null,PropertySubgroup:({children})=>children};
  if (name.endsWith('.css')) return {};
  if (['./BusinessProperties','./FilterSchemes','@/components/OptionPicker','@/components/PropertyInspector/InspectorTabs'].includes(name)) return ()=>null;
@@ -122,12 +127,28 @@ const collect = node => React.isValidElement(node)
  ? [node,...React.Children.toArray([node.props.children,node.props.actions,node.props.layout,node.props.contentSettings]).flatMap(collect)]
  : [];
 
-function widgetProperties(widget, {tab='basic', neighbors=[], sourceFormId=1, publishedSource, forms=[], onChange}={}) {
+test('the add panel offers registered components in order and applies workspace scope', () => {
+ const added = [];
+ const buttons = workspace => collect(Inspector({
+  panel:'add', tab:'basic', workspace, definition:{filterFields:[],roleIds:[],widgets:[]},
+  fields:[], forms:[], roles:[], disabled:false, sourceOpen:false, sourceIsBusiness:false,
+  onAdd:type=>added.push(type),
+ })).filter(node=>node.type==='button'&&node.props['aria-label']?.startsWith('添加'));
+ assert.deepEqual(buttons(false).map(node=>node.props['aria-label']), ['添加业务列表','添加指标卡','添加分组图表','添加联动筛选']);
+ const workspaceButton = buttons(true).at(-1);
+ assert.equal(workspaceButton.props['aria-label'], '添加工作台模块');
+ workspaceButton.props.onClick();
+ assert.deepEqual(added, ['workspace']);
+});
+
+function widgetProperties(widget, {tab='basic', neighbors=[], sourceFormId=1, publishedSource, forms=[], onChange, metricTrial}={}) {
  const tree = Inspector({
   panel:'widget', tab, selected:widget.id, definition:{sourceFormId,filterFields:[],roleIds:[],widgets:[widget,...neighbors]},
-  fields:[], forms, roles:[], disabled:false, sourceOpen:false, sourceIsBusiness:false, publishedSource, onChange,
+  fields:[], forms, roles:[], disabled:false, sourceOpen:false, sourceIsBusiness:false, publishedSource, onChange, metricTrial,
  });
- return collect(tree);
+ const properties = collect(tree);
+ const editor = properties.find(node=>node.type===metricEditor);
+ return editor ? [...properties,...collect(editor.props.renderSections(null,{}))] : properties;
 }
 
 function pageProperties(definition, overrides={}) {
@@ -214,15 +235,61 @@ test('list-only filter fields stop a chart from being added by the target picker
  assert.deepEqual(Array.from(updates[0].targetWidgetIds), ['details','also-details']);
 });
 
-test('a formula disables only fallback inputs, leaving grouping editable', () => {
- const chart = {id:'chart',type:'chart',aggregate:'sum',measure:'quantity'};
- for (const formula of [{expression:'sum(quantity)'},{sharedMetricId:'shared',sharedMetricVersion:1},{}]) {
-  const active = Boolean(formula.expression || formula.sharedMetricId);
-  const properties = widgetProperties({...chart,...formula},{tab:'data'});
-  const field = label => properties.find(node => node.props.label === label).props.children.props;
-  assert.equal(field(active?'备用统计方式':'统计方式').disabled, active);
-  assert.equal(field('数值字段').disabled, active);
-  assert.ok(!field('分组字段').disabled);
+test('statistical data uses one editor and limits its choices to published fields', () => {
+ const chart = {id:'chart',type:'chart',aggregate:'sum',measure:'quantity',expression:'sum(quantity)'};
+ const updates = [];
+ const properties = widgetProperties(chart,{tab:'data',publishedSource:{form:{id:1,status:'published',fields:[
+  {field_name:'quantity',field_type:'number',label:'数量'},
+  {field_name:'archived',field_type:'number',label:'已归档',archived:true},
+ ]}},onChange:definition=>updates.push(definition.widgets[0])});
+ const editor = properties.find(node=>node.type===metricEditor);
+ assert.ok(properties.some(node=>node.props.title==='指标口径'));
+ assert.ok(!properties.some(node=>node.props.label==='备用统计方式'));
+ assert.equal(editor.props.widget.expression, 'sum(quantity)');
+ assert.deepEqual(Array.from(editor.props.fields,field=>field.field_name), ['quantity']);
+ editor.props.onApply({expression:'sum(quantity) / count()',format:'percent'});
+ assert.equal(updates[0].format, 'percent');
+ const grouping = properties.find(node=>node.props.label==='分组字段').props.children.props;
+ assert.equal(grouping.disabled, false);
+ assert.deepEqual(Array.from(grouping.options,option=>option.value), ['quantity']);
+ const unpublished = widgetProperties(chart,{tab:'data',publishedSource:{form:{id:1,status:'draft',fields:[]}}});
+ assert.ok(!unpublished.some(node=>node.type===metricEditor));
+ assert.equal(unpublished.find(node=>node.props.label==='分组字段').props.children.props.disabled,true);
+});
+
+test('percent precision and progress are local to the component, including for shared metrics', () => {
+ const publishedSource = {form:{id:1,status:'published',fields:[]}};
+ const labels = ['显示格式','显示单位','小数位','呈现方式','进度目标','阈值颜色'];
+ for (const type of ['metric', 'chart']) {
+  const widget = {id:'statistic',type,format:'percent',percentDisplay:'progress'};
+  const expectedLabels = type === 'metric' ? ['显示格式','小数位','呈现方式','进度目标','阈值颜色'] : ['显示格式','小数位'];
+  const basic = widgetProperties(widget);
+  assert.ok(!basic.some(node=>labels.includes(node.props.label)));
+
+  for (const shared of [{}, {sharedMetricId:'library-id',sharedMetricVersion:2}]) {
+   const updates = [];
+   const data = widgetProperties({...widget,...shared},{tab:'data',publishedSource,metricTrial:{},onChange:definition=>updates.push(definition.widgets[0])});
+   const group = data.find(node=>node.props.title==='数值展示');
+   assert.ok(data.indexOf(group)<data.findIndex(node=>node.props.title==='试算与预览'));
+   const controls = collect(group).filter(node=>labels.includes(node.props.label));
+   assert.deepEqual(controls.map(node=>node.props.label), expectedLabels);
+   for (const {props} of controls) {
+    const inheritsFromLibrary = props.label==='显示格式' || props.label==='阈值颜色';
+    assert.equal(props.children.props.disabled, inheritsFromLibrary && Boolean(shared.sharedMetricId));
+   }
+   controls.find(node=>node.props.label==='小数位').props.children.props.onChange(0);
+   assert.equal(updates[0].decimalPlaces, 0);
+   if (type==='metric') {
+    controls.find(node=>node.props.label==='进度目标').props.children.props.onChange(95);
+    assert.equal(updates[1].percentTarget, 95);
+   }
+   const editor = data.find(node=>node.type===metricEditor);
+   const stagedChanges = [];
+   const picker = editor.props.renderSharedPicker({...widget,...shared},patch=>stagedChanges.push(patch));
+   assert.equal(picker.props.version, shared.sharedMetricVersion);
+   picker.props.onChange({sharedMetricId:'another', sharedMetricVersion:1});
+   assert.deepEqual(stagedChanges,[{sharedMetricId:'another',sharedMetricVersion:1}]);
+  }
  }
 });
 
@@ -239,8 +306,8 @@ test('rank tables omit palette and chart-only height while series charts retain 
 test('component-specific display options share the list content section and access stays last', () => {
  for (const [type, labels] of [
   ['record-list', []],
-  ['chart', ['图表类型', '组件配色', '显示格式', '显示单位']],
-  ['metric', ['显示格式', '显示单位', '组件配色', '阈值颜色']],
+  ['chart', ['图表类型', '组件配色']],
+  ['metric', ['组件配色']],
   ['workspace', ['展示模块']],
  ]) {
   const properties = widgetProperties({id:'widget',type,title:'组件'});

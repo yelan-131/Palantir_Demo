@@ -69,7 +69,9 @@ async def add_record_actor_names(db, tenant_id, rows):
             record[f'{key}_name'] = names.get(record.get(key))
 
 
-async def create_record(form_id, body, db, user, *, defer_commit=False, draft=False, source="business"):
+async def create_record(
+    form_id, body, db, user, *, defer_commit=False, draft=False, source="business", parent_event_id=None,
+):
     from app.services.form_workflow_start import _start_form_workflows
     from app.models.relational import DynamicRecord, Form
 
@@ -148,7 +150,9 @@ async def create_record(form_id, body, db, user, *, defer_commit=False, draft=Fa
             trigger_action="submit",
         )
         if managed_draft:
-            await lifecycle_audit(db, form, result["id"], user, "draft", status="draft")
+            await lifecycle_audit(
+                db, form, result["id"], user, "draft", status="draft", parent_event_id=parent_event_id,
+            )
             await decorate(db, form, result, user)
         await creation_audit(db, defer_commit,
             tenant_id=tenant_id,
@@ -156,6 +160,7 @@ async def create_record(form_id, body, db, user, *, defer_commit=False, draft=Fa
             action="create",
             resource_type="physical_record",
             resource_id=result["id"],
+            parent_event_id=parent_event_id,
             new_values={**result, "workflow_instances": workflow_instances, "source": source},
         )
         return {"data": await project_record(db, user, form, {**result, "workflow_instances": workflow_instances}, fields)}
@@ -188,7 +193,9 @@ async def create_record(form_id, body, db, user, *, defer_commit=False, draft=Fa
         trigger_action="submit",
     )
     if managed_draft:
-        await lifecycle_audit(db, form, record.id, user, "draft", status="draft")
+        await lifecycle_audit(
+            db, form, record.id, user, "draft", status="draft", parent_event_id=parent_event_id,
+        )
         await decorate(db, form, record_result, user)
     await creation_audit(db, defer_commit,
         tenant_id=tenant_id,
@@ -196,6 +203,7 @@ async def create_record(form_id, body, db, user, *, defer_commit=False, draft=Fa
         action="create",
         resource_type="dynamic_record",
         resource_id=record.id,
+        parent_event_id=parent_event_id,
         new_values={**record_result, "workflow_instances": workflow_instances, "source": source},
     )
     return {"data": await project_record(db, user, form, {**record_result, "workflow_instances": workflow_instances}, fields)}
@@ -699,13 +707,23 @@ async def list_records(form_id, db, user, *, include_deleted=False, search=None,
         "has_more": has_more, "next_cursor": rows[-1]["id"] if has_more and rows else None}
 
 
-async def change_audit(db, *, action, resource_type, resource_id=None, old_values=None,
-    new_values=None, user_id=None, tenant_id=None):
-    db.add(AuditLog(action=action, resource_type=resource_type, resource_id=resource_id,
-        tenant_id=tenant_id, user_id=user_id,
+async def change_audit(
+    db, *, action, resource_type, resource_id=None, old_values=None,
+    new_values=None, user_id=None, tenant_id=None, parent_event_id=None,
+):
+    event = AuditLog(
+        action=action,
+        resource_type=resource_type,
+        resource_id=resource_id,
+        tenant_id=tenant_id,
+        user_id=user_id,
+        parent_event_id=parent_event_id,
         old_values=json.dumps(old_values, ensure_ascii=False, default=str) if old_values is not None else None,
-        new_values=json.dumps(new_values, ensure_ascii=False, default=str) if new_values is not None else None))
+        new_values=json.dumps(new_values, ensure_ascii=False, default=str) if new_values is not None else None,
+    )
+    db.add(event)
     await db.flush()
+    return event
 
 
 async def creation_audit(db, defer_commit, **values):

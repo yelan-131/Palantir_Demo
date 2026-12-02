@@ -1,14 +1,14 @@
 # 图谱集成（Neo4j）
 
-更新日期：2026-11-17（对应代码版本 0.3.22 草稿）
+更新日期：2026-12-01（Neo4j 部分以 0.3.22 草稿为基线，关系探索入口和读取范围按 0.3.27 草稿核对）
 
 本文描述 Neo4j 在当前代码中的用法：连接配置、两套图模型、数据写入途径、查询接口、Neo4j 不可用时的行为，以及知识抽取结果如何进入图谱。
-关系表中的本体对象与映射（`/semantic-assets`）不在本文范围内，见[数据模型](../data-model.md)；在 Neo4j Browser 中动手查询的方法见 [Neo4j 入门](../../guides/knowledge/neo4j-beginner.md)。
+关系表中的本体对象与映射见[数据模型](../data-model.md)。在 Neo4j Browser 中查询的方法见 [Neo4j 入门](../../guides/knowledge/neo4j-beginner.md)。
 
 ## 1. 职责划分
 
-- PostgreSQL 是业务数据的唯一来源。Neo4j 是可选组件，只保存关系索引，可以由种子数据和同步接口重建。
-- 前端不直接连接 Neo4j，所有图查询都经过后端的 `/api/v1/graph`、`/api/v1/quality`、`/api/v1/ontology/timeline` 等接口。
+- PostgreSQL（本地可用 SQLite）存储业务记录。Neo4j 是可选组件，用于主数据关联、知识证据和影响分析等查询。主数据图可由种子数据和同步接口重建。
+- 前端经后端的 `/api/v1/graph`、`/api/v1/quality` 和 `/api/v1/ontology/timeline/{entity_id}` 等接口查询 Neo4j。数据中心的空间关系探索通过 `/api/v1/semantic-assets` 读取关系库中的对象记录。
 - 知识库保存文档和证据，抽取结果审核后可以写入 Neo4j，见第 5 节。
 
 ## 2. 连接与配置
@@ -131,11 +131,17 @@ Neo4j 中同时存在两套互不连通的节点，它们的主键不同。
 
 | 入口 | 组件 | 使用的接口 |
 | --- | --- | --- |
-| 数据中心「对象与关系 → 关系探索」（`/data-center/objects?view=graph`） | `pages/DataCenterWorkspace/RelationshipExplorer` | 从 `/semantic-assets/ontology-objects/{id}/record` 读取当前账号可访问的已发布对象记录及关系 |
+| 数据中心「对象与关系 → 关系探索」（`/data-center/objects?view=graph`） | `pages/DataCenterWorkspace/RelationshipExplorer` | 从 `/semantic-assets/ontology-objects` 读取模型目录，通过 `/{id}/records` 和 `/{id}/record` 读取关系库中的记录与关系 |
 | 后台“质量影响与时间线”（`/admin/quality-impact`，标注为实验功能） | `pages/QualityImpact` | 先调 `impact-analysis-by-object`，失败时对质量事件再调 `/quality/events/{id}/impact`；选中节点时读取关联知识卡片 |
 | 后台“图谱分析与追溯”（`/admin/graph-tools`） | `pages/BackendSettings` | 影响分析、追溯链、中心度 |
 | 后台“实体时间旅行”（`/admin/entity-timeline`） | `pages/BackendSettings` | `/ontology/timeline/{id}`，图谱不可用时显示错误 |
 | 知识库页面的“图谱”视图 | `KnowledgeGraphCenterV2` | `/graph/assets/*` |
+
+### 8.1 关系探索的读取范围
+
+空间图使用已发布并绑定业务表单的对象类型。后端按当前租户、表单查看权限、记录范围和字段权限读取数据。连线的匹配值和对象卡片附件也受这些权限约束。这个入口可在 Neo4j 不可用时使用。
+
+默认的「全部」全览有读取上限，最多展示 150 个对象和 320 条记录关系。以单条记录为起点查看一层或两层时，最多展示 60 个对象和 120 条记录关系。达到上限或部分读取失败时，界面会提示当前结果不完整。节点距离反映当前可比较属性的相似度，记录关系以实线展示，候选关系以虚线展示。查看和编辑步骤见[演示走查](../../guides/demo-walkthrough.md#51-查看和核对对象关系)。
 
 ## 9. 边界与未实现
 

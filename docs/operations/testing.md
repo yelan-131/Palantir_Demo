@@ -1,6 +1,6 @@
 # 测试说明
 
-更新日期：2026-11-17（对应代码版本 0.3.22 草稿）
+更新日期：2026-12-01（对应代码版本 0.3.22 草稿，测试命令和 CI 检查已按 0.3.27 草稿补核）
 
 本文说明本地如何运行测试、CI 实际执行哪些检查、各测试文件覆盖什么，以及目前没有覆盖的部分。
 
@@ -8,7 +8,7 @@
 
 ```bash
 cd backend
-python -m pytest                     # 全部 110 个 test_*.py
+python -m pytest                     # 运行后端测试
 python -m pytest tests/test_route_auth_coverage.py tests/test_layering.py
 python -m pytest -k "workflow"
 ```
@@ -49,12 +49,13 @@ python -m pytest tests/test_record_service.py tests/test_assembly_persistence.py
 
 ```bash
 cd frontend
-node --test tests/*.test.cjs         # 42 个文件，212 个用例
+node --test tests/*.test.cjs         # 运行前端单元测试
 npm run type-check                   # tsc -b --noEmit
 npm run build                        # tsc -b && vite build
 ```
 
 - 前端单元测试使用 Node 内置测试运行器，测试纯函数和状态逻辑（表单布局、字段计算、组件页面、分析编辑器、菜单、权限预览等），不渲染 React 组件。
+- `relationshipAttributeDiscovery.test.cjs` 使用测试内的合成记录，覆盖跨对象引用、字段遮蔽、同工况区间比对和边界条件。运行测试所需的数据随测试文件提供。
 - 必须写成 `tests/*.test.cjs`。Node 22 下 `node --test tests/` 会把目录当作模块加载而报错。
 - 没有组件渲染测试（如 React Testing Library），也没有浏览器端到端测试。
 
@@ -72,15 +73,16 @@ CI 目前不包括：
 
 - Docker 镜像构建、镜像发布和自动部署。
 - `scripts/doctor.py`、`scripts/production_smoke.py`。
+- API 参考与路由的同步检查。修改路由或鉴权声明后，按下节在本地运行 `--check`。
 
 空库迁移这一步同时检验了“`0001_initial` 按当前模型建出全部表后，后续迁移都能跳过已存在的表、列、索引”这一约定，见[后端开发指南](../development/backend.md#6-数据库与迁移)。
 
 ## 4. 提交前建议
 
 ```bash
-cd backend && python -m pytest
-cd ../frontend && node --test tests/*.test.cjs && npm run type-check && npm run build
-cd .. && python scripts/docs/generate_api_reference.py --check   # 改了路由时
+(cd backend && python -m pytest)
+(cd frontend && node --test tests/*.test.cjs && npm run type-check && npm run build)
+python scripts/docs/generate_api_reference.py --check   # 从仓库根目录执行
 ```
 
 产品化相关改动至少运行：
