@@ -99,6 +99,10 @@
 | `data_sources`、`data_source_metadata`、`data_source_sync_status` | 外部数据源、扫描得到的元数据、同步状态 |
 | `pipelines`、`pipeline_runs` | 数据管道与运行记录 |
 | `ontology_objects`、`ontology_fields`、`ontology_relations` | 本体对象、字段、关系 |
+| `ontology_object_sources`、`ontology_source_properties` | 对象的记录来源表单（一个对象可有多个来源，记录取并集）、业务主键与属性到表单字段的映射 |
+| `ontology_relation_rules` | 关系的实例匹配规则，目前为 `property_match`（来源对象属性值等于目标对象主键） |
+| `ontology_object_sources`、`ontology_source_properties` | 对象的记录来源表单（一个对象可有多个来源，记录取并集）、业务主键与属性到表单字段的映射 |
+| `ontology_relation_rules` | 关系的实例匹配规则，目前为 `property_match`（来源对象属性值等于目标对象主键） |
 | `ontology_mappings`、`ontology_mapping_layouts` | 数据资产到本体的映射及映射画布布局 |
 | `ontology_candidates` | 由元数据或 AI 生成、待审核的本体候选 |
 | `ontology_versions`、`ontology_publish_logs` | 本体发布版本与发布日志 |

@@ -71,7 +71,7 @@ export async function loadRelationshipMatchEvidence(
   if (trialType) {
     try {
       const { data: { data: page } } = await listObjectRecords(trialType, { page: 1, page_size: 100 }, signal);
-      trials = page.items.map(({ key, values }) => ({ key, values, bindingForm: page.binding_form }));
+      trials = page.items.map(({ key, values, binding_form }) => ({ key, values, bindingForm: binding_form ?? page.binding_form }));
       // A partial graph may omit a competing linked participant, even if the trial list is complete.
       trialsComplete = page.total === page.items.length && !graph.truncated && graph.failedExpansions === 0;
     } catch {

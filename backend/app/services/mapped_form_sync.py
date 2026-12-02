@@ -24,6 +24,7 @@ from app.services.form_option_sources import read_snapshot
 from app.services.form_rules import config as field_config
 from app.services.form_schemas import DynamicRecordCreate, DynamicRecordUpdate
 from app.services.metadata_scan_service import connect_postgresql, effective_source_type, parse_connection_config
+from app.services.ontology_service import record_bindings
 
 
 MAX_SYNC_ROWS = 500
@@ -133,8 +134,9 @@ async def _approved_columns(db, tenant_id, source_id, entity_name, object_code, 
     ))
     if not obj:
         raise HTTPException(409, "请选择已发布的业务对象")
-    record_binding = (obj.metadata_json or {}).get("record_binding") or {}
-    if record_binding and record_binding.get("form_id") != form_id:
+    bindings = record_bindings(obj)
+    record_binding = next((binding for binding in bindings if binding["form_id"] == form_id), {})
+    if bindings and not record_binding:
         raise HTTPException(409, "请选择该对象已绑定的记录来源表单")
     property_fields = record_binding.get("property_fields") or {}
     mappings = (await db.scalars(select(OntologyMapping).where(

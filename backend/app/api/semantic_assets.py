@@ -51,7 +51,7 @@ from app.services.ontology_candidate_service import (
 from app.services.ontology_ai_candidate_service import OntologyAICandidateError, generate_ai_candidates_from_metadata
 from app.services.metadata_scan_service import parse_connection_config, scan_data_source_metadata
 from app.services.ontology_record_service import (
-    MAX_KEY_LENGTH, get_instance, get_instance_attachment, get_instances, get_instance_editor, list_instances, set_record_binding, set_record_link,
+    MAX_KEY_LENGTH, add_record_source, delete_record_source, update_record_source, get_instance, get_instance_attachment, get_instances, get_instance_editor, list_instances, set_record_binding, set_record_link,
     update_instance,
 )
 from app.services.ontology_service import (
@@ -1510,6 +1510,49 @@ async def bind_ontology_records(
     user: dict = Depends(require_admin),
 ):
     obj = await set_record_binding(db, user, object_id, body.model_dump())
+    payload = object_payload(obj, include_runtime_config=True)
+    await db.commit()
+    return {"data": payload}
+
+
+@router.post("/ontology-objects/{object_id}/record-sources")
+@diagnose_operation("ONTOLOGY_OBJECT_WRITE_FAILED")
+async def add_ontology_record_source(
+    object_id: int,
+    body: OntologyRecordBindingBody,
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(require_admin),
+):
+    obj = await add_record_source(db, user, object_id, body.model_dump())
+    payload = object_payload(obj, include_runtime_config=True)
+    await db.commit()
+    return {"data": payload}
+
+
+@router.put("/ontology-objects/{object_id}/record-sources/{source_id}")
+@diagnose_operation("ONTOLOGY_OBJECT_WRITE_FAILED")
+async def update_ontology_record_source(
+    object_id: int,
+    source_id: int,
+    body: OntologyRecordBindingBody,
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(require_admin),
+):
+    obj = await update_record_source(db, user, object_id, source_id, body.model_dump())
+    payload = object_payload(obj, include_runtime_config=True)
+    await db.commit()
+    return {"data": payload}
+
+
+@router.delete("/ontology-objects/{object_id}/record-sources/{source_id}")
+@diagnose_operation("ONTOLOGY_OBJECT_WRITE_FAILED")
+async def delete_ontology_record_source(
+    object_id: int,
+    source_id: int,
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(require_admin),
+):
+    obj = await delete_record_source(db, user, object_id, source_id)
     payload = object_payload(obj, include_runtime_config=True)
     await db.commit()
     return {"data": payload}

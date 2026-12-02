@@ -206,6 +206,71 @@ async def test_bound_records_preview_links_in_both_directions(object_client):
 
 
 @pytest.mark.asyncio
+async def test_object_records_union_several_source_forms(object_client):
+    client, sessions, user = object_client
+    await configure(client)
+    async with sessions.begin() as db:
+        db.add_all([
+            Form(id=4, tenant_id=1, code="assembly-orders", name="总装工单", status="published"),
+            FormVersion(tenant_id=1, form_id=4, version=1, status="published", snapshot={"fields": [
+                published_field(4, "order_no", unique=True), published_field(4, "planned", kind="integer"),
+                published_field(4, "line", kind="integer", unique=True),
+            ]}),
+            DynamicRecord(id=20, tenant_id=1, form_id=4, status="active", data={"order_no": "WO-B-001", "planned": 5, "line": 1}),
+            DynamicRecord(id=21, tenant_id=1, form_id=4, status="active", data={"order_no": ORDER, "planned": 9, "line": 2}),
+            DynamicRecord(id=22, tenant_id=1, form_id=2, status="active", data={"defect_id": "DEF-B", "order_ref": "WO-B-001"}),
+            Form(id=5, tenant_id=1, code="supplier-defects", name="来料缺陷", status="published"),
+            FormVersion(tenant_id=1, form_id=5, version=1, status="published", snapshot={"fields": [
+                published_field(5, "defect_id", unique=True), published_field(5, "order_ref"),
+            ]}),
+        ])
+    unmatched = await client.post(f"{ROOT}/ontology-objects/2/record-sources", json={
+        "form_id": 5, "key_field": "defect_id", "property_fields": {"defect_id": "defect_id"},
+    })
+    assert unmatched.status_code == 422 and "关系" in unmatched.json()["detail"], unmatched.text
+    sources_url = f"{ROOT}/ontology-objects/1/record-sources"
+    body = {"form_id": 4, "key_field": "order_no", "property_fields": {"work_order_id": "order_no", "planned": "planned"}}
+
+    duplicate = await client.post(sources_url, json=body)
+    assert duplicate.status_code == 409 and ORDER in duplicate.json()["detail"]
+    async with sessions.begin() as db:
+        await db.execute(delete(DynamicRecord).where(DynamicRecord.id == 21))
+    mismatched = await client.post(sources_url, json={"form_id": 4, "key_field": "line", "property_fields": {"urgent": "line"}})
+    assert mismatched.status_code == 422, mismatched.text
+    assert (await client.post(sources_url, json={**body, "form_id": 1})).status_code == 409
+
+    added = await client.post(sources_url, json=body)
+    assert added.status_code == 200, added.text
+    sources = added.json()["data"]["record_sources"]
+    assert [source["form_id"] for source in sources] == [1, 4]
+    assert added.json()["data"]["record_binding"]["form_id"] == 1
+
+    listing = (await client.get(f"{ROOT}/ontology-objects/1/records")).json()["data"]
+    assert [item["key"] for item in listing["items"]] == [ORDER, "WO-B-001"]
+    assert [form["id"] for form in listing["binding_forms"]] == [1, 4]
+    second = await instance(client, 1, "WO-B-001")
+    assert second["binding_form"]["id"] == 4 and second["values"] == {"work_order_id": "WO-B-001", "planned": 5}
+    defect = await instance(client, 2, "DEF-B")
+    assert [row["key"] for row in defect["relations"][0]["records"]] == ["WO-B-001"]
+
+    single = await client.put(f"{ROOT}/ontology-objects/1/record-binding", json=body)
+    assert single.status_code == 409, single.text
+    synced = await client.delete(f"{sources_url}/{sources[0]['id']}")
+    assert synced.status_code == 409, synced.text
+
+    user["is_admin"] = False
+    assert (await client.post(sources_url, json=body)).status_code == 403
+    visible = (await client.get(f"{ROOT}/ontology-objects/1/records")).json()["data"]
+    assert [item["key"] for item in visible["items"]] == [ORDER]
+
+    user["is_admin"] = True
+    removed = await client.delete(f"{sources_url}/{sources[1]['id']}")
+    assert removed.status_code == 200, removed.text
+    assert [source["form_id"] for source in removed.json()["data"]["record_sources"]] == [1]
+    assert (await client.get(f"{ROOT}/ontology-objects/1/record", params={"key": "WO-B-001"})).status_code == 404
+
+
+@pytest.mark.asyncio
 async def test_batch_record_read_matches_single_reads_and_reports_each_failure(object_client):
     client, _, user = object_client
     await configure(client)

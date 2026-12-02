@@ -118,6 +118,7 @@ async def init_db():
     from app.core.application_menu_registry_schema import install_application_menu_tools, install_workflow_design_tools
     from app.core.component_page_registry_schema import install_component_page_tools
     from app.models.relational import Base
+    from app.services.ontology_source_backfill import backfill_ontology_sources
     async with _engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
         await _ensure_sqlite_ai_memory_columns(conn)
@@ -132,6 +133,8 @@ async def init_db():
         await conn.run_sync(install_application_menu_tools)
         await conn.run_sync(install_component_page_tools)
         await conn.run_sync(install_workflow_design_tools)
+        for message in await conn.run_sync(backfill_ontology_sources):
+            logger.warning("Ontology record source not copied: %s", message)
     logger.info("SQLite schema ensured")
 
     if os.getenv("ENABLE_MANUFACTURING_DEMO_SEED") == "1":

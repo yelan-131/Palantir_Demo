@@ -38,7 +38,8 @@ async def ensure_record(db, user, obj, expected, *, verify_only):
     except HTTPException as exc:
         if exc.status_code != 404 or verify_only:
             raise
-    binding = (obj.metadata_json or {}).get("record_binding") or {}
+    bindings = ontology_service.record_bindings(obj)
+    binding = bindings[0] if len(bindings) == 1 else {}
     if binding.get("key_field") != "record_no" or any(
         binding.get("property_fields", {}).get(code) != code for code in expected
     ):
@@ -60,7 +61,7 @@ async def ensure_trial_link(db, user, data, *, verify_only):
     if (rel is None or rel.status != "published" or not rel.graph_enabled
             or rel.source_object_code != data["source_object_code"]
             or rel.target_object_code != data["target_object_code"]
-            or (rel.metadata_json or {}).get("record_link") != RECORD_LINK):
+            or ontology_service.record_link(rel) != RECORD_LINK):
         raise ValueError(f"Trial relationship differs from the fixture: {data['code']}")
 
 

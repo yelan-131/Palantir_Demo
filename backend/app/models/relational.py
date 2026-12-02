@@ -1418,6 +1418,48 @@ class OntologyObject(TimestampMixin, Base):
     metadata_json: Mapped[dict] = mapped_column(JSON, default=dict)
 
     fields: Mapped[list["OntologyField"]] = relationship(back_populates="object", cascade="all, delete-orphan")
+    sources: Mapped[list["OntologyObjectSource"]] = relationship(
+        back_populates="object", cascade="all, delete-orphan", lazy="selectin",
+        order_by=lambda: (OntologyObjectSource.position, OntologyObjectSource.id),
+    )
+
+
+class OntologyObjectSource(TimestampMixin, Base):
+    """A published form whose records are instances of the object type."""
+
+    __tablename__ = "ontology_object_sources"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "object_id", "form_id", name="uq_ontology_object_sources_form"),
+        Index("ix_ontology_object_sources_tenant_form", "tenant_id", "form_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), nullable=False, index=True)
+    object_id: Mapped[int] = mapped_column(ForeignKey("ontology_objects.id", ondelete="CASCADE"), index=True)
+    form_id: Mapped[int] = mapped_column(ForeignKey("forms.id", ondelete="CASCADE"))
+    key_field: Mapped[str] = mapped_column(String(120))
+    position: Mapped[int] = mapped_column(Integer, default=0)
+    created_by: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    updated_by: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+
+    object: Mapped["OntologyObject"] = relationship(back_populates="sources")
+    properties: Mapped[list["OntologySourceProperty"]] = relationship(
+        back_populates="source", cascade="all, delete-orphan", lazy="selectin",
+        order_by=lambda: OntologySourceProperty.id,
+    )
+
+
+class OntologySourceProperty(Base):
+    __tablename__ = "ontology_source_properties"
+    __table_args__ = (UniqueConstraint("source_id", "field_id", name="uq_ontology_source_properties_field"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    source_id: Mapped[int] = mapped_column(ForeignKey("ontology_object_sources.id", ondelete="CASCADE"), index=True)
+    field_id: Mapped[int] = mapped_column(ForeignKey("ontology_fields.id"), index=True)
+    form_field: Mapped[str] = mapped_column(String(120))
+
+    source: Mapped["OntologyObjectSource"] = relationship(back_populates="properties")
+    field: Mapped["OntologyField"] = relationship(lazy="selectin")
 
 
 class OntologyRecordMetadata(TimestampMixin, Base):
@@ -1487,6 +1529,30 @@ class OntologyRelation(TimestampMixin, Base):
     reviewed_by: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     reviewed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     metadata_json: Mapped[dict] = mapped_column(JSON, default=dict)
+
+    rules: Mapped[list["OntologyRelationRule"]] = relationship(
+        back_populates="relation", cascade="all, delete-orphan", lazy="selectin",
+        order_by=lambda: OntologyRelationRule.id,
+    )
+
+
+class OntologyRelationRule(TimestampMixin, Base):
+    """How records of the two object types are matched for one relation."""
+
+    __tablename__ = "ontology_relation_rules"
+    __table_args__ = (Index("ix_ontology_relation_rules_tenant_relation", "tenant_id", "relation_id"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), nullable=False)
+    relation_id: Mapped[int] = mapped_column(ForeignKey("ontology_relations.id", ondelete="CASCADE"))
+    rule_type: Mapped[str] = mapped_column(String(40), default="property_match")
+    source_field_id: Mapped[Optional[int]] = mapped_column(ForeignKey("ontology_fields.id"), nullable=True, index=True)
+    target_field_id: Mapped[Optional[int]] = mapped_column(ForeignKey("ontology_fields.id"), nullable=True, index=True)
+    created_by: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+
+    relation: Mapped["OntologyRelation"] = relationship(back_populates="rules")
+    source_field: Mapped[Optional["OntologyField"]] = relationship(foreign_keys=[source_field_id], lazy="selectin")
+    target_field: Mapped[Optional["OntologyField"]] = relationship(foreign_keys=[target_field_id], lazy="selectin")
 
 
 class OntologyMapping(TimestampMixin, Base):

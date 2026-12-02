@@ -39,7 +39,7 @@ async def verify(db, user, fixture):
         if (not relation.graph_enabled or relation.status != 'published'
                 or relation.source_object_id != objects[item['source_object_code']].id
                 or relation.target_object_id != objects[item['target_object_code']].id
-                or relation.metadata_json.get('record_link') != {
+                or ontology_service.record_link(relation) != {
                     'source_field': item['source_field'], 'target_field': 'record_no'}):
             raise ValueError(f"Relation differs from the fixture: {item['code']}")
 

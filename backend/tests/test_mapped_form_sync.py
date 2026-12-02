@@ -13,7 +13,7 @@ from app.api import data_sources, forms
 from app.api.deps import get_current_user, get_db
 from app.models.relational import (
     Base, DataSource, DataSourceMetadata, DataSourceSyncStatus, Form, FormVersion, MappedFormSyncBinding,
-    MappedFormSyncRun, OntologyMapping, OntologyObject, Tenant,
+    MappedFormSyncRun, OntologyField, OntologyMapping, OntologyObject, OntologyObjectSource, OntologySourceProperty, Tenant,
 )
 from app.services import mapped_form_sync
 
@@ -216,14 +216,25 @@ async def test_saved_sync_reuses_binding_and_persists_real_run_history(sync_clie
         assert not (await db.scalars(select(MappedFormSyncRun))).all()
 
 
+async def bind_object(db, properties):
+    obj = await db.scalar(select(OntologyObject).where(OntologyObject.code == "MesWorkOrder"))
+    fields = {field.code: field for field in (await db.scalars(select(OntologyField).where(OntologyField.object_id == obj.id))).all()}
+    for code in properties.keys() - fields.keys():
+        fields[code] = OntologyField(tenant_id=1, object_id=obj.id, code=code, name=code)
+        db.add(fields[code])
+    obj.sources.clear()
+    await db.flush()
+    obj.sources.append(OntologyObjectSource(tenant_id=1, form_id=1, key_field="work_order_id", properties=[
+        OntologySourceProperty(field=fields[code], form_field=form_field) for code, form_field in properties.items()
+    ]))
+
+
 @pytest.mark.asyncio
 async def test_saved_sync_obeys_object_binding_and_disallows_competing_property_owners(sync_client):
     client, sessions, _, read_keys, _ = sync_client
     target = {name: SYNC_BODY[name] for name in ("entity_name", "object_code", "form_id")}
     async with sessions.begin() as db:
-        obj = await db.scalar(select(OntologyObject).where(OntologyObject.code == "MesWorkOrder"))
-        obj.metadata_json = {"record_binding": {"form_id": 1, "key_field": "work_order_id",
-            "property_fields": {"work_order_id": "work_order_id", "planned_qty": "planned", "completed_qty": "completed"}}}
+        await bind_object(db, {"work_order_id": "work_order_id", "planned_qty": "planned", "completed_qty": "completed"})
         mapped_fields = (await db.scalars(select(OntologyMapping))).all()
         source = await db.get(DataSource, 1)
         source_metadata = await db.scalar(select(DataSourceMetadata))
@@ -248,9 +259,7 @@ async def test_saved_sync_obeys_object_binding_and_disallows_competing_property_
     assert (await form_records(client))[0]["data"]["completed"] == 356
 
     async with sessions.begin() as db:
-        obj = await db.scalar(select(OntologyObject).where(OntologyObject.code == "MesWorkOrder"))
-        obj.metadata_json = {"record_binding": {"form_id": 1, "key_field": "work_order_id",
-            "property_fields": {"work_order_id": "work_order_id", "planned_qty": "planned"}}}
+        await bind_object(db, {"work_order_id": "work_order_id", "planned_qty": "planned"})
     omitted_property = await client.post(f"{BINDINGS_URL}/{binding_id}/runs", json={"source_key": ORDER_ID})
     assert omitted_property.status_code == 422, omitted_property.text
     assert read_keys == [ORDER_ID]

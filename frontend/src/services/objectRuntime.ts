@@ -13,9 +13,14 @@ export interface ObjectRecordLink {
   target_field: string;
 }
 
+export interface ObjectRecordSource extends ObjectRecordBinding {
+  id: number;
+}
+
 export interface RuntimeObjectType extends OntologyObjectInfo {
   record_bound?: boolean;
   record_binding?: ObjectRecordBinding | null;
+  record_sources?: ObjectRecordSource[];
 }
 
 export interface RuntimeRelationType extends OntologyRelationInfo {
@@ -47,6 +52,7 @@ export interface ObjectRecord {
   masked_fields?: string[];
   updated_at?: string | null;
   record_metadata?: RelationshipRecordMetadata;
+  binding_form?: ObjectBindingForm;
 }
 
 export interface ObjectRecordPage {
@@ -55,6 +61,7 @@ export interface ObjectRecordPage {
   page: number;
   page_size: number;
   binding_form?: ObjectBindingForm;
+  binding_forms?: ObjectBindingForm[];
 }
 
 export interface ObjectPropertySource {
@@ -108,6 +115,15 @@ export const loadRelationTypes = () => api.get<{ data: RuntimeRelationType[] }>(
 
 export const bindObjectRecords = (id: number, binding: ObjectRecordBinding) =>
   api.put<{ data: RuntimeObjectType }>(`/semantic-assets/ontology-objects/${id}/record-binding`, binding);
+
+export const addObjectRecordSource = (id: number, binding: ObjectRecordBinding) =>
+  api.post<{ data: RuntimeObjectType }>(`/semantic-assets/ontology-objects/${id}/record-sources`, binding);
+
+export const updateObjectRecordSource = (id: number, sourceId: number, binding: ObjectRecordBinding) =>
+  api.put<{ data: RuntimeObjectType }>(`/semantic-assets/ontology-objects/${id}/record-sources/${sourceId}`, binding);
+
+export const deleteObjectRecordSource = (id: number, sourceId: number) =>
+  api.delete<{ data: RuntimeObjectType }>(`/semantic-assets/ontology-objects/${id}/record-sources/${sourceId}`);
 
 export const bindRelationRecords = (id: number, link: ObjectRecordLink) =>
   api.put<{ data: RuntimeRelationType }>(`/semantic-assets/ontology-relations/${id}/record-link`, link);

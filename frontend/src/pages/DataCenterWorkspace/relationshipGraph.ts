@@ -263,7 +263,7 @@ export async function loadRelationshipOverview(
       const id = relationshipNodeId(typeId, record.key);
       if (nodes.has(id)) continue;
       const node = makeNode(typeId, typeName, record, 0);
-      node.bindingForm = page.binding_form;
+      node.bindingForm = record.binding_form ?? page.binding_form;
       nodes.set(id, node);
       if (nodes.size === MAX_OVERVIEW_NODES) break;
     }

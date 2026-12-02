@@ -126,7 +126,7 @@ Authorization: Bearer <token>
 路径省略 `/api/v1` 前缀（`/` 与 `/health` 除外）。处理函数格式为 `模块.函数名`，可直接在 `backend/app/api/` 中搜索。
 
 <!-- api-routes:start -->
-共 425 个接口。
+共 428 个接口。
 
 ### 根路径（2）
 
@@ -629,7 +629,7 @@ Authorization: Bearer <token>
 | --- | --- | --- | --- |
 | `GET` | `/search` | 登录 | `search.cross_entity_search` |
 
-### `semantic-assets`（35）
+### `semantic-assets`（38）
 
 | 方法 | 路径 | 访问要求 | 处理函数 |
 | --- | --- | --- | --- |
@@ -649,6 +649,9 @@ Authorization: Bearer <token>
 | `PUT` | `/semantic-assets/ontology-objects/{object_id}/record-binding` | 管理员 | `semantic_assets.bind_ontology_records` |
 | `GET` | `/semantic-assets/ontology-objects/{object_id}/record-edit` | 登录 | `semantic_assets.get_ontology_instance_editor` |
 | `PUT` | `/semantic-assets/ontology-objects/{object_id}/record-edit` | 登录 | `semantic_assets.update_ontology_instance` |
+| `POST` | `/semantic-assets/ontology-objects/{object_id}/record-sources` | 管理员 | `semantic_assets.add_ontology_record_source` |
+| `PUT` | `/semantic-assets/ontology-objects/{object_id}/record-sources/{source_id}` | 管理员 | `semantic_assets.update_ontology_record_source` |
+| `DELETE` | `/semantic-assets/ontology-objects/{object_id}/record-sources/{source_id}` | 管理员 | `semantic_assets.delete_ontology_record_source` |
 | `GET` | `/semantic-assets/ontology-objects/{object_id}/records` | 登录 | `semantic_assets.list_ontology_instances` |
 | `PUT` | `/semantic-assets/ontology-objects/{object_id}/similarity-features` | 管理员 | `semantic_assets.update_ontology_similarity_features` |
 | `POST` | `/semantic-assets/ontology-records/batch` | 登录 | `semantic_assets.get_ontology_instances` |

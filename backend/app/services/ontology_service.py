@@ -20,6 +20,7 @@ from app.models.relational import (
     OntologyField,
     OntologyMapping,
     OntologyObject,
+    OntologyObjectSource,
     OntologyPublishLog,
     OntologyRelation,
     OntologyVersion,
@@ -123,8 +124,27 @@ async def set_similarity_features(
     return obj
 
 
+def source_binding(source: OntologyObjectSource) -> dict[str, Any]:
+    return {
+        "form_id": source.form_id,
+        "key_field": source.key_field,
+        "property_fields": {prop.field.code: prop.form_field for prop in source.properties},
+    }
+
+
+def record_bindings(obj: OntologyObject) -> list[dict[str, Any]]:
+    return [{"id": source.id, **source_binding(source)} for source in obj.sources]
+
+
+def record_link(rel: OntologyRelation) -> dict[str, str] | None:
+    rule = next((rule for rule in rel.rules if rule.rule_type == "property_match"), None)
+    if rule is None or rule.source_field is None or rule.target_field is None:
+        return None
+    return {"source_field": rule.source_field.code, "target_field": rule.target_field.code}
+
+
 def object_payload(obj: OntologyObject, *, include_runtime_config: bool = False) -> dict[str, Any]:
-    binding = (obj.metadata_json or {}).get("record_binding")
+    bindings = record_bindings(obj)
     similarity_features = (obj.metadata_json or {}).get("similarity_features")
     payload = {
         "id": str(obj.id),
@@ -138,7 +158,7 @@ def object_payload(obj: OntologyObject, *, include_runtime_config: bool = False)
         "version": obj.version,
         "confidence": obj.confidence,
         "review_status": obj.review_status,
-        "record_bound": bool(binding),
+        "record_bound": bool(bindings),
         "fields": [
             {
                 "id": field.id,
@@ -157,14 +177,15 @@ def object_payload(obj: OntologyObject, *, include_runtime_config: bool = False)
         ],
     }
     if include_runtime_config:
-        payload["record_binding"] = binding
+        payload["record_binding"] = {key: value for key, value in bindings[0].items() if key != "id"} if bindings else None
+        payload["record_sources"] = bindings
     if isinstance(similarity_features, list):
         payload["similarity_features"] = _similarity_features_payload(obj, similarity_features)
     return payload
 
 
 def relation_payload(rel: OntologyRelation, *, include_runtime_config: bool = False) -> dict[str, Any]:
-    link = (rel.metadata_json or {}).get("record_link")
+    link = record_link(rel)
     payload = {
         "id": str(rel.id),
         "db_id": rel.id,
@@ -283,6 +304,7 @@ async def create_or_update_object(
             created_by=actor_id,
             updated_by=actor_id,
             metadata_json=data.get("metadata") or {},
+            sources=[],
         )
         db.add(obj)
         await db.flush()
@@ -344,17 +366,14 @@ async def create_or_update_field(
 
 async def _field_usages(db: AsyncSession, *, tenant_id: int, obj: OntologyObject, field: OntologyField) -> list[str]:
     usages = []
-    binding = (obj.metadata_json or {}).get("record_binding") or {}
-    if field.code in (binding.get("property_fields") or {}):
+    if any(prop.field_id == field.id for source in obj.sources for prop in source.properties):
         usages.append("记录来源")
     relations = (await db.scalars(select(OntologyRelation).where(
         OntologyRelation.tenant_id == tenant_id,
         or_(OntologyRelation.source_object_code == obj.code, OntologyRelation.target_object_code == obj.code),
     ))).all()
     for rel in relations:
-        link = (rel.metadata_json or {}).get("record_link") or {}
-        if ((rel.source_object_code == obj.code and link.get("source_field") == field.code)
-                or (rel.target_object_code == obj.code and link.get("target_field") == field.code)):
+        if any(field.id in (rule.source_field_id, rule.target_field_id) for rule in rel.rules):
             usages.append(f"关系「{rel.name}」的实例匹配")
     mapping_id = await db.scalar(select(OntologyMapping.id).where(
         OntologyMapping.tenant_id == tenant_id,
@@ -414,7 +433,7 @@ async def create_or_update_relation(
         source_code = str(data.get("source_object_code") or existing.source_object_code)
         target_code = str(data.get("target_object_code") or existing.target_object_code)
         if (source_code, target_code) != (existing.source_object_code, existing.target_object_code):
-            existing.metadata_json = {key: value for key, value in (existing.metadata_json or {}).items() if key != "record_link"}
+            existing.rules.clear()
         existing.name = str(data.get("name") or existing.name)
         existing.relation_type = str(data.get("relation_type") or existing.relation_type)
         existing.source_object_id = source_obj.id if source_obj else existing.source_object_id
@@ -446,6 +465,7 @@ async def create_or_update_relation(
         reviewed_by=actor_id,
         reviewed_at=now,
         metadata_json=data.get("metadata") or {},
+        rules=[],
     )
     db.add(relation)
     await db.flush()
@@ -630,7 +650,8 @@ def visible_version_snapshot(snapshot: dict, user: dict) -> dict:
         return snapshot
     return {
         **snapshot,
-        "objects": [{key: value for key, value in item.items() if key != "record_binding"} for item in snapshot.get("objects", [])],
+        "objects": [{key: value for key, value in item.items() if key not in {"record_binding", "record_sources"}}
+                    for item in snapshot.get("objects", [])],
         "relations": [{key: value for key, value in item.items() if key != "record_link"} for item in snapshot.get("relations", [])],
     }
 
@@ -650,10 +671,11 @@ async def impact_analysis(
     obj = await db.scalar(select(OntologyObject).where(OntologyObject.tenant_id == tenant_id, OntologyObject.code == object_code)) if object_code else None
 
     if obj:
-        binding = (obj.metadata_json or {}).get("record_binding") or {}
-        bound_field = (binding.get("property_fields") or {}).get(field_code) if field_code else None
-        if include_runtime_config and binding.get("form_id") and (not field_code or bound_field):
-            form = await db.get(Form, int(binding["form_id"]))
+        for binding in record_bindings(obj) if include_runtime_config else []:
+            bound_field = binding["property_fields"].get(field_code) if field_code else None
+            if field_code and not bound_field:
+                continue
+            form = await db.get(Form, binding["form_id"])
             if form and form.tenant_id == tenant_id:
                 impact = f"记录来源字段 {bound_field}" if bound_field else "对象记录来源"
                 impacted_forms.append({"id": form.id, "name": form.name, "code": form.code, "impact": impact})
@@ -668,7 +690,7 @@ async def impact_analysis(
             .order_by(OntologyRelation.code)
         )).scalars().all()
         for rel in relations:
-            link = (rel.metadata_json or {}).get("record_link") or {}
+            link = record_link(rel) or {}
             link_fields = {link.get("source_field") if rel.source_object_code == obj.code else None,
                            link.get("target_field") if rel.target_object_code == obj.code else None}
             if field_code and field_code not in link_fields:

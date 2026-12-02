@@ -1,10 +1,15 @@
-import { Alert, Button, Dropdown, Empty, Form, Modal, Select, Space, Table, Tabs, Tag, Typography, type MenuProps } from 'antd';
+import {
+  Alert, Button, Dropdown, Empty, Form, Modal, Popconfirm, Segmented, Select, Space, Table, Tabs, Tag, Typography, type MenuProps,
+} from 'antd';
 import { useEffect, useState } from 'react';
 import { getPlatformForm, listPlatformForms, type PlatformForm, type PlatformFormField } from '../../services/api';
 import {
-  bindObjectRecords, bindRelationRecords, loadRelationTypes, objectRuntimeError, objectTypeId,
-  type ObjectRecordBinding, type RuntimeObjectType, type RuntimeRelationType,
+  addObjectRecordSource, bindObjectRecords, bindRelationRecords, deleteObjectRecordSource, loadRelationTypes, objectRuntimeError,
+  objectTypeId, updateObjectRecordSource, type ObjectRecordBinding, type RuntimeObjectType, type RuntimeRelationType,
 } from '../../services/objectRuntime';
+
+type EditableSource = ObjectRecordBinding & { id?: number };
+type SourceKey = number | 'new';
 
 const emptyBinding: ObjectRecordBinding = { form_id: 0, key_field: '', property_fields: {} };
 
@@ -54,44 +59,154 @@ function ObjectBindingEditor({ models, initialObjectId, onChange }: {
   </> : <Empty description="请先在模型设计中发布对象类型" />;
 }
 
+function objectSources(model: RuntimeObjectType): EditableSource[] {
+  return model.record_sources ?? (model.record_binding ? [model.record_binding] : []);
+}
+
+function keyProperty(binding: ObjectRecordBinding | undefined) {
+  return binding && Object.entries(binding.property_fields).find(([, field]) => field === binding.key_field)?.[0];
+}
+
 export function ObjectBindingFields({ model, onChange, showSourceFields = false, initialFormCode }: {
   model: RuntimeObjectType;
   onChange: () => void;
   showSourceFields?: boolean;
   initialFormCode?: string;
 }) {
+  const [sources, setSources] = useState(() => objectSources(model));
   const [forms, setForms] = useState<PlatformForm[]>([]);
-  const [fields, setFields] = useState<PlatformFormField[]>([]);
-  const [draft, setDraft] = useState(model.record_binding ?? emptyBinding);
   const [formsLoading, setFormsLoading] = useState(true);
-  const [fieldsLoading, setFieldsLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
-  const [saveError, setSaveError] = useState('');
-  const [saveSuccess, setSaveSuccess] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [openFieldMenu, setOpenFieldMenu] = useState<string>();
   const [revision, setRevision] = useState(0);
-  const props = objectFields(model);
+  const [active, setActive] = useState<SourceKey>();
+  const [notice, setNotice] = useState('');
+  const [removing, setRemoving] = useState(false);
+  const [removeError, setRemoveError] = useState('');
+  const multiSource = model.record_sources !== undefined;
+
+  useEffect(() => setSources(objectSources(model)), [model]);
 
   useEffect(() => {
     let active = true;
     setFormsLoading(true);
     setLoadError('');
     listPlatformForms().then(response => {
-      if (!active) return;
-      const published = (response.data.data as PlatformForm[]).filter(form => form.status === 'published');
-      setForms(published);
-      const initialForm = initialFormCode ? published.find(form => form.code === initialFormCode) : undefined;
-      if (initialForm) {
-        setDraft(current => current.form_id ? current : { ...emptyBinding, form_id: initialForm.id });
-      }
+      if (active) setForms((response.data.data as PlatformForm[]).filter(form => form.status === 'published'));
     }).catch(error => {
       if (active) setLoadError(objectRuntimeError(error, '无法读取业务表单。'));
     }).finally(() => {
       if (active) setFormsLoading(false);
     });
     return () => { active = false; };
-  }, [initialFormCode, revision]);
+  }, [revision]);
+
+  const initialForm = initialFormCode ? forms.find(form => form.code === initialFormCode) : undefined;
+  const fallback: SourceKey = initialForm
+    ? sources.find(source => source.form_id === initialForm.id)?.id ?? 'new'
+    : sources.length ? sources[0].id ?? 0 : 'new';
+  const current = active === 'new' || sources.some(source => (source.id ?? 0) === active) ? active! : fallback;
+  const selected = current === 'new' ? undefined : sources.find(source => (source.id ?? 0) === current);
+  const formName = (formId: number) => forms.find(form => form.id === formId)?.name ?? `表单 #${formId}`;
+  const sharedKey = keyProperty(sources.find(source => source !== selected));
+
+  function select(key: SourceKey) {
+    setActive(key);
+    setNotice('');
+    setRemoveError('');
+  }
+
+  function saved(updated: RuntimeObjectType, formId: number) {
+    const next = objectSources(updated);
+    setSources(next);
+    setActive(next.find(source => source.form_id === formId)?.id ?? 0);
+    setNotice('记录来源已保存');
+    onChange();
+  }
+
+  async function remove() {
+    if (!selected?.id) return;
+    setRemoving(true);
+    setRemoveError('');
+    try {
+      const response = await deleteObjectRecordSource(objectTypeId(model), selected.id);
+      setSources(objectSources(response.data.data));
+      setActive(undefined);
+      setNotice('记录来源已移除');
+      onChange();
+    } catch (error) {
+      setRemoveError(objectRuntimeError(error, '移除记录来源失败。'));
+    } finally {
+      setRemoving(false);
+    }
+  }
+
+  return <Space direction="vertical" size={14} style={{ width: '100%' }}>
+    {loadError && <Alert message={loadError} type="error" showIcon action={<Button onClick={() => setRevision(value => value + 1)}>重试</Button>} />}
+    {removeError && <Alert message={removeError} type="error" showIcon />}
+    {notice && <Alert message={notice} type="success" showIcon />}
+    {multiSource && sources.length > 0 && <div className="object-browser-toolbar">
+      <Segmented<SourceKey>
+        aria-label="对象记录来源"
+        value={current}
+        disabled={removing}
+        options={[
+          ...sources.map(source => ({ value: source.id ?? 0, label: formName(source.form_id) })),
+          { value: 'new', label: '添加来源' },
+        ]}
+        onChange={select}
+      />
+      {selected?.id && sources.length > 1 && <Popconfirm
+        title="移除该记录来源？"
+        description="移除后，这个表单的记录不再作为此对象的实例。"
+        okText="移除"
+        cancelText="取消"
+        onConfirm={remove}
+      >
+        <Button size="small" danger loading={removing}>移除来源</Button>
+      </Popconfirm>}
+    </div>}
+    {current === 'new' && sources.length > 0 && sharedKey && <Alert
+      type="info"
+      showIcon
+      message={`新来源的业务主键须映射到对象属性「${objectFields(model).find(field => field.code === sharedKey)?.label ?? sharedKey}」，且主键值不能与已有来源重复。`}
+    />}
+    <ObjectSourceFields
+      key={`${model.id}:${current}`}
+      model={model}
+      source={selected}
+      forms={forms.filter(form => form.id === selected?.form_id || !sources.some(source => source.form_id === form.id))}
+      formsLoading={formsLoading}
+      initialFormId={current === 'new' ? initialForm?.id : undefined}
+      multiSource={multiSource}
+      showSourceFields={showSourceFields}
+      onDirty={() => setNotice('')}
+      onSaved={saved}
+    />
+  </Space>;
+}
+
+function ObjectSourceFields({ model, source, forms, formsLoading, initialFormId, multiSource, showSourceFields, onDirty, onSaved }: {
+  model: RuntimeObjectType;
+  source?: EditableSource;
+  forms: PlatformForm[];
+  formsLoading: boolean;
+  initialFormId?: number;
+  multiSource: boolean;
+  showSourceFields: boolean;
+  onDirty: () => void;
+  onSaved: (model: RuntimeObjectType, formId: number) => void;
+}) {
+  const [fields, setFields] = useState<PlatformFormField[]>([]);
+  const [draft, setDraft] = useState<ObjectRecordBinding>(source
+    ? { form_id: source.form_id, key_field: source.key_field, property_fields: source.property_fields }
+    : { ...emptyBinding, form_id: initialFormId ?? 0 });
+  const [fieldsLoading, setFieldsLoading] = useState(false);
+  const [loadError, setLoadError] = useState('');
+  const [saveError, setSaveError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [openFieldMenu, setOpenFieldMenu] = useState<string>();
+  const [revision, setRevision] = useState(0);
+  const props = objectFields(model);
 
   useEffect(() => {
     let active = true;
@@ -120,7 +235,7 @@ export function ObjectBindingFields({ model, onChange, showSourceFields = false,
   function applyDraft(value: ObjectRecordBinding) {
     setDraft(value);
     setSaveError('');
-    setSaveSuccess(false);
+    onDirty();
   }
 
   function matchFields() {
@@ -158,12 +273,12 @@ export function ObjectBindingFields({ model, onChange, showSourceFields = false,
   async function save() {
     setSaving(true);
     setSaveError('');
-    setSaveSuccess(false);
     try {
-      const response = await bindObjectRecords(objectTypeId(model), draft);
-      if (response.data.data.record_binding) setDraft(response.data.data.record_binding);
-      setSaveSuccess(true);
-      onChange();
+      const objectId = objectTypeId(model);
+      const response = source?.id ? await updateObjectRecordSource(objectId, source.id, draft)
+        : multiSource ? await addObjectRecordSource(objectId, draft)
+          : await bindObjectRecords(objectId, draft);
+      onSaved(response.data.data, draft.form_id);
     } catch (error) {
       setSaveError(objectRuntimeError(error, '保存对象记录来源失败。'));
     } finally {
@@ -174,7 +289,6 @@ export function ObjectBindingFields({ model, onChange, showSourceFields = false,
   return <Space direction="vertical" size={14} style={{ width: '100%' }}>
     {loadError && <Alert message={loadError} type="error" showIcon action={<Button onClick={() => setRevision(value => value + 1)}>重试</Button>} />}
     {saveError && <Alert message={saveError} type="error" showIcon />}
-    {saveSuccess && <Alert message="记录来源已保存" type="success" showIcon />}
     <Form layout="vertical" disabled={saving}>
       <Form.Item label="已发布的来源表单">
         <Select
@@ -333,10 +447,16 @@ function RelationBindingFields({ relation, source, target, onChange }: {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState(false);
-  const sourceBinding = source?.record_binding;
-  const targetBinding = target?.record_binding;
-  const sourceOptions = objectFields(source).filter(field => sourceBinding?.property_fields[field.code]).map(field => ({ label: field.label, value: field.code }));
-  const targetOptions = objectFields(target).filter(field => targetBinding && targetBinding.property_fields[field.code] === targetBinding.key_field).map(field => ({ label: field.label, value: field.code }));
+  const sourceBindings = source ? objectSources(source) : [];
+  const targetBindings = target ? objectSources(target) : [];
+  const sourceBinding = sourceBindings.length > 0;
+  const targetBinding = targetBindings.length > 0;
+  const sourceOptions = objectFields(source)
+    .filter(field => sourceBinding && sourceBindings.every(binding => binding.property_fields[field.code]))
+    .map(field => ({ label: field.label, value: field.code }));
+  const targetOptions = objectFields(target)
+    .filter(field => targetBinding && targetBindings.every(binding => binding.property_fields[field.code] === binding.key_field))
+    .map(field => ({ label: field.label, value: field.code }));
   const selectedTarget = targetOptions.some(option => option.value === targetField) ? targetField : targetOptions.length === 1 ? targetOptions[0].value : undefined;
 
   async function save() {

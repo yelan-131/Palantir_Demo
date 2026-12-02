@@ -182,7 +182,9 @@ export default function ObjectBrowser({ isAdmin, openModelDesign }: { isAdmin: b
       {recordError && <Alert type="error" showIcon message={recordError} action={<Button onClick={refresh}>重试</Button>} />}
       {!recordError && !key && <Card
         title={selected.name}
-        extra={list?.binding_form && <Typography.Text type="secondary">记录来源　{list.binding_form.name}</Typography.Text>}
+        extra={list?.binding_form && <Typography.Text type="secondary">
+          记录来源　{(list.binding_forms ?? [list.binding_form]).map(form => form.name).join('、')}
+        </Typography.Text>}
       >
         <Table<ObjectRecord>
           size="middle"

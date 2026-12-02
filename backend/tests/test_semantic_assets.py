@@ -21,20 +21,38 @@ from app.models.relational import (
     OntologyMapping,
     OntologyMappingLayout,
     OntologyObject,
+    OntologyObjectSource,
     OntologyPublishLog,
     OntologyRelation,
+    OntologyRelationRule,
+    OntologySourceProperty,
     OntologyVersion,
     Tenant,
 )
 
 OBJECTS_URL = "/api/v1/semantic-assets/ontology-objects"
 RELATIONS_URL = "/api/v1/semantic-assets/ontology-relations"
-MODEL_TABLES = (OntologyObject, OntologyField, OntologyRelation, OntologyMapping)
+MODEL_TABLES = (
+    OntologyObject, OntologyField, OntologyRelation, OntologyMapping,
+    OntologyObjectSource, OntologySourceProperty, OntologyRelationRule,
+)
+
+
+def record_source(form_id, key_field, properties):
+    return OntologyObjectSource(tenant_id=1, form_id=form_id, key_field=key_field, properties=[
+        OntologySourceProperty(field=field, form_field=form_field) for field, form_field in properties
+    ])
+
+
+def match_rule(source_field, target_field):
+    return OntologyRelationRule(tenant_id=1, rule_type="property_match", source_field=source_field, target_field=target_field)
 
 
 @asynccontextmanager
 async def semantic_client(*models, user=None):
     user = user if user is not None else {"uid": 1, "tenant_id": 1, "is_admin": True}
+    if {OntologyObject, OntologyRelation} & set(models):
+        models = tuple(dict.fromkeys((*models, *MODEL_TABLES)))
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     try:
@@ -272,12 +290,12 @@ async def test_deprecating_keeps_property_names_and_code_cannot_be_reused():
 async def test_updating_properties_removes_omitted_ones_unless_in_use():
     async with semantic_client(*MODEL_TABLES) as (client, sessions):
         async with sessions.begin() as db:
+            fields = [OntologyField(tenant_id=1, code=code, name=label) for code, label in (
+                ("asset_no", "资产编号"), ("supplier", "供应商"), ("notes", "备注"), ("spare", "备用"),
+            )]
             db.add(OntologyObject(
                 id=7, tenant_id=1, code="Asset", name="资产", status="published",
-                metadata_json={"record_binding": {"form_id": 1, "key_field": "no", "property_fields": {"asset_no": "no"}}},
-                fields=[OntologyField(tenant_id=1, code=code, name=label) for code, label in (
-                    ("asset_no", "资产编号"), ("supplier", "供应商"), ("notes", "备注"), ("spare", "备用"),
-                )],
+                sources=[record_source(1, "no", [(fields[0], "no")])], fields=fields,
             ))
             db.add(OntologyMapping(
                 tenant_id=1, source_system="1", source_entity="assets", source_field="supplier_name",
@@ -333,14 +351,16 @@ async def test_relation_create_rejects_duplicates_and_unknown_objects():
 async def test_relation_edit_keeps_code_and_delete_removes_it():
     async with semantic_client(*MODEL_TABLES, OntologyPublishLog, AuditLog) as (client, sessions):
         async with sessions.begin() as db:
+            material, grade = OntologyField(tenant_id=1, code="material", name="材料"), OntologyField(tenant_id=1, code="grade", name="牌号")
             db.add_all([
-                OntologyObject(tenant_id=1, code=code, name=name, status="published")
-                for code, name in (("Valve", "阀门"), ("Material", "材料"), ("Supplier", "供应商"))
+                OntologyObject(tenant_id=1, code="Valve", name="阀门", status="published", fields=[material]),
+                OntologyObject(tenant_id=1, code="Material", name="材料", status="published", fields=[grade]),
+                OntologyObject(tenant_id=1, code="Supplier", name="供应商", status="published"),
             ])
             db.add(OntologyRelation(
                 id=5, tenant_id=1, code="valve_material", name="阀体材料", relation_type="USES",
                 source_object_code="Valve", target_object_code="Material", status="published",
-                metadata_json={"record_link": {"source_field": "material", "target_field": "grade"}},
+                rules=[match_rule(material, grade)],
             ))
         url = f"{RELATIONS_URL}/5"
         body = {"name": "阀体选材", "relation_type": "MADE_OF", "source_object_code": "Valve", "target_object_code": "Material"}
@@ -398,19 +418,20 @@ async def test_publish_promotes_drafts_into_snapshot():
 async def test_impact_analysis_follows_configured_references():
     async with semantic_client(*MODEL_TABLES, Form, KnowledgeObjectLink) as (client, sessions):
         async with sessions.begin() as db:
+            model, material, notes = (OntologyField(tenant_id=1, code=code, name=code) for code in ("model", "material", "notes"))
+            grade = OntologyField(tenant_id=1, code="grade", name="牌号")
             db.add_all([
                 Form(id=3, tenant_id=1, name="阀门台账", code="valve_ledger"),
                 Form(id=4, tenant_id=1, name="同名表单", code="Valve"),
                 OntologyObject(
                     tenant_id=1, code="Valve", name="阀门", status="published",
-                    metadata_json={"record_binding": {"form_id": 3, "key_field": "no", "property_fields": {"model": "model_no"}}},
-                    fields=[OntologyField(tenant_id=1, code=code, name=code) for code in ("model", "material", "notes")],
+                    sources=[record_source(3, "no", [(model, "model_no")])], fields=[model, material, notes],
                 ),
-                OntologyObject(tenant_id=1, code="Material", name="材料", status="published"),
+                OntologyObject(tenant_id=1, code="Material", name="材料", status="published", fields=[grade]),
                 OntologyRelation(
                     tenant_id=1, code="valve_material", name="阀体材料", relation_type="USES",
                     source_object_code="Valve", target_object_code="Material", status="published",
-                    metadata_json={"record_link": {"source_field": "material", "target_field": "grade"}},
+                    rules=[match_rule(material, grade)],
                 ),
             ])
 

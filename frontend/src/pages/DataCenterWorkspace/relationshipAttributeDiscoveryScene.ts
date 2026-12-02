@@ -82,7 +82,7 @@ export async function loadRelationshipAttributeDiscovery(
         discovery.scannedRecords++;
         const target: RelationshipNode = {
           id, typeId, typeName: model.name, key: record.key, values: record.values, level: 1,
-          maskedFields: record.masked_fields, bindingForm: page.binding_form, updatedAt: record.updated_at,
+          maskedFields: record.masked_fields, bindingForm: record.binding_form ?? page.binding_form, updatedAt: record.updated_at,
           recordMetadata: record.record_metadata,
         };
         const referenceMatch = compareRelationshipReferenceProfiles(sourceReferences, prepareRelationshipReferenceProfile(target, model));

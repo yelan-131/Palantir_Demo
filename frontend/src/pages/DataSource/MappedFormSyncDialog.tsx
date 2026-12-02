@@ -33,7 +33,10 @@ interface SourceTable {
   primaryKey: string;
 }
 
-type SyncObject = OntologyObjectInfo & { record_binding?: { form_id: number } | null };
+type SyncObject = OntologyObjectInfo & { record_binding?: { form_id: number } | null; record_sources?: { form_id: number }[] };
+
+const backingFormIds = (item: SyncObject | undefined) =>
+  item?.record_sources?.map(source => source.form_id) ?? (item?.record_binding ? [item.record_binding.form_id] : []);
 
 export default function MappedFormSyncDialog({ sourceId, sourceName, initialEntity, onClose, onSynced }: Props) {
   const [form] = Form.useForm<MappedFormSyncRequest>();
@@ -134,8 +137,8 @@ export default function MappedFormSyncDialog({ sourceId, sourceName, initialEnti
     value: item.code,
     label: `${item.name} (${item.code})`,
   }));
-  const backingFormId = objects.find(item => item.code === selectedObject)?.record_binding?.form_id;
-  const formOptions = forms.filter(item => !backingFormId || item.id === backingFormId)
+  const backingForms = backingFormIds(objects.find(item => item.code === selectedObject));
+  const formOptions = forms.filter(item => !backingForms.length || backingForms.includes(item.id))
     .map(item => ({ value: item.id, label: `${item.name} (${item.code})` }));
 
   const applyBinding = (id: number) => {
@@ -216,7 +219,10 @@ export default function MappedFormSyncDialog({ sourceId, sourceName, initialEnti
             showSearch optionFilterProp="label" placeholder="选择已审核源主键映射的对象"
             disabled={!table || loadFailed} options={objectOptions}
             notFoundContent={objectOptions.length ? '没有匹配的对象' : <Link to={`/data-center/objects?view=ontology&section=mapping&sourceId=${sourceId}`}>前往模型设计配置主键映射</Link>}
-            onChange={code => form.setFieldValue('form_id', objects.find(item => item.code === code)?.record_binding?.form_id)}
+            onChange={code => {
+              const formIds = backingFormIds(objects.find(item => item.code === code));
+              form.setFieldValue('form_id', formIds.length === 1 ? formIds[0] : undefined);
+            }}
           />
         </Form.Item>
         <Form.Item

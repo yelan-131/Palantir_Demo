@@ -78,6 +78,7 @@
 | 文档 | 内容 |
 | --- | --- |
 | [0.4.0 阶段规划](design/roadmap-0.4.0.md) | 建议方案与截至 0.3.22 的进展对照，不是发布承诺 |
+| [对象与关系结构调整方案](design/ontology-relations-redesign.md) | 记录来源入表、多对多关系实例、稳定记录标识、表单关联字段对应、Neo4j 派生索引、推断关系改为后端候选；版本归属待确认 |
 | [SaaS 产品化第一阶段](design/saas-phase-1.md) | 首个 SaaS 边界、已实现的守卫、模块成熟度、上线检查清单 |
 | [配置资产生命周期](design/low-code/configuration-lifecycle.md) | 应用、表单等可配置资产的草稿、发布、停用、归档规则 |
 | [表单管理交互设计](design/low-code/form-designer-interaction.md) | 表单设计器尚未实现的交互构想 |

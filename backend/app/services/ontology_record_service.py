@@ -15,7 +15,8 @@ from app.config import settings
 from app.core.permissions import allowed_form_fields
 from app.core.principal import current_tenant_id, current_user_id
 from app.models.relational import (
-    DataSource, Form, MappedFormSyncBinding, OntologyMapping, OntologyObject, OntologyRecordMetadata, OntologyRelation,
+    DataSource, Form, MappedFormSyncBinding, OntologyMapping, OntologyObject, OntologyObjectSource,
+    OntologyRecordMetadata, OntologyRelation, OntologyRelationRule, OntologySourceProperty,
 )
 from app.services import field_uniqueness, form_files, form_rules, records
 from app.services.designer_permissions import field_settings, require_action
@@ -24,7 +25,7 @@ from app.services.form_rules import config as field_config
 from app.services.form_runtime import _field_proxy_from_payload, _latest_form_version
 from app.services.form_schemas import DynamicRecordUpdate
 from app.services.form_workflow_start import _protect_pending_form_record
-from app.services.ontology_service import log_ontology_action
+from app.services.ontology_service import log_ontology_action, record_bindings, record_link
 from app.services.static_options import parse_options
 from app.services.workflow_field_policy import current_policy
 
@@ -103,35 +104,170 @@ async def _view_for_binding(db, user, obj, binding, *, require_view=True) -> Rec
     return RecordView(obj, form, version.version, fields, key_field.field_name, properties)
 
 
-async def _active_view(db, user, obj, *, require_view=True) -> RecordView:
-    binding = (obj.metadata_json or {}).get("record_binding")
-    if not binding:
+async def _active_views(db, user, obj, *, require_view=True) -> list[RecordView]:
+    """Views over every record source; sources the user cannot view are skipped unless none remain."""
+    bindings = record_bindings(obj)
+    if not bindings:
         raise HTTPException(409, "此对象类型尚未绑定记录来源")
-    return await _view_for_binding(db, user, obj, binding, require_view=require_view)
+    views, denied = [], None
+    for binding in bindings:
+        try:
+            views.append(await _view_for_binding(db, user, obj, binding, require_view=require_view))
+        except HTTPException as exc:
+            if exc.status_code != 403 or len(bindings) == 1:
+                raise
+            denied = exc
+    if not views:
+        raise denied
+    return views
+
+
+async def _saved_sync_forms(db, tenant_id, obj) -> set[int]:
+    return set((await db.scalars(select(MappedFormSyncBinding.form_id).where(
+        MappedFormSyncBinding.tenant_id == tenant_id,
+        MappedFormSyncBinding.object_code == obj.code,
+    ))).all())
+
+
+def _key_kind(view: RecordView) -> str | None:
+    return next((_KEY_TYPES.get(str(field.field_type).lower()) for field in view.fields if field.field_name == view.key_field), None)
+
+
+async def _require_distinct_keys(db, view: RecordView, others: list[RecordView]):
+    if not others:
+        return
+    keys = set()
+    async for raw in records.iter_raw(db, view.form, fields=view.fields):
+        if raw.get("status") not in {"draft", "archived"} and (key := _key(raw["data"].get(view.key_field))) is not None:
+            keys.add(key)
+    for other in others:
+        async for raw in records.iter_raw(db, other.form, fields=other.fields):
+            key = _key(raw["data"].get(other.key_field))
+            if raw.get("status") not in {"draft", "archived"} and key in keys:
+                raise HTTPException(409, f"记录来源之间存在重复主键「{key}」，同一对象的主键必须唯一")
+
+
+async def _require_links_kept(db, user, obj, view: RecordView, others: list[RecordView]):
+    """Every target source of an outgoing match rule must stay reachable from the saved source."""
+    relations = (await db.scalars(select(OntologyRelation).where(
+        OntologyRelation.tenant_id == obj.tenant_id, OntologyRelation.status == "published",
+        OntologyRelation.source_object_code == obj.code,
+    ))).all()
+    for rel in relations:
+        if not (link := record_link(rel)):
+            continue
+        if rel.target_object_code == obj.code:
+            targets = [*others, view]
+        else:
+            try:
+                target_type = await _published_type(db, obj.tenant_id, code=rel.target_object_code)
+                targets = [await _view_for_binding(db, user, target_type, binding, require_view=False)
+                           for binding in record_bindings(target_type)]
+            except HTTPException:
+                continue
+        if not all(_valid_link(view, target, link) for target in targets):
+            name = next((field.name for field in obj.fields if field.code == link["source_field"]), link["source_field"])
+            raise HTTPException(422, f"关系「{rel.name}」按对象属性「{name}」匹配，请在此来源中映射该属性，且字段类型与目标主键一致")
+
+
+async def _save_source(db, user, obj, view: RecordView, source: OntologyObjectSource | None) -> OntologyObjectSource:
+    tenant_id = obj.tenant_id
+    other_sources = [item for item in obj.sources if item is not source]
+    if any(item.form_id == view.form.id for item in other_sources):
+        raise HTTPException(409, "该表单已是此对象的记录来源")
+    saved_forms = await _saved_sync_forms(db, tenant_id, obj)
+    if saved_forms - {view.form.id} - {item.form_id for item in other_sources}:
+        raise HTTPException(409, "对象的已保存同步配置使用了其他来源表单")
+    current = record_bindings(obj)[obj.sources.index(source)] if source is not None else None
+    if current and current["form_id"] in saved_forms and (current["key_field"] != view.key_field or any(
+        view.properties.get(code) != field for code, field in current["property_fields"].items()
+    )):
+        raise HTTPException(409, "请先处理依赖现有主键和属性映射的已保存同步配置")
+
+    others = [await _view_for_binding(db, user, obj, binding, require_view=False)
+              for binding in record_bindings(obj) if source is None or binding["id"] != source.id]
+    if any(other.key_properties != view.key_properties or _key_kind(other) != _key_kind(view) for other in others):
+        raise HTTPException(422, "同一对象的记录来源须把主键映射到相同的对象属性，且主键类型一致")
+    await _require_links_kept(db, user, obj, view, others)
+    await _require_distinct_keys(db, view, others)
+
+    fields = {field.code: field for field in obj.fields}
+    if source is None:
+        source = OntologyObjectSource(
+            tenant_id=tenant_id, form_id=view.form.id, key_field=view.key_field, created_by=current_user_id(user),
+            position=max((item.position for item in obj.sources), default=-1) + 1, properties=[],
+        )
+        obj.sources.append(source)
+    source.form_id, source.key_field, source.updated_by = view.form.id, view.key_field, current_user_id(user)
+    existing = {prop.field.code: prop for prop in source.properties}
+    for code, prop in existing.items():
+        if code not in view.properties:
+            source.properties.remove(prop)
+    for code, form_field in view.properties.items():
+        if code in existing:
+            existing[code].form_field = form_field
+        else:
+            source.properties.append(OntologySourceProperty(field=fields[code], form_field=form_field))
+    await db.flush()
+    return source
+
+
+async def _log_sources(db, user, obj, action):
+    await log_ontology_action(
+        db, tenant_id=obj.tenant_id, action=action, resource_type="ontology_object",
+        resource_id=obj.id, actor_id=current_user_id(user), detail={"record_sources": record_bindings(obj)},
+    )
 
 
 async def set_record_binding(db, user, object_id, body) -> OntologyObject:
+    """Configure the only record source; objects with several sources use the source endpoints."""
     tenant_id = current_tenant_id(user)
     await field_uniqueness.lock(db, tenant_id)
     obj = await _published_type(db, tenant_id, object_id=object_id)
     view = await _view_for_binding(db, user, obj, body)
-    saved_forms = set((await db.scalars(select(MappedFormSyncBinding.form_id).where(
-        MappedFormSyncBinding.tenant_id == tenant_id,
-        MappedFormSyncBinding.object_code == obj.code,
-    ))).all())
-    if saved_forms - {view.form.id}:
-        raise HTTPException(409, "对象的已保存同步配置使用了其他来源表单")
-    current = (obj.metadata_json or {}).get("record_binding") or {}
-    next_binding = {"form_id": view.form.id, "key_field": view.key_field, "property_fields": view.properties}
-    if saved_forms and (current.get("key_field", view.key_field) != view.key_field or any(
-        view.properties.get(code) != field for code, field in current.get("property_fields", {}).items()
-    )):
-        raise HTTPException(409, "请先处理依赖现有主键和属性映射的已保存同步配置")
-    obj.metadata_json = {**(obj.metadata_json or {}), "record_binding": next_binding}
-    await log_ontology_action(
-        db, tenant_id=tenant_id, action="set_record_binding", resource_type="ontology_object",
-        resource_id=obj.id, actor_id=current_user_id(user), detail=next_binding,
-    )
+    if len(obj.sources) > 1:
+        raise HTTPException(409, "对象已绑定多个记录来源，请在来源列表中修改")
+    await _save_source(db, user, obj, view, obj.sources[0] if obj.sources else None)
+    await _log_sources(db, user, obj, "set_record_binding")
+    return obj
+
+
+def _object_source(obj, source_id) -> OntologyObjectSource:
+    source = next((item for item in obj.sources if item.id == source_id), None)
+    if source is None:
+        raise HTTPException(404, "记录来源不存在")
+    return source
+
+
+async def add_record_source(db, user, object_id, body) -> OntologyObject:
+    tenant_id = current_tenant_id(user)
+    await field_uniqueness.lock(db, tenant_id)
+    obj = await _published_type(db, tenant_id, object_id=object_id)
+    await _save_source(db, user, obj, await _view_for_binding(db, user, obj, body), None)
+    await _log_sources(db, user, obj, "add_record_source")
+    return obj
+
+
+async def update_record_source(db, user, object_id, source_id, body) -> OntologyObject:
+    tenant_id = current_tenant_id(user)
+    await field_uniqueness.lock(db, tenant_id)
+    obj = await _published_type(db, tenant_id, object_id=object_id)
+    source = _object_source(obj, source_id)
+    await _save_source(db, user, obj, await _view_for_binding(db, user, obj, body), source)
+    await _log_sources(db, user, obj, "update_record_source")
+    return obj
+
+
+async def delete_record_source(db, user, object_id, source_id) -> OntologyObject:
+    tenant_id = current_tenant_id(user)
+    await field_uniqueness.lock(db, tenant_id)
+    obj = await _published_type(db, tenant_id, object_id=object_id)
+    source = _object_source(obj, source_id)
+    if source.form_id in await _saved_sync_forms(db, tenant_id, obj):
+        raise HTTPException(409, "该来源表单仍被已保存的同步配置使用，请先处理该配置")
+    obj.sources.remove(source)
+    await db.flush()
+    await _log_sources(db, user, obj, "delete_record_source")
     return obj
 
 
@@ -155,11 +291,20 @@ async def set_record_link(db, user, relation_id, link) -> OntologyRelation:
     ))
     if not rel:
         raise HTTPException(404, "未找到已发布的关系类型")
-    source = await _active_view(db, user, await _published_type(db, tenant_id, code=rel.source_object_code))
-    target = await _active_view(db, user, await _published_type(db, tenant_id, code=rel.target_object_code))
-    if not _valid_link(source, target, link):
+    source_type = await _published_type(db, tenant_id, code=rel.source_object_code)
+    target_type = await _published_type(db, tenant_id, code=rel.target_object_code)
+    sources = await _active_views(db, user, source_type)
+    targets = await _active_views(db, user, target_type)
+    if not all(_valid_link(source, target, link) for source in sources for target in targets):
         raise HTTPException(422, "来源属性与目标主键必须是同类型的已映射文本或整数属性")
-    rel.metadata_json = {**(rel.metadata_json or {}), "record_link": link}
+    source_field = next(field for field in source_type.fields if field.code == link["source_field"])
+    target_field = next(field for field in target_type.fields if field.code == link["target_field"])
+    rule = next((rule for rule in rel.rules if rule.rule_type == "property_match"), None)
+    if rule is None:
+        rule = OntologyRelationRule(tenant_id=tenant_id, rule_type="property_match", created_by=current_user_id(user))
+        rel.rules.append(rule)
+    rule.source_field, rule.target_field = source_field, target_field
+    await db.flush()
     await log_ontology_action(
         db, tenant_id=tenant_id, action="set_record_link", resource_type="ontology_relation",
         resource_id=rel.id, actor_id=current_user_id(user), detail=link,
@@ -198,13 +343,22 @@ async def _iter_instances(db, user, view, *, filter_field=None, filter_value=Non
         yield item, masked_codes, raw
 
 
+async def _iter_object_instances(db, user, views, *, key=None):
+    for view in views:
+        filters = {"filter_field": view.key_field, "filter_value": key} if key is not None else {}
+        async for item, masked, raw in _iter_instances(db, user, view, **filters):
+            yield view, item, masked, raw
+
+
 async def list_instances(db, user, object_id, *, q, page, page_size, exact_name_fields: tuple[str, ...] | None = None) -> dict:
     obj = await _published_type(db, current_tenant_id(user), object_id=object_id)
-    view = await _active_view(db, user, obj)
+    views = await _active_views(db, user, obj)
     query = q.strip().casefold() if q else ""
     offset = (page - 1) * page_size
     total, items = 0, []
-    async for item, masked, _ in _iter_instances(db, user, view):
+    async for view, item, masked, _ in _iter_object_instances(db, user, views):
+        if len(views) > 1:
+            item["binding_form"] = view.form_info
         if query and exact_name_fields is not None:
             visible_names = (item["values"].get(code) for code in exact_name_fields if code not in masked)
             if query != item["key"].strip().casefold() and not any(
@@ -219,11 +373,14 @@ async def list_instances(db, user, object_id, *, q, page, page_size, exact_name_
         if offset <= total < offset + page_size:
             items.append(item)
         total += 1
-    return {"items": items, "total": total, "page": page, "page_size": page_size, "binding_form": view.form_info}
+    result = {"items": items, "total": total, "page": page, "page_size": page_size, "binding_form": views[0].form_info}
+    if len(views) > 1:
+        result["binding_forms"] = [view.form_info for view in views]
+    return result
 
 
 async def _related_records(db, user, view, item, masked, rel, *, outgoing: bool) -> dict | None:
-    link = (rel.metadata_json or {}).get("record_link")
+    link = record_link(rel)
     if not link:
         return None
     tenant_id = view.object_type.tenant_id
@@ -235,14 +392,14 @@ async def _related_records(db, user, view, item, masked, rel, *, outgoing: bool)
         "state": "unbound", "total": 0, "records": [],
     }
     try:
-        other = await _active_view(db, user, related)
+        others = await _active_views(db, user, related)
     except HTTPException as exc:
         if exc.status_code not in {403, 404, 409, 422}:
             raise
         section["state"] = "restricted" if exc.status_code == 403 else "unbound"
         return section
-    source, target = (view, other) if outgoing else (other, view)
-    if not _valid_link(source, target, link):
+    others = [other for other in others if _valid_link(*((view, other) if outgoing else (other, view)), link)]
+    if not others:
         return section
     own_property = link["source_field" if outgoing else "target_field"]
     other_property = link["target_field" if outgoing else "source_field"]
@@ -253,12 +410,13 @@ async def _related_records(db, user, view, item, masked, rel, *, outgoing: bool)
     section["state"] = "missing"
     if value is None:
         return section
-    async for record, _masked, _raw in _iter_instances(
-        db, user, other, filter_field=other.properties[other_property], filter_value=value,
-    ):
-        section["total"] += 1
-        if section["total"] <= _LINK_PREVIEW_LIMIT:
-            section["records"].append(record)
+    for other in others:
+        async for record, _masked, _raw in _iter_instances(
+            db, user, other, filter_field=other.properties[other_property], filter_value=value,
+        ):
+            section["total"] += 1
+            if section["total"] <= _LINK_PREVIEW_LIMIT:
+                section["records"].append(record)
     if outgoing and section["total"] > 1:
         section.update(state="ambiguous", records=[])
     elif section["total"]:
@@ -295,9 +453,9 @@ async def _mapped_sources(db, view, visible_codes) -> dict:
     return {code: origins[0] for code, origins in grouped.items() if len(origins) == 1}
 
 
-async def _find_instance(db, user, view, key):
+async def _find_instance(db, user, views, key):
     match = None
-    async for row in _iter_instances(db, user, view, filter_field=view.key_field, filter_value=key):
+    async for row in _iter_object_instances(db, user, views, key=key):
         if match is not None:
             raise HTTPException(409, "存在多条同主键的对象记录")
         match = row
@@ -404,8 +562,7 @@ async def _write_record_metadata(db, user, view, raw, row, current, next_metadat
 async def get_instance(db, user, object_id, key) -> dict:
     tenant_id = current_tenant_id(user)
     obj = await _published_type(db, tenant_id, object_id=object_id)
-    view = await _active_view(db, user, obj)
-    item, masked, raw = await _find_instance(db, user, view, key)
+    view, item, masked, raw = await _find_instance(db, user, await _active_views(db, user, obj), key)
     _, record_metadata = await _load_record_metadata(db, view, raw)
     relations = (await db.scalars(select(OntologyRelation).where(
         OntologyRelation.tenant_id == tenant_id, OntologyRelation.status == "published",
@@ -449,8 +606,7 @@ async def get_instances(db, user, refs: list[tuple[int, str]]) -> list[dict]:
 
 async def get_instance_attachment(db, user, object_id, key, property_code, file_id) -> tuple[dict, Path]:
     obj = await _published_type(db, current_tenant_id(user), object_id=object_id)
-    view = await _active_view(db, user, obj)
-    item, masked, _ = await _find_instance(db, user, view, key)
+    view, item, masked, _ = await _find_instance(db, user, await _active_views(db, user, obj), key)
     field_name = view.properties.get(property_code)
     field = next((field for field in view.fields if field.field_name == field_name), None)
     if field is None or field.field_type != "json" or property_code in masked:
@@ -534,10 +690,9 @@ def _edit_token(user, view, key, raw):
 
 async def _record_editor(db, user, object_id, key, *, lock_record=False):
     obj = await _published_type(db, current_tenant_id(user), object_id=object_id)
-    view = await _active_view(db, user, obj)
+    view, item, masked, raw = await _find_instance(db, user, await _active_views(db, user, obj), key)
     cache = {}
     await records.require_form_permission(db, user, view.form.id, "edit", cache=cache)
-    item, masked, raw = await _find_instance(db, user, view, key)
     if lock_record:
         locked = await records.read_raw(db, view.form, raw["id"], lock=True, fields=view.fields)
         if locked != raw:
@@ -609,12 +764,12 @@ async def _rename_dependencies(db, user, view):
         OntologyObject.tenant_id == tenant_id, OntologyObject.status == "published",
     ))).all()
     by_code = {obj.code: obj for obj in objects}
-    bindings = {obj.code: (obj.metadata_json or {}).get("record_binding") or {} for obj in objects}
-    target_codes = {code for code, binding in bindings.items()
-                    if binding.get("form_id") == view.form.id and binding.get("key_field") == view.key_field}
+    bindings = {obj.code: record_bindings(obj) for obj in objects}
+    target_codes = {code for code, items in bindings.items()
+                    if any(binding["form_id"] == view.form.id and binding["key_field"] == view.key_field for binding in items)}
     primary_fields = {}
-    for binding in bindings.values():
-        if binding.get("form_id") and binding.get("key_field"):
+    for items in bindings.values():
+        for binding in items:
             primary_fields.setdefault(binding["form_id"], set()).add(binding["key_field"])
 
     sync = MappedFormSyncBinding
@@ -626,34 +781,35 @@ async def _rename_dependencies(db, user, view):
     relations = (await db.scalars(select(OntologyRelation).where(
         OntologyRelation.tenant_id == tenant_id, OntologyRelation.status == "published",
     ))).all()
-    source_forms = {view.form.id} | {bindings.get(rel.source_object_code, {}).get("form_id") for rel in relations
-                                   if rel.target_object_code in target_codes}
-    views = {view.object_type.code: view}
+    source_forms = {view.form.id} | {binding["form_id"] for rel in relations if rel.target_object_code in target_codes
+                                   for binding in bindings.get(rel.source_object_code, [])}
+    views = {view.object_type.code: [view]}
     references, outgoing = {}, {}
     for relation in relations:
-        if bindings.get(relation.source_object_code, {}).get("form_id") not in source_forms:
+        if not any(binding["form_id"] in source_forms for binding in bindings.get(relation.source_object_code, [])):
             continue
-        link = (relation.metadata_json or {}).get("record_link") or {}
-        if not link.get("source_field") or not link.get("target_field"):
+        link = record_link(relation)
+        if not link:
             continue
         for code in (relation.source_object_code, relation.target_object_code):
             if code in views or code not in by_code:
                 continue
             try:
                 # Discover real dependencies even if the editor cannot see their source rows.
-                views[code] = await _active_view(db, user, by_code[code], require_view=False)
+                views[code] = await _active_views(db, user, by_code[code], require_view=False)
             except HTTPException as exc:
                 if exc.status_code not in {404, 409, 422}:
                     raise
-                views[code] = None
-        source, target = views.get(relation.source_object_code), views.get(relation.target_object_code)
-        if not source or not target or not _valid_link(source, target, link):
-            continue
-        field = source.properties[link["source_field"]]
-        if relation.target_object_code in target_codes:
-            references.setdefault(source.form.id, (source, set()))[1].add(field)
-        else:
-            outgoing.setdefault((source.form.id, field), {})[(target.form.id, target.key_field)] = target
+                views[code] = []
+        for source in views.get(relation.source_object_code) or []:
+            for target in views.get(relation.target_object_code) or []:
+                if not _valid_link(source, target, link):
+                    continue
+                field = source.properties[link["source_field"]]
+                if relation.target_object_code in target_codes:
+                    references.setdefault(source.form.id, (source, set()))[1].add(field)
+                else:
+                    outgoing.setdefault((source.form.id, field), {})[(target.form.id, target.key_field)] = target
 
     managed_fields = {}
     if references:
@@ -666,7 +822,7 @@ async def _rename_dependencies(db, user, view):
             mapping.status.in_(("approved", "published")),
         ))).all()
         for form_id, code, property_code in managed:
-            properties = bindings.get(code, {}).get("property_fields") or {}
+            properties = next((binding["property_fields"] for binding in bindings.get(code, []) if binding["form_id"] == form_id), {})
             managed_fields.setdefault(form_id, set()).add(properties.get(property_code, property_code))
     return references, outgoing, primary_fields, managed_fields
 
