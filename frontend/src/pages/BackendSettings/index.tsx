@@ -35,7 +35,7 @@ export default function BackendSettings({ section }: { section: string }) {
   const run = async (operation: () => Promise<unknown>) => {
     setBusy(true); setError(''); setResult(null);
     try { await operation(); }
-    catch (err: any) { const detail = err?.response?.data?.detail; setError(typeof detail === 'string' ? detail : err?.message || '操作失败，请稍后重试'); }
+    catch (err: any) { const detail = err?.response?.data?.detail; setError(typeof detail === 'string' ? detail : detail?.message || err?.message || '操作失败，请稍后重试'); }
     finally { setBusy(false); }
   };
 
@@ -52,7 +52,7 @@ export default function BackendSettings({ section }: { section: string }) {
   return <Space direction="vertical" size="large" style={{ width: '100%' }}>
     {error && <Alert type="error" showIcon message="操作未完成" description={error} />}
     {section === 'entity-timeline' && <>
-      <Alert type="info" showIcon message="实体变更时间线（实验功能）" description="查询指定时点以前的变更记录。当前后端存在演示回退数据，结果不代表完整的历史状态重建。" />
+      <Alert type="info" showIcon message="实体变更时间线（实验功能）" description="从图谱中查询指定时点以前最近的实体版本。图谱服务不可用时会直接提示，不再返回演示数据；图谱数据不区分租户。" />
       <Typography.Text type="secondary">本地示例：实体 ID 810000，查询日期 2026-05-21，可分别查看 09:45 和 10:00 的版本。</Typography.Text>
       <Form layout="inline" onFinish={values => run(async () => { const response = await getEntityTimeline(values.entityId, values.timestamp.format('YYYY-MM-DDTHH:mm:ss')); setResult(response.data); })}>
         <Form.Item name="entityId" label="实体 ID" rules={[{ required: true }]}><InputNumber min={0} precision={0} /></Form.Item>

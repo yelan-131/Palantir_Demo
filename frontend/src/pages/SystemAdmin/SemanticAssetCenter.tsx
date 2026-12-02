@@ -5,7 +5,7 @@ import { FileSearchOutlined, ReloadOutlined } from '@/components/Icon/ant';
 import { Button, Card, Empty, Form, Input, Modal, Segmented, Select, Space, Tabs, Tag, Typography, message } from 'antd';
 import { type Connection, type Edge, type Node } from 'reactflow';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { type OntologyCandidateInfo, approveSemanticOntologyCandidate, createSemanticDataQualityRule, createSemanticMappingCandidate, createSemanticOntologyObject, createSemanticOntologyRelation, deleteSemanticDataQualityRule, generateSemanticOntologyCandidates, getSemanticMappingWorkbench, getSemanticOntologyImpact, listSemanticDataAssets, listSemanticOntologyCandidates, listSemanticOntologyMappings, listSemanticOntologyObjects, listSemanticOntologyRelations, listSemanticOntologyVersions, publishSemanticOntology, rejectSemanticOntologyCandidate, saveSemanticMappingLayout, scanSemanticDataAssetMetadata, updateSemanticDataQualityRule, type SemanticMappingWorkbenchResponse } from '../../services/api';
+import { type OntologyCandidateInfo, approveSemanticOntologyCandidate, createSemanticDataQualityRule, createSemanticMappingCandidate, createSemanticOntologyObject, createSemanticOntologyRelation, deleteSemanticDataQualityRule, deleteSemanticOntologyRelation, generateSemanticOntologyCandidates, getSemanticMappingWorkbench, getSemanticOntologyImpact, listSemanticDataAssets, listSemanticOntologyCandidates, listSemanticOntologyMappings, listSemanticOntologyObjects, listSemanticOntologyRelations, listSemanticOntologyVersions, publishSemanticOntology, rejectSemanticOntologyCandidate, saveSemanticMappingLayout, scanSemanticDataAssetMetadata, updateSemanticDataQualityRule, updateSemanticOntologyObject, updateSemanticOntologyRelation, type SemanticMappingWorkbenchResponse } from '../../services/api';
 import { getTableQualityRules, tableMatchesBusinessDomain, type DataAsset, type DataQualityRule, type OntologyMapping, type OntologyObject, type OntologyRelation, type OntologyVersion, type SemanticAssetCenterView } from './semanticAssetShared';
 import './knowledgeWorkspace.css';
 import './dataAssetWorkspace.css';
@@ -68,6 +68,8 @@ export default function SemanticAssetCenter({ view, onViewChange, embedded = fal
   const [ontologyTab, setOntologyTab] = useState(requestedSection);
   const [objectModalOpen, setObjectModalOpen] = useState(false);
   const [editingObject, setEditingObject] = useState(false);
+  const [editingObjectId, setEditingObjectId] = useState<number>();
+  const [editingRelationId, setEditingRelationId] = useState<number>();
   const [propertyCandidate, setPropertyCandidate] = useState<{ source: Node; object: OntologyObject }>();
   const [savingPropertyCandidate, setSavingPropertyCandidate] = useState(false);
   const [relationModalOpen, setRelationModalOpen] = useState(false);
@@ -163,9 +165,10 @@ export default function SemanticAssetCenter({ view, onViewChange, embedded = fal
   }, [ontologyCandidates]);
   const ontologyPublishStats = useMemo(() => ({
     objects: objects.length,
+    draftObjects: objects.filter((item) => item.status === 'draft').length,
     fields: objects.reduce((sum, item) => sum + item.fields.length, 0),
     relations: relations.length,
-    graphRelations: relations.filter((item) => item.graph).length,
+    draftRelations: relations.filter((item) => item.status === 'draft').length,
     mappings: ontologyMappings.length,
   }), [objects, ontologyMappings, relations]);
   const filteredTables = useMemo(() => {
@@ -558,6 +561,7 @@ export default function SemanticAssetCenter({ view, onViewChange, embedded = fal
 
   const openObjectModal = (object?: OntologyObject) => {
     setEditingObject(Boolean(object));
+    setEditingObjectId(object ? Number(object.db_id ?? object.id) : undefined);
     ontologyObjectForm.resetFields();
     ontologyObjectForm.setFieldsValue(object ? {
       name: object.name,
@@ -642,7 +646,7 @@ export default function SemanticAssetCenter({ view, onViewChange, embedded = fal
     }
     setSavingObject(true);
     try {
-      await createSemanticOntologyObject({
+      const payload = {
         name: values.name,
         code: values.code.trim(),
         domain: values.domain,
@@ -660,7 +664,9 @@ export default function SemanticAssetCenter({ view, onViewChange, embedded = fal
           form: field.form ?? true,
           searchable: field.search ?? false,
         })),
-      });
+      };
+      if (editingObject && editingObjectId) await updateSemanticOntologyObject(editingObjectId, payload);
+      else await createSemanticOntologyObject(payload);
       setObjectModalOpen(false);
       ontologyObjectForm.resetFields();
       await refreshOntologyGovernance();
@@ -681,12 +687,20 @@ export default function SemanticAssetCenter({ view, onViewChange, embedded = fal
       okButtonProps: { danger: true },
       cancelText: '取消',
       onOk: async () => {
-        await createSemanticOntologyObject({
-          ...selectedObject,
-          status: 'deprecated',
-          source_type: 'manual',
-          source_ref: selectedObject.source,
-        });
+        try {
+          await updateSemanticOntologyObject(Number(selectedObject.db_id ?? selectedObject.id), {
+            name: selectedObject.name,
+            code: selectedObject.code,
+            domain: selectedObject.domain,
+            description: selectedObject.description,
+            status: 'deprecated',
+            source_type: 'manual',
+            source_ref: selectedObject.source,
+          });
+        } catch (error: any) {
+          message.error(error?.response?.data?.detail ?? '对象废弃失败');
+          return;
+        }
         await refreshOntologyGovernance();
         message.success('对象已标记为废弃');
       },
@@ -694,29 +708,64 @@ export default function SemanticAssetCenter({ view, onViewChange, embedded = fal
   };
 
   const openRelationModal = (source: OntologyObject | undefined = selectedObject) => {
+    setEditingRelationId(undefined);
     ontologyRelationForm.resetFields();
     ontologyRelationForm.setFieldsValue({
       relation_type: 'RELATED_TO',
-      graph_enabled: true,
       source_object_code: source?.code,
     });
     setRelationModalOpen(true);
+  };
+
+  const openRelationEditor = (relation: OntologyRelation) => {
+    setEditingRelationId(Number(relation.db_id ?? relation.id));
+    ontologyRelationForm.resetFields();
+    ontologyRelationForm.setFieldsValue({
+      name: relation.label,
+      code: relation.code,
+      relation_type: relation.type,
+      source_object_code: relation.source,
+      target_object_code: relation.target,
+      description: relation.description,
+    });
+    setRelationModalOpen(true);
+  };
+
+  const deleteOntologyRelation = (relation: OntologyRelation) => {
+    Modal.confirm({
+      title: '删除关系',
+      content: relation.record_linked
+        ? `「${relation.label}」已配置记录匹配，删除后关系探索中不再显示这条关系的记录连线。`
+        : `确定删除「${relation.label}」？`,
+      okText: '删除',
+      okButtonProps: { danger: true },
+      cancelText: '取消',
+      onOk: async () => {
+        try {
+          await deleteSemanticOntologyRelation(Number(relation.db_id ?? relation.id));
+        } catch (error: any) {
+          message.error(error?.response?.data?.detail ?? '关系删除失败');
+          return;
+        }
+        await refreshOntologyGovernance();
+        message.success('关系已删除');
+      },
+    });
   };
 
   const saveOntologyRelation = async () => {
     const values = await ontologyRelationForm.validateFields();
     setSavingRelation(true);
     try {
-      await createSemanticOntologyRelation({
+      const payload = {
         name: values.name,
-        code: values.code,
-        relation_type: values.relation_type,
+        relation_type: values.relation_type.trim(),
         source_object_code: values.source_object_code,
         target_object_code: values.target_object_code,
         description: values.description,
-        graph_enabled: values.graph_enabled,
-        source_type: 'manual',
-      });
+      };
+      if (editingRelationId) await updateSemanticOntologyRelation(editingRelationId, payload);
+      else await createSemanticOntologyRelation({ ...payload, code: values.code, source_type: 'manual' });
       setRelationModalOpen(false);
       ontologyRelationForm.resetFields();
       await refreshOntologyGovernance();
@@ -732,9 +781,12 @@ export default function SemanticAssetCenter({ view, onViewChange, embedded = fal
     setPublishingOntology(true);
     try {
       const title = `Object model v${(ontologyVersions[0]?.version ?? 0) + 1}`;
-      await publishSemanticOntology({ title });
+      const res = await publishSemanticOntology({ title });
+      const promoted = res.data?.data?.promoted;
       await refreshOntologyGovernance();
-      message.success('对象与关系模型已发布新版本');
+      message.success(promoted?.objects || promoted?.relations
+        ? `已发布新版本，${promoted.objects} 个对象和 ${promoted.relations} 条关系由草稿转为已发布`
+        : '对象与关系模型已发布新版本');
     } catch (error: any) {
       message.error(error?.response?.data?.detail ?? '发布失败');
     } finally {
@@ -1085,6 +1137,9 @@ export default function SemanticAssetCenter({ view, onViewChange, embedded = fal
         saveOntologyObject,
         savingObject,
         openRelationModal,
+        openRelationEditor,
+        deleteOntologyRelation,
+        editingRelation: Boolean(editingRelationId),
         openObjectMapping,
         relationModalOpen,
         setRelationModalOpen,

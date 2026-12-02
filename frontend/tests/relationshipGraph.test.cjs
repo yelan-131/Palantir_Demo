@@ -10,12 +10,29 @@ const code = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText;
 
-function runtime(readObjectRecord, listObjectRecords) {
-  const exports = {};
+function runtime(readObjectRecord, listObjectRecords, readObjectRecords) {
+  const exports = { detailBatches: [] };
+  const readEach = async (items, signal) => {
+    const results = [];
+    for (const { object_id: objectId, key } of items) {
+      try {
+        const { data: { data } } = await readObjectRecord(objectId, key, signal);
+        results.push({ object_id: objectId, key, status: 200, data });
+      } catch (error) {
+        results.push({ object_id: objectId, key, status: error.response?.status ?? 500 });
+      }
+    }
+    return wrap(results);
+  };
   const modules = {
     axios: require('axios'),
     '../../services/objectRuntime': {
+      MAX_RECORD_BATCH: 150,
       readObjectRecord,
+      readObjectRecords: (items, signal) => {
+        exports.detailBatches.push(items.length);
+        return (readObjectRecords ?? readEach)(items, signal);
+      },
       listObjectRecords,
       objectTypeId: model => model.db_id ?? Number(model.id),
     },
@@ -111,7 +128,7 @@ test('two layers preserve typed direction while deduplicating the same relations
 test('the expansion budget and stage errors report partial results without hiding the permitted previews', async () => {
   const firstLayer = Array.from({ length: 20 }, (_, index) => record(2, String(index)));
   const calls = [];
-  const { loadRelationshipGraph } = runtime(async (type, key) => {
+  const { loadRelationshipGraph, detailBatches } = runtime(async (type, key) => {
     calls.push([type, key]);
     if (type === 1) return wrap(record(1, key, [relation(7, 'incoming', 2, '适配方案', firstLayer, { total: 25 })]));
     if (key === '0') throw new Error('temporarily unavailable');
@@ -120,6 +137,7 @@ test('the expansion budget and stage errors report partial results without hidin
 
   const graph = await loadRelationshipGraph({ typeId: 1, typeName: '材料牌号', key: 'A' }, 2);
   assert.equal(calls.length, 13);
+  assert.deepEqual(detailBatches, [12]);
   assert.equal(graph.nodes.length, 21);
   assert.equal(graph.edges.length, 20);
   assert.equal(graph.truncated, true);
@@ -194,7 +212,7 @@ test('overview shares the node limit, bounds request concurrency, and reports in
     }
   };
   const bindingForm = { id: 2, name: '方案记录', code: 'plan' };
-  const { loadRelationshipOverview } = runtime(tracked((type, key) => {
+  const { loadRelationshipOverview, detailBatches } = runtime(tracked((type, key) => {
     if (type === 2 && key === '0') throw new Error('detail unavailable');
     const item = records.get(type).find(entry => entry.key === key);
     const links = type === 1 && key === '0'
@@ -211,6 +229,7 @@ test('overview shares the node limit, bounds request concurrency, and reports in
 
   const graph = await loadRelationshipOverview([1, 2, 3, 4, 5].map(model));
   assert.equal(peak, 4);
+  assert.deepEqual(detailBatches, [150]);
   assert.deepEqual(listCalls, [1, 2, 3, 4, 5].map(type => [type, 1, 100]));
   assert.deepEqual([1, 2, 3].map(type => graph.nodes.filter(node => node.typeId === type).length), [75, 74, 1]);
   assert.equal(graph.nodes.length, 150);
@@ -256,6 +275,28 @@ test('a failed second overview page still shows the permitted records on the fir
   assert.equal(graph.nodes.length, 100);
   assert.equal(graph.truncated, true);
   assert.equal(graph.failedExpansions, 1);
+});
+
+test('overview drops records denied in the batch read and counts a failed batch as incomplete', async () => {
+  const items = [record(1, 'visible'), record(1, 'denied')];
+  const list = async () => wrap({ items, total: items.length });
+  const { loadRelationshipOverview, relationshipNodeId } = runtime(async (_type, key) => {
+    if (key === 'denied') denyAccess();
+    return wrap({ ...items[0], relations: [] });
+  }, list);
+
+  const graph = await loadRelationshipOverview([model(1)]);
+  assert.deepEqual(graph.nodes.map(({ id }) => id), [relationshipNodeId(1, 'visible')]);
+  assert.equal(graph.failedExpansions, 0);
+  assert.equal(graph.truncated, false);
+
+  const failing = runtime(async () => assert.fail('single reads are not used'), list, async () => {
+    throw Object.assign(new Error('Forbidden'), { isAxiosError: true, response: { status: 403 } });
+  });
+  const failed = await failing.loadRelationshipOverview([model(1)]);
+  assert.equal(failed.nodes.length, 2);
+  assert.equal(failed.failedExpansions, 2);
+  assert.equal(failed.truncated, true);
 });
 
 test('aborting an overview stops later requests', async () => {

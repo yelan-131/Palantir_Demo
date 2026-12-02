@@ -145,56 +145,6 @@ def quality_graph_payload_from_result(event_id: str, result: dict, source: str =
         "source": source,
     }
 
-# Demo data used by the ontology relationship API.
-
-MOCK_NODES = [
-    {"id": 1,  "label": "Factory",        "name": "华东制造基地",       "props": {"location": "上海市松江区", "area": 45000}},
-    {"id": 2,  "label": "Workshop",        "name": "精密加工车间",       "props": {"workshop_type": "machining"}},
-    {"id": 3,  "label": "ProductionLine",  "name": "齿轮产线-A",        "props": {"status": "running", "capacity": 500}},
-    {"id": 4,  "label": "Equipment",       "name": "DMG MORI NLX 2500", "props": {"status": "running", "health_score": 92.5}},
-    {"id": 5,  "label": "Equipment",       "name": "焊接机器人-KUKA",   "props": {"status": "running", "health_score": 76.8}},
-    {"id": 6,  "label": "Sensor",          "name": "温度传感器-T01",    "props": {"sensor_type": "temperature", "unit": "℃"}},
-    {"id": 7,  "label": "Product",         "name": "精密齿轮组件-GA01", "props": {"spec": "M2.5 Z20", "sku": "GA01"}},
-    {"id": 8,  "label": "Material",        "name": "20CrMnTi合金钢",   "props": {"grade": "20CrMnTi", "stock": 12000}},
-    {"id": 9,  "label": "Supplier",        "name": "宝钢股份",         "props": {"rating": 4.8, "location": "上海市宝山区"}},
-    {"id": 10, "label": "Customer",        "name": "博世汽车",         "props": {"industry": "汽车零部件", "region": "华东"}},
-    {"id": 11, "label": "Worker",          "name": "张师傅",           "props": {"role": "维修工", "department": "设备部"}},
-    {"id": 12, "label": "SalesOrder",      "name": "SO-2026-0401",    "props": {"status": "in_progress", "quantity": 500}},
-    {"id": 13, "label": "WorkOrder",       "name": "WO-2026-0401",    "props": {"status": "in_progress", "quantity": 200}},
-    {"id": 14, "label": "Inspection",      "name": "来料检-IQC-20260421", "props": {"result": "pass", "inspection_type": "incoming"}},
-    {"id": 15, "label": "Defect",          "name": "表面划伤-001",     "props": {"defect_type": "表面划伤", "severity": "major"}},
-]
-
-MOCK_RELATIONSHIPS = [
-    # CONTAINS (hierarchy)
-    {"source": 1,  "target": 2,  "type": "CONTAINS",   "props": {}},
-    {"source": 2,  "target": 3,  "type": "CONTAINS",   "props": {}},
-    {"source": 3,  "target": 4,  "type": "CONTAINS",   "props": {}},
-    {"source": 3,  "target": 5,  "type": "CONTAINS",   "props": {}},
-    # FEEDS
-    {"source": 4,  "target": 6,  "type": "FEEDS",      "props": {}},
-    # PRODUCES
-    {"source": 3,  "target": 7,  "type": "PRODUCES",   "props": {}},
-    {"source": 12, "target": 7,  "type": "PRODUCES",   "props": {"quantity": 500}},
-    # REQUIRES
-    {"source": 7,  "target": 8,  "type": "REQUIRES",   "props": {"quantity": 2.5}},
-    # SUPPLIES
-    {"source": 9,  "target": 8,  "type": "SUPPLIES",   "props": {"lead_time_days": 7}},
-    # ASSIGNED_TO
-    {"source": 12, "target": 10, "type": "ASSIGNED_TO", "props": {}},
-    {"source": 13, "target": 3,  "type": "ASSIGNED_TO", "props": {}},
-    {"source": 11, "target": 13, "type": "ASSIGNED_TO", "props": {}},
-    # FULFILLS
-    {"source": 13, "target": 12, "type": "FULFILLS",   "props": {}},
-    # INSPECTS
-    {"source": 14, "target": 8,  "type": "INSPECTS",   "props": {"inspection_type": "incoming"}},
-    {"source": 11, "target": 14, "type": "INSPECTS",   "props": {"role": "inspector"}},
-    # FOUND_IN
-    {"source": 15, "target": 14, "type": "FOUND_IN",   "props": {}},
-    # MAINTAINS
-    {"source": 11, "target": 4,  "type": "MAINTAINS",  "props": {}},
-]
-
 async def _try_neo4j(fn):
     """Run a Neo4j query or fail explicitly when the graph backend is unavailable."""
     timeout = _neo4j_query_timeout(5)

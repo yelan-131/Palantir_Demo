@@ -67,7 +67,21 @@ export type OntologyRelation = {
   confidence?: number;
   review_status?: string;
   source_ref?: string | null;
+  record_linked?: boolean;
+  record_link?: { source_field: string; target_field: string } | null;
 };
+
+export const RELATION_TYPE_OPTIONS = [
+  { value: 'RELATED_TO', label: 'RELATED_TO · 关联' },
+  { value: 'BELONGS_TO', label: 'BELONGS_TO · 属于' },
+  { value: 'CONTAINS', label: 'CONTAINS · 包含' },
+  { value: 'USES', label: 'USES · 使用' },
+  { value: 'MADE_OF', label: 'MADE_OF · 材料' },
+  { value: 'PRODUCES', label: 'PRODUCES · 产出' },
+  { value: 'SUPPLIES', label: 'SUPPLIES · 供应' },
+  { value: 'MEASURED_BY', label: 'MEASURED_BY · 检测' },
+  { value: 'REFERENCES', label: 'REFERENCES · 引用' },
+];
 
 export type OntologyMapping = {
   id: number;

@@ -175,7 +175,8 @@ def _key(value: Any) -> str | None:
 
 async def _iter_instances(db, user, view, *, filter_field=None, filter_value=None):
     cache = {}
-    async for raw in records.iter_raw(db, view.form, fields=view.fields):
+    equals = (filter_field, filter_value) if filter_field else None
+    async for raw in records.iter_raw(db, view.form, fields=view.fields, equals=equals):
         if raw.get("status") in {"draft", "archived"}:
             continue
         key = _key(raw["data"].get(view.key_field))
@@ -433,6 +434,19 @@ async def get_instance(db, user, object_id, key) -> dict:
     }
 
 
+async def get_instances(db, user, refs: list[tuple[int, str]]) -> list[dict]:
+    results = []
+    for object_id, key in refs:
+        entry = {"object_id": object_id, "key": key}
+        try:
+            results.append({**entry, "status": 200, "data": await get_instance(db, user, object_id, key)})
+        except HTTPException as exc:
+            if exc.status_code not in {403, 404, 409, 422}:
+                raise
+            results.append({**entry, "status": exc.status_code, "detail": exc.detail})
+    return results
+
+
 async def get_instance_attachment(db, user, object_id, key, property_code, file_id) -> tuple[dict, Path]:
     obj = await _published_type(db, current_tenant_id(user), object_id=object_id)
     view = await _active_view(db, user, obj)
@@ -662,7 +676,7 @@ async def _require_no_other_link_target(db, outgoing, matches, form_id, fields, 
         for identity, target in outgoing.get((form_id, field), {}).items():
             if identity not in matches:
                 matches[identity] = False
-                async for raw in records.iter_raw(db, target.form, fields=target.fields):
+                async for raw in records.iter_raw(db, target.form, fields=target.fields, equals=(target.key_field, old_key)):
                     if raw.get("status") not in {"draft", "archived"} and _key(raw["data"].get(target.key_field)) == old_key:
                         matches[identity] = True
                         break

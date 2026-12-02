@@ -11,7 +11,7 @@ from datetime import datetime
 from types import SimpleNamespace
 
 from fastapi import HTTPException
-from sqlalchemy import BigInteger, bindparam, func, select, text
+from sqlalchemy import BigInteger, String, bindparam, cast, func, select, text
 
 from app.core.principal import current_tenant_id, current_user_id
 from app.core.production_errors import coded_error
@@ -500,8 +500,12 @@ async def get_record(form_id, record_id, db, user, *, include_deleted=False):
     return {"data": await decorate(db, form, await project_record(db, user, form, record, cache=cache), user, cache=cache)}
 
 
-async def iter_raw(db, form, *, include_deleted=False, fields=None, approval_statuses=None, metadata=()):
-    """Scan in bounded batches so permission filtering happens before pagination/counts."""
+async def iter_raw(db, form, *, include_deleted=False, fields=None, approval_statuses=None, metadata=(), equals=None):
+    """Scan in bounded batches so permission filtering happens before pagination/counts.
+
+    ``equals=(field_name, value)`` narrows rows by the stored value's text form only;
+    callers must still compare the projected value they are allowed to see.
+    """
     fields = fields if fields is not None else await runtime_fields(db, form)
     metadata_clauses, metadata_params = record_metadata_sql(metadata, db.bind.dialect.name)
     if _uses_physical_form_table(form):
@@ -510,13 +514,17 @@ async def iter_raw(db, form, *, include_deleted=False, fields=None, approval_sta
         await _ensure_physical_form_table(db, form, fields)
         approval_clauses, approval_params = _physical_approval_filter(form, approval_statuses)
         filter_sql = "".join(f" AND {clause}" for clause in approval_clauses + metadata_clauses)
+        equals_params = {}
+        if equals is not None:
+            filter_sql += f" AND CAST({_physical_column_name(equals[0])} AS TEXT) = :equals_value"
+            equals_params = {"equals_value": str(equals[1])}
     cursor = 0
     while True:
         if _uses_physical_form_table(form):
             deleted = "" if include_deleted else " AND deleted_at IS NULL"
             rows = (await db.execute(text(
                 f"SELECT * FROM {table} WHERE tenant_id=:tenant AND id>:cursor{deleted}{filter_sql} ORDER BY id LIMIT 200"
-            ), {"tenant": form.tenant_id, "cursor": cursor, **approval_params, **metadata_params})).all()
+            ), {"tenant": form.tenant_id, "cursor": cursor, **approval_params, **metadata_params, **equals_params})).all()
             batch = [_physical_record_payload(row, form, fields) for row in rows]
         else:
             query = select(DynamicRecord).where(DynamicRecord.tenant_id == form.tenant_id,
@@ -527,6 +535,8 @@ async def iter_raw(db, form, *, include_deleted=False, fields=None, approval_sta
                 query = query.where(DynamicRecord.status.in_(approval_statuses), DynamicRecord.id.in_(approval_record_ids(form)))
             if metadata_clauses:
                 query = query.where(text(' AND '.join(metadata_clauses)).bindparams(**metadata_params))
+            if equals is not None:
+                query = query.where(cast(DynamicRecord.data[equals[0]].as_string(), String) == str(equals[1]))
             batch = [_record_payload(row) for row in (await db.scalars(query)).all()]
         if not batch:
             break

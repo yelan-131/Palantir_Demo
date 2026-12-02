@@ -118,6 +118,19 @@ export const listObjectRecords = (id: number, params: { q?: string; page: number
 export const readObjectRecord = (id: number, key: string, signal?: AbortSignal) =>
   api.get<{ data: ObjectRecordDetail }>(`/semantic-assets/ontology-objects/${id}/record`, { params: { key }, signal });
 
+export const MAX_RECORD_BATCH = 150;
+
+export interface ObjectRecordBatchResult {
+  object_id: number;
+  key: string;
+  status: number;
+  data?: ObjectRecordDetail;
+  detail?: unknown;
+}
+
+export const readObjectRecords = (items: readonly { object_id: number; key: string }[], signal?: AbortSignal) =>
+  api.post<{ data: ObjectRecordBatchResult[] }>('/semantic-assets/ontology-records/batch', { items }, { signal });
+
 export const readObjectRecordAttachment = (id: number, key: string, property: string, fileId: string, signal?: AbortSignal) =>
   api.get<Blob>(`/semantic-assets/ontology-objects/${id}/attachments/${encodeURIComponent(property)}/${encodeURIComponent(fileId)}`,
     { params: { key }, responseType: 'blob', signal });

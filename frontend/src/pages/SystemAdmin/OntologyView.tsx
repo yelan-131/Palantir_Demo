@@ -1,10 +1,17 @@
 import type { Dispatch, ReactNode, SetStateAction } from 'react';
 import { ApartmentOutlined, BranchesOutlined, CheckCircleOutlined, LinkOutlined, NodeIndexOutlined, ReloadOutlined } from '@/components/Icon/ant';
-import { Alert, Button, Card, Checkbox, Col, Dropdown, Empty, Form, Input, List, Modal, Progress, Row, Select, Space, Spin, Switch, Table, Tabs, Tag, Typography, type FormInstance } from 'antd';
+import { Alert, AutoComplete, Button, Card, Checkbox, Col, Dropdown, Empty, Form, Input, List, Modal, Progress, Row, Select, Space, Spin, Table, Tabs, Tag, Typography, type FormInstance } from 'antd';
 import type { OntologyCandidateInfo } from '../../services/api';
 import { useAuthStore } from '@/stores/authStore';
 import OntologySimilaritySettings from './OntologySimilaritySettings';
-import { boolTag, type OntologyMapping, type OntologyObject, type OntologyRelation, type OntologyVersion } from './semanticAssetShared';
+import { boolTag, RELATION_TYPE_OPTIONS, type OntologyMapping, type OntologyObject, type OntologyRelation, type OntologyVersion } from './semanticAssetShared';
+
+const IMPACT_SECTION_LABELS: Record<string, string> = {
+  forms: '记录来源表单',
+  relations: '对象关系',
+  mappings: '字段映射',
+  knowledge: '知识链接',
+};
 
 type OntologyModelState = {
   candidateStats: { total: number; objects: number; fields: number; relations: number; mappings: number };
@@ -15,7 +22,7 @@ type OntologyModelState = {
   objectRelations: OntologyRelation[];
   objects: OntologyObject[];
   ontologyCandidates: OntologyCandidateInfo[];
-  ontologyPublishStats: { objects: number; fields: number; relations: number; graphRelations: number; mappings: number };
+  ontologyPublishStats: { objects: number; draftObjects: number; fields: number; relations: number; draftRelations: number; mappings: number };
   ontologyTab: string;
   setOntologyTab: (tab: string) => void;
   ontologyVersions: OntologyVersion[];
@@ -39,6 +46,9 @@ type OntologyActions = {
   saveOntologyObject: () => Promise<void>;
   savingObject: boolean;
   openRelationModal: (source?: OntologyObject) => void;
+  openRelationEditor: (relation: OntologyRelation) => void;
+  deleteOntologyRelation: (relation: OntologyRelation) => void;
+  editingRelation: boolean;
   openObjectMapping: (object: OntologyObject) => void;
   relationModalOpen: boolean;
   setRelationModalOpen: Dispatch<SetStateAction<boolean>>;
@@ -88,6 +98,9 @@ export function OntologyView({ model, actions, fieldMapping }: { model: Ontology
     saveOntologyObject,
     savingObject,
     openRelationModal,
+    openRelationEditor,
+    deleteOntologyRelation,
+    editingRelation,
     openObjectMapping,
     relationModalOpen,
     setRelationModalOpen,
@@ -249,8 +262,24 @@ export function OntologyView({ model, actions, fieldMapping }: { model: Ontology
                             { title: '源对象', dataIndex: 'source', render: objectName },
                             { title: '关系', dataIndex: 'label', render: (text, record: OntologyRelation) => <Space><Tag color="blue">{record.type}</Tag>{text}</Space> },
                             { title: '目标对象', dataIndex: 'target', render: objectName },
-                            { title: '进入图谱', dataIndex: 'graph', render: boolTag },
+                            {
+                              title: '记录匹配',
+                              dataIndex: 'record_linked',
+                              render: (linked: boolean, record: OntologyRelation) => linked
+                                ? <Tag color="green">{record.record_link ? `${record.record_link.source_field} = ${record.record_link.target_field}` : '已配置'}</Tag>
+                                : <Tag>未配置</Tag>,
+                            },
                             { title: '状态', dataIndex: 'status', render: (value) => <Tag>{value ?? 'published'}</Tag> },
+                            ...(isAdmin ? [{
+                              title: '操作',
+                              width: 120,
+                              render: (_: unknown, record: OntologyRelation) => (
+                                <Space size={4}>
+                                  <Button size="small" type="link" onClick={() => openRelationEditor(record)}>编辑</Button>
+                                  <Button size="small" type="link" danger onClick={() => deleteOntologyRelation(record)}>删除</Button>
+                                </Space>
+                              ),
+                            }] : []),
                           ]}
                         />
                       </Card>
@@ -338,7 +367,10 @@ export function OntologyView({ model, actions, fieldMapping }: { model: Ontology
                       <Card title="发布前检查">
                         <Space direction="vertical" size={12} style={{ width: '100%' }}>
                           <Alert type="success" showIcon message={`${ontologyPublishStats.objects} 个对象，${ontologyPublishStats.fields} 个字段`} />
-                          <Alert type="success" showIcon message={`${ontologyPublishStats.relations} 条关系，${ontologyPublishStats.graphRelations} 条进入图谱`} />
+                          <Alert type="success" showIcon message={`${ontologyPublishStats.relations} 条关系`} />
+                          {(ontologyPublishStats.draftObjects > 0 || ontologyPublishStats.draftRelations > 0) && (
+                            <Alert type="warning" showIcon message={`发布后 ${ontologyPublishStats.draftObjects} 个草稿对象和 ${ontologyPublishStats.draftRelations} 条草稿关系将转为已发布`} />
+                          )}
                           <Alert type={candidateStats.total ? 'warning' : 'success'} showIcon message={candidateStats.total ? `${candidateStats.total} 条候选仍待审核` : '候选队列已清空'} />
                           <Alert type="info" showIcon message={`${ontologyPublishStats.mappings} 条数据字段映射`} />
                           <Button type="primary" block icon={<CheckCircleOutlined />} loading={publishingOntology} onClick={publishOntologyVersion}>发布 Ontology 新版本</Button>
@@ -374,7 +406,7 @@ export function OntologyView({ model, actions, fieldMapping }: { model: Ontology
                         <Space direction="vertical" style={{ width: '100%' }}>
                           <Select value={selectedObject?.id} options={objects.map((item) => ({ label: `${item.name} / ${item.code}`, value: item.id }))} onChange={setSelectedObjectId} />
                           <Button type="primary" loading={impactLoading} onClick={() => runImpactAnalysis()} block>检查对象影响</Button>
-                          <Typography.Text type="secondary">废弃、重命名或修改字段前，先检查运行表单、数据映射、知识链接和 AI 工具引用。</Typography.Text>
+                          <Typography.Text type="secondary">废弃对象或删除属性前，先检查记录来源、关系、字段映射和知识链接。</Typography.Text>
                         </Space>
                       </Card>
                     </Col>
@@ -385,7 +417,7 @@ export function OntologyView({ model, actions, fieldMapping }: { model: Ontology
                             <Alert type={impactResult.blocking ? 'error' : 'success'} showIcon message={impactResult.blocking ? '存在阻断影响，需要变更评审' : '暂无阻断影响'} />
                             {Object.entries(impactResult.items ?? {}).map(([key, value]) => (
                               <div className="ontology-impact-section" key={key}>
-                                <Typography.Text strong>{key}</Typography.Text>
+                                <Typography.Text strong>{IMPACT_SECTION_LABELS[key] ?? key}</Typography.Text>
                                 <List
                                   size="small"
                                   dataSource={Array.isArray(value) ? value : []}
@@ -432,17 +464,24 @@ export function OntologyView({ model, actions, fieldMapping }: { model: Ontology
           </Form.List>
         </Form>
       </Modal>
-      <Modal title="对象关系" open={relationModalOpen} onCancel={() => setRelationModalOpen(false)} onOk={saveOntologyRelation} confirmLoading={savingRelation} okText="保存">
+      <Modal title={editingRelation ? '编辑关系' : '对象关系'} open={relationModalOpen} onCancel={() => setRelationModalOpen(false)} onOk={saveOntologyRelation} confirmLoading={savingRelation} okText="保存">
         <Form form={ontologyRelationForm} layout="vertical">
-          <Form.Item name="name" label="关系名称" rules={[{ required: true }]}><Input /></Form.Item>
+          {editingRelation && <Alert style={{ marginBottom: 12 }} type="info" showIcon message="关系编码不可修改。更换源对象或目标对象会清除已配置的记录匹配。" />}
+          <Row gutter={12}>
+            <Col span={12}><Form.Item name="name" label="关系名称" rules={[{ required: true, whitespace: true }]}><Input /></Form.Item></Col>
+            <Col span={12}>
+              <Form.Item name="code" label="关系编码" rules={[{ max: 180 }]} extra={editingRelation ? undefined : '留空时按“源对象_关系类型_目标对象”生成；同一对对象有多条关系时需填写'}>
+                <Input placeholder="可选" disabled={editingRelation} />
+              </Form.Item>
+            </Col>
+          </Row>
           <Row gutter={12}>
             <Col span={12}><Form.Item name="source_object_code" label="源对象" rules={[{ required: true }]}><Select options={objects.map((item) => ({ value: item.code, label: `${item.name} / ${item.code}` }))} /></Form.Item></Col>
             <Col span={12}><Form.Item name="target_object_code" label="目标对象" rules={[{ required: true }]}><Select options={objects.map((item) => ({ value: item.code, label: `${item.name} / ${item.code}` }))} /></Form.Item></Col>
           </Row>
-          <Row gutter={12}>
-            <Col span={12}><Form.Item name="relation_type" label="关系类型"><Input /></Form.Item></Col>
-            <Col span={12}><Form.Item name="graph_enabled" label="进入图谱" valuePropName="checked"><Switch /></Form.Item></Col>
-          </Row>
+          <Form.Item name="relation_type" label="关系类型" rules={[{ required: true, whitespace: true }, { max: 100 }]} extra="可选常用类型，也可输入自定义类型">
+            <AutoComplete options={RELATION_TYPE_OPTIONS} filterOption={(input, option) => String(option?.value ?? '').toLowerCase().includes(input.toLowerCase()) || String(option?.label ?? '').includes(input)} />
+          </Form.Item>
           <Form.Item name="description" label="说明"><Input.TextArea rows={2} /></Form.Item>
         </Form>
       </Modal>

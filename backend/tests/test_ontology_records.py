@@ -206,6 +206,31 @@ async def test_bound_records_preview_links_in_both_directions(object_client):
 
 
 @pytest.mark.asyncio
+async def test_batch_record_read_matches_single_reads_and_reports_each_failure(object_client):
+    client, _, user = object_client
+    await configure(client)
+    refs = [(1, ORDER), (2, DEFECTS[0]), (2, "MISSING"), (99, ORDER)]
+    response = await client.post(f"{ROOT}/ontology-records/batch", json={
+        "items": [{"object_id": object_id, "key": key} for object_id, key in refs],
+    })
+    assert response.status_code == 200, response.text
+    results = response.json()["data"]
+    assert [(row["object_id"], row["key"], row["status"]) for row in results] == [
+        (1, ORDER, 200), (2, DEFECTS[0], 200), (2, "MISSING", 404), (99, ORDER, 404),
+    ]
+    assert results[0]["data"] == await instance(client, 1, ORDER)
+    assert results[1]["data"] == await instance(client, 2, DEFECTS[0])
+
+    user["is_admin"] = False
+    restricted = (await client.post(f"{ROOT}/ontology-records/batch", json={"items": [{"object_id": 1, "key": ORDER}]})).json()["data"]
+    assert restricted[0]["data"] == await instance(client, 1, ORDER)
+    assert "planned" not in restricted[0]["data"]["values"]
+
+    too_many = await client.post(f"{ROOT}/ontology-records/batch", json={"items": [{"object_id": 1, "key": ORDER}] * 151})
+    assert too_many.status_code == 422
+
+
+@pytest.mark.asyncio
 async def test_object_records_and_links_respect_tenant_and_field_access(object_client):
     client, _, user = object_client
     other_form = await client.put(f"{ROOT}/ontology-objects/1/record-binding", json={"form_id": 3, "key_field": "order_no"})

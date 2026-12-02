@@ -14,18 +14,27 @@ from app.models.relational import (
     Base,
     DataSource,
     DataSourceMetadata,
+    Form,
+    KnowledgeObjectLink,
     OntologyCandidate,
     OntologyField,
     OntologyMapping,
     OntologyMappingLayout,
     OntologyObject,
     OntologyPublishLog,
+    OntologyRelation,
+    OntologyVersion,
     Tenant,
 )
 
+OBJECTS_URL = "/api/v1/semantic-assets/ontology-objects"
+RELATIONS_URL = "/api/v1/semantic-assets/ontology-relations"
+MODEL_TABLES = (OntologyObject, OntologyField, OntologyRelation, OntologyMapping)
+
 
 @asynccontextmanager
-async def semantic_client(*models):
+async def semantic_client(*models, user=None):
+    user = user if user is not None else {"uid": 1, "tenant_id": 1, "is_admin": True}
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     try:
@@ -42,7 +51,7 @@ async def semantic_client(*models):
                 yield db
 
         async def current_user():
-            return {"uid": 1, "tenant_id": 1, "is_admin": True}
+            return user
 
         app = FastAPI()
         app.include_router(semantic_assets.router, prefix="/api/v1/semantic-assets")
@@ -215,3 +224,209 @@ async def test_manual_mapping_preserves_existing_attributes_and_adds_missing_one
     assert {planned_id, completed_id}.issubset(nodes)
     assert unused_id not in nodes
     assert {edge["source"] for edge in data["edges"] if edge["type"] == "semantic_mapping"} == {planned_id, completed_id}
+
+
+@pytest.mark.asyncio
+async def test_model_writes_require_admin():
+    user = {"uid": 2, "tenant_id": 1, "is_admin": False}
+    async with semantic_client(*MODEL_TABLES, user=user) as (client, _sessions):
+        writes = [
+            ("post", OBJECTS_URL, {"code": "Asset", "name": "资产"}),
+            ("put", f"{OBJECTS_URL}/1", {"code": "Asset", "name": "资产"}),
+            ("post", RELATIONS_URL, {"name": "关联", "source_object_code": "A", "target_object_code": "B"}),
+            ("put", f"{RELATIONS_URL}/1", {"name": "关联", "relation_type": "USES", "source_object_code": "A", "target_object_code": "B"}),
+            ("delete", f"{RELATIONS_URL}/1", None),
+            ("post", "/api/v1/semantic-assets/ontology/publish", {}),
+            ("post", "/api/v1/semantic-assets/ontology-candidates/1/approve", {}),
+        ]
+        for method, url, body in writes:
+            response = await client.request(method, url, json=body)
+            assert response.status_code == 403, (url, response.text)
+        listed = await client.get(OBJECTS_URL)
+        assert listed.status_code == 200, listed.text
+
+
+@pytest.mark.asyncio
+async def test_deprecating_keeps_property_names_and_code_cannot_be_reused():
+    async with semantic_client(*MODEL_TABLES) as (client, _sessions):
+        created = await client.post(OBJECTS_URL, json={
+            "code": "Asset", "name": "资产", "status": "published",
+            "fields": [{"code": "asset_no", "label": "资产编号"}],
+        })
+        assert created.status_code == 200, created.text
+        obj = created.json()["data"]
+
+        duplicate = await client.post(OBJECTS_URL, json={"code": "Asset", "name": "另一个资产"})
+        assert duplicate.status_code == 409, duplicate.text
+
+        deprecated = await client.put(f"{OBJECTS_URL}/{obj['id']}", json={**obj, "status": "deprecated"})
+        assert deprecated.status_code == 200, deprecated.text
+        assert [(field["code"], field["label"]) for field in deprecated.json()["data"]["fields"]] == [("asset_no", "资产编号")]
+
+        reused = await client.post(OBJECTS_URL, json={"code": "Asset", "name": "新资产"})
+        assert reused.status_code == 409, reused.text
+        assert "已废弃" in reused.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_updating_properties_removes_omitted_ones_unless_in_use():
+    async with semantic_client(*MODEL_TABLES) as (client, sessions):
+        async with sessions.begin() as db:
+            db.add(OntologyObject(
+                id=7, tenant_id=1, code="Asset", name="资产", status="published",
+                metadata_json={"record_binding": {"form_id": 1, "key_field": "no", "property_fields": {"asset_no": "no"}}},
+                fields=[OntologyField(tenant_id=1, code=code, name=label) for code, label in (
+                    ("asset_no", "资产编号"), ("supplier", "供应商"), ("notes", "备注"), ("spare", "备用"),
+                )],
+            ))
+            db.add(OntologyMapping(
+                tenant_id=1, source_system="1", source_entity="assets", source_field="supplier_name",
+                target_object_code="Asset", target_field_code="supplier", status="approved",
+            ))
+        url = f"{OBJECTS_URL}/7"
+        body = {"code": "Asset", "name": "资产", "status": "published"}
+
+        blocked = await client.put(url, json={**body, "fields": [{"code": "notes", "label": "备注"}]})
+        assert blocked.status_code == 409, blocked.text
+        assert "资产编号" in blocked.json()["detail"] and "供应商" in blocked.json()["detail"]
+
+        kept = [{"code": code, "label": label} for code, label in (("asset_no", "资产编号"), ("supplier", "供应商"), ("notes", "备注"))]
+        updated = await client.put(url, json={**body, "fields": kept})
+        assert updated.status_code == 200, updated.text
+        assert [field["code"] for field in updated.json()["data"]["fields"]] == ["asset_no", "supplier", "notes"]
+
+        described = await client.put(url, json={**body, "description": "只改说明"})
+        assert described.status_code == 200, described.text
+        assert [field["code"] for field in described.json()["data"]["fields"]] == ["asset_no", "supplier", "notes"]
+
+
+@pytest.mark.asyncio
+async def test_relation_create_rejects_duplicates_and_unknown_objects():
+    async with semantic_client(*MODEL_TABLES) as (client, sessions):
+        async with sessions.begin() as db:
+            db.add_all([
+                OntologyObject(tenant_id=1, code="Valve", name="阀门", status="published"),
+                OntologyObject(tenant_id=1, code="Material", name="材料", status="published"),
+                OntologyObject(tenant_id=1, code="Legacy", name="旧对象", status="deprecated"),
+            ])
+        body = {"name": "阀体材料", "source_object_code": "Valve", "target_object_code": "Material"}
+        first = await client.post(RELATIONS_URL, json=body)
+        assert first.status_code == 200, first.text
+        assert first.json()["data"]["code"] == "Valve_RELATED_TO_Material"
+
+        second = await client.post(RELATIONS_URL, json={**body, "name": "阀盖材料"})
+        assert second.status_code == 409, second.text
+        coded = await client.post(RELATIONS_URL, json={**body, "name": "阀盖材料", "code": "valve_cover_material"})
+        assert coded.status_code == 200, coded.text
+
+        for target in ("Missing", "Legacy"):
+            dangling = await client.post(RELATIONS_URL, json={**body, "target_object_code": target})
+            assert dangling.status_code == 422, dangling.text
+
+        listed = await client.get(RELATIONS_URL)
+    assert {item["code"]: item["label"] for item in listed.json()["data"]} == {
+        "Valve_RELATED_TO_Material": "阀体材料", "valve_cover_material": "阀盖材料",
+    }
+
+
+@pytest.mark.asyncio
+async def test_relation_edit_keeps_code_and_delete_removes_it():
+    async with semantic_client(*MODEL_TABLES, OntologyPublishLog, AuditLog) as (client, sessions):
+        async with sessions.begin() as db:
+            db.add_all([
+                OntologyObject(tenant_id=1, code=code, name=name, status="published")
+                for code, name in (("Valve", "阀门"), ("Material", "材料"), ("Supplier", "供应商"))
+            ])
+            db.add(OntologyRelation(
+                id=5, tenant_id=1, code="valve_material", name="阀体材料", relation_type="USES",
+                source_object_code="Valve", target_object_code="Material", status="published",
+                metadata_json={"record_link": {"source_field": "material", "target_field": "grade"}},
+            ))
+        url = f"{RELATIONS_URL}/5"
+        body = {"name": "阀体选材", "relation_type": "MADE_OF", "source_object_code": "Valve", "target_object_code": "Material"}
+
+        renamed = await client.put(url, json=body)
+        assert renamed.status_code == 200, renamed.text
+        data = renamed.json()["data"]
+        assert (data["code"], data["label"], data["type"], data["record_linked"]) == ("valve_material", "阀体选材", "MADE_OF", True)
+
+        moved = await client.put(url, json={**body, "target_object_code": "Supplier"})
+        assert moved.status_code == 200, moved.text
+        assert moved.json()["data"]["record_linked"] is False
+
+        dangling = await client.put(url, json={**body, "target_object_code": "Missing"})
+        assert dangling.status_code == 422, dangling.text
+
+        deleted = await client.delete(url)
+        assert deleted.status_code == 200, deleted.text
+        assert (await client.get(RELATIONS_URL)).json()["data"] == []
+        assert (await client.delete(url)).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_publish_promotes_drafts_into_snapshot():
+    async with semantic_client(*MODEL_TABLES, OntologyVersion, OntologyPublishLog, AuditLog) as (client, sessions):
+        async with sessions.begin() as db:
+            db.add_all([
+                OntologyObject(
+                    tenant_id=1, code="Valve", name="阀门", status="draft",
+                    fields=[OntologyField(tenant_id=1, code="model", name="型号", status="draft")],
+                ),
+                OntologyObject(tenant_id=1, code="Material", name="材料", status="published"),
+                OntologyObject(tenant_id=1, code="Legacy", name="旧对象", status="deprecated"),
+                OntologyRelation(
+                    tenant_id=1, code="valve_material", name="阀体材料", relation_type="USES",
+                    source_object_code="Valve", target_object_code="Material", status="draft",
+                ),
+                OntologyRelation(
+                    tenant_id=1, code="legacy_material", name="旧关系", relation_type="USES",
+                    source_object_code="Legacy", target_object_code="Material", status="draft",
+                ),
+            ])
+        response = await client.post("/api/v1/semantic-assets/ontology/publish", json={"title": "v1"})
+        assert response.status_code == 200, response.text
+        data = response.json()["data"]
+
+    assert data["promoted"] == {"objects": 1, "fields": 1, "relations": 1}
+    assert {item["code"]: item["status"] for item in data["snapshot"]["objects"]} == {"Material": "published", "Valve": "published"}
+    assert {item["code"]: item["status"] for item in data["snapshot"]["relations"]} == {
+        "legacy_material": "draft", "valve_material": "published",
+    }
+
+
+@pytest.mark.asyncio
+async def test_impact_analysis_follows_configured_references():
+    async with semantic_client(*MODEL_TABLES, Form, KnowledgeObjectLink) as (client, sessions):
+        async with sessions.begin() as db:
+            db.add_all([
+                Form(id=3, tenant_id=1, name="阀门台账", code="valve_ledger"),
+                Form(id=4, tenant_id=1, name="同名表单", code="Valve"),
+                OntologyObject(
+                    tenant_id=1, code="Valve", name="阀门", status="published",
+                    metadata_json={"record_binding": {"form_id": 3, "key_field": "no", "property_fields": {"model": "model_no"}}},
+                    fields=[OntologyField(tenant_id=1, code=code, name=code) for code in ("model", "material", "notes")],
+                ),
+                OntologyObject(tenant_id=1, code="Material", name="材料", status="published"),
+                OntologyRelation(
+                    tenant_id=1, code="valve_material", name="阀体材料", relation_type="USES",
+                    source_object_code="Valve", target_object_code="Material", status="published",
+                    metadata_json={"record_link": {"source_field": "material", "target_field": "grade"}},
+                ),
+            ])
+
+        async def impact(**params):
+            response = await client.get("/api/v1/semantic-assets/ontology/impact", params={"object_code": "Valve", **params})
+            assert response.status_code == 200, response.text
+            return response.json()["data"]
+
+        whole = await impact()
+        model = (await impact(field_code="model"))["items"]
+        material = (await impact(field_code="material"))["items"]
+        notes = await impact(field_code="notes")
+
+    assert whole["blocking"] is True
+    assert [item["code"] for item in whole["items"]["forms"]] == ["valve_ledger"]
+    assert [item["code"] for item in whole["items"]["relations"]] == ["valve_material"]
+    assert [item["code"] for item in model["forms"]] == ["valve_ledger"] and model["relations"] == []
+    assert material["forms"] == [] and [item["code"] for item in material["relations"]] == ["valve_material"]
+    assert notes["blocking"] is False

@@ -8,7 +8,7 @@
 ## 1. 职责划分
 
 - PostgreSQL 是业务数据的唯一来源。Neo4j 是可选组件，只保存关系索引，可以由种子数据和同步接口重建。
-- 前端不直接连接 Neo4j，所有图查询都经过后端的 `/api/v1/graph`、`/api/v1/quality`、`/api/v1/ontology` 等接口。
+- 前端不直接连接 Neo4j，所有图查询都经过后端的 `/api/v1/graph`、`/api/v1/quality`、`/api/v1/ontology/timeline` 等接口。
 - 知识库保存文档和证据，抽取结果审核后可以写入 Neo4j，见第 5 节。
 
 ## 2. 连接与配置
@@ -39,7 +39,7 @@ Neo4j 中同时存在两套互不连通的节点，它们的主键不同。
 
 - 节点标签（`NodeLabel`，15 个）：`Factory`、`Workshop`、`ProductionLine`、`Equipment`、`Sensor`、`Product`、`Material`、`SalesOrder`、`WorkOrder`、`Supplier`、`Customer`、`Warehouse`、`Inspection`、`Defect`、`Worker`。每个标签都有 `pg_id` 唯一约束。
 - 关系类型（`RelType`，12 个）：`CONTAINS`、`PRODUCES`、`REQUIRES`、`SUPPLIES`、`INSPECTS`、`MAINTAINS`、`FEEDS`、`ASSIGNED_TO`、`STORED_IN`、`SHIPS_TO`、`FULFILLS`、`FOUND_IN`。
-- `ENTITY_SCHEMAS` 为每个标签定义中文名、属性和允许的出边，供 `/ontology/entities` 返回。
+- `ENTITY_SCHEMAS` 为每个标签定义中文名、属性和允许的出边（原供已移除的 `/ontology/entities` 返回）。
 
 `GraphService.build_from_seed` 从 `data/seed/*.json` 构建这张图。节点属性是种子记录去掉 `id` 后的全部字段，所以工单、销售订单节点只有 `order_no` 没有 `name`。实际创建的关系如下：
 
@@ -57,7 +57,7 @@ Neo4j 中同时存在两套互不连通的节点，它们的主键不同。
 
 `REQUIRES`、`STORED_IN`、`SHIPS_TO` 以及“产线 → 产品”的 `PRODUCES` 虽然有定义，但种子构建不会创建。`data/seed/` 中没有仓库数据，所以也不会有 `Warehouse` 节点。
 
-节点和关系都用 `CREATE` 写入。节点受 `pg_id` 唯一约束保护，重复构建时会跳过；关系没有唯一约束，重复构建会产生重复的边。
+节点和关系都用 `MERGE` 写入（`create_entity`、`create_relation` 模板）。节点按标签加 `pg_id` 匹配，关系按两端节点加关系类型匹配，重复构建或重复写入只更新属性，不会产生重复的节点和边。同一对节点之间同类型的关系只保留一条。
 
 ### 3.2 业务对象图
 
@@ -78,8 +78,6 @@ Neo4j 中同时存在两套互不连通的节点，它们的主键不同。
 | SQLite 演示启动 | 制造业主数据图 | `DATABASE_BACKEND=sqlite` 且 `ENABLE_MANUFACTURING_DEMO_SEED=1` 时每次启动都会构建，测试环境跳过 |
 | `POST /api/v1/graph/sync/quality-demo` | 质量演示事件 `QE-20260521-001` 的 15 个对象、20 条关系，以及 2 张静态知识卡片和它们的 `EVIDENCE_FOR` 边 | 手动调用接口，前端没有调用入口；整体超时 8 秒 |
 | `POST /api/v1/knowledge/extraction-jobs/{id}/commit-to-graph` | 抽取出的实体节点与 `RELATED_TO` 边 | 知识库页面“发布到图谱” |
-| `POST /api/v1/ontology/entities/{type}/instances` | 一个主数据节点，`pg_id` 取当前该标签节点数加 1 | 先写 Neo4j，失败时改为插入关系表 |
-| `POST /api/v1/ontology/relations` | 一条主数据关系 | 尽力写入，失败只记录日志，仍返回成功 |
 | 旧版模型驱动数据接口（`api/model_driven_data.py`） | 记录增删改时同步创建、更新、删除对应节点 | 尽力同步，超时 3 秒 |
 
 质量演示同步写入的关系包括：质量事件 `HAS_DEFECT` 缺陷、缺陷 `FOUND_IN` 检验批、检验批 `INSPECTS` 物料批次、物料批次 `SUPPLIED_BY` 供应商、工单 `USES_BATCH`/`USES_EQUIPMENT`/`AFFECTS_ORDER`/`RUNS_OPERATION`/`PRODUCES_BATCH`、产品批次 `AFFECTS_ORDER` 客户订单、质量事件 `TRIGGERS` CAPA、工序 `MAY_CAUSE` 缺陷、物料批次 `STORED_AS` 库存批、CAPA `REINSPECTS` 复检批、设备 `MEASURED_BY` 传感器、传感器 `HAS_TS_ANOMALY` 时序窗口、时序窗口 `CORRELATES_WITH` 工序与缺陷。映射表见 `backend/app/api/graph.py` 的 `QUALITY_EDGE_REL_MAP`。
@@ -119,16 +117,15 @@ Neo4j 中同时存在两套互不连通的节点，它们的主键不同。
 其他使用 Neo4j 的位置：
 
 - 设备健康详情（`api/maintenance.py`）尝试用邻居和影响分析补充位置路径、传感器数量和级联风险，失败时静默忽略。
-- `/ontology/entities/{type}/instances` 依次尝试 Neo4j、关系表、代码内的模拟数据；`/ontology/timeline/{id}` 和 `/ontology/entities/{type}/instances/{id}/relationships` 在 Neo4j 失败时仍会返回固定的模拟记录。
+- 实体时间旅行 `/ontology/timeline/{id}` 仅限管理员，按 `pg_id` 查询 `VERSION_OF` 版本节点；Neo4j 未配置或查询失败时返回 `GRAPH_UNAVAILABLE`，不再返回模拟记录。旧版 `/ontology/entities/*` 与 `/ontology/relations` 接口已移除，对象与关系建模统一使用 `/semantic-assets/ontology-*`。
 - 质量追溯 `/quality/traceability/{id}` 为了保证租户隔离，在代码中直接跳过 Neo4j，只查关系库。
 - `services/graph_fallback.py` 提供 `try_graph_then_db`（先图后库）和 `try_graph_or_mock`（图失败即报 503，名称中的 mock 参数已不再使用）。
 
 ## 7. 权限与租户
 
-- 所有图谱接口只要求登录，没有管理员或角色校验。
+- 除实体时间旅行外，图谱接口只要求登录，没有管理员或角色校验。
 - Neo4j 节点没有 `tenant_id`，影响分析、追溯和统计等接口读取的图数据未按租户过滤。
 - 图谱资产接口汇总所有租户的已发布抽取任务，不按租户过滤。
-- `/ontology/entities/{type}/instances` 回退到关系表时直接 `SELECT * FROM <表>`，没有租户条件。
 
 ## 8. 前端入口
 
@@ -137,7 +134,7 @@ Neo4j 中同时存在两套互不连通的节点，它们的主键不同。
 | 数据中心「对象与关系 → 关系探索」（`/data-center/objects?view=graph`） | `pages/DataCenterWorkspace/RelationshipExplorer` | 从 `/semantic-assets/ontology-objects/{id}/record` 读取当前账号可访问的已发布对象记录及关系 |
 | 后台“质量影响与时间线”（`/admin/quality-impact`，标注为实验功能） | `pages/QualityImpact` | 先调 `impact-analysis-by-object`，失败时对质量事件再调 `/quality/events/{id}/impact`；选中节点时读取关联知识卡片 |
 | 后台“图谱分析与追溯”（`/admin/graph-tools`） | `pages/BackendSettings` | 影响分析、追溯链、中心度 |
-| 后台“实体时间旅行”（`/admin/entity-timeline`） | `pages/BackendSettings` | `/ontology/timeline/{id}`，页面已提示结果含演示回退数据 |
+| 后台“实体时间旅行”（`/admin/entity-timeline`） | `pages/BackendSettings` | `/ontology/timeline/{id}`，图谱不可用时显示错误 |
 | 知识库页面的“图谱”视图 | `KnowledgeGraphCenterV2` | `/graph/assets/*` |
 
 ## 9. 边界与未实现

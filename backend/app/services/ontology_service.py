@@ -8,17 +8,14 @@ from typing import Any, Literal
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.models.relational import (
     AuditLog,
     Form,
-    FormField,
     KnowledgeObjectLink,
-    MetaField,
-    MetaModel,
     OntologyCandidate,
     OntologyField,
     OntologyMapping,
@@ -315,9 +312,9 @@ async def create_or_update_field(
         )
     )
     if existing:
-        existing.name = str(data.get("name") or data.get("label") or existing.name)
+        existing.name = str(data.get("label") or data.get("name") or existing.name)
         existing.field_type = str(data.get("field_type") or data.get("type") or existing.field_type)
-        existing.searchable = bool(data.get("searchable", existing.searchable))
+        existing.searchable = bool(data.get("searchable", data.get("search", existing.searchable)))
         existing.visible_in_list = bool(data.get("visible_in_list", data.get("list", existing.visible_in_list)))
         existing.visible_in_form = bool(data.get("visible_in_form", data.get("form", existing.visible_in_form)))
         existing.source_ref = data.get("source_ref") or data.get("source_field") or existing.source_ref
@@ -327,7 +324,7 @@ async def create_or_update_field(
         tenant_id=tenant_id,
         object_id=obj.id,
         code=code,
-        name=str(data.get("name") or data.get("label") or code),
+        name=str(data.get("label") or data.get("name") or code),
         field_type=str(data.get("field_type") or data.get("type") or "string"),
         required=bool(data.get("required", False)),
         searchable=bool(data.get("searchable", data.get("search", False))),
@@ -345,6 +342,61 @@ async def create_or_update_field(
     return field
 
 
+async def _field_usages(db: AsyncSession, *, tenant_id: int, obj: OntologyObject, field: OntologyField) -> list[str]:
+    usages = []
+    binding = (obj.metadata_json or {}).get("record_binding") or {}
+    if field.code in (binding.get("property_fields") or {}):
+        usages.append("记录来源")
+    relations = (await db.scalars(select(OntologyRelation).where(
+        OntologyRelation.tenant_id == tenant_id,
+        or_(OntologyRelation.source_object_code == obj.code, OntologyRelation.target_object_code == obj.code),
+    ))).all()
+    for rel in relations:
+        link = (rel.metadata_json or {}).get("record_link") or {}
+        if ((rel.source_object_code == obj.code and link.get("source_field") == field.code)
+                or (rel.target_object_code == obj.code and link.get("target_field") == field.code)):
+            usages.append(f"关系「{rel.name}」的实例匹配")
+    mapping_id = await db.scalar(select(OntologyMapping.id).where(
+        OntologyMapping.tenant_id == tenant_id,
+        or_(
+            OntologyMapping.target_field_id == field.id,
+            and_(OntologyMapping.target_object_code == obj.code, OntologyMapping.target_field_code == field.code),
+        ),
+    ).limit(1))
+    if mapping_id is not None:
+        usages.append("字段映射")
+    return usages
+
+
+async def replace_object_fields(
+    db: AsyncSession,
+    *,
+    tenant_id: int,
+    obj: OntologyObject,
+    fields: list[dict[str, Any]],
+) -> None:
+    kept = set()
+    for data in fields:
+        kept.add((await create_or_update_field(db, tenant_id=tenant_id, obj=obj, data=data)).code)
+    await db.flush()
+    await db.refresh(obj, attribute_names=["fields"])
+    removed = [field for field in obj.fields if field.code not in kept]
+    blocked = []
+    for field in removed:
+        usages = await _field_usages(db, tenant_id=tenant_id, obj=obj, field=field)
+        if usages:
+            blocked.append(f"「{field.name}」被{'、'.join(usages)}使用")
+    if blocked:
+        raise HTTPException(409, f"无法删除属性：{'；'.join(blocked)}。请先解除这些配置后再删除")
+    for field in removed:
+        obj.fields.remove(field)
+    await db.flush()
+
+
+def relation_code(data: dict[str, Any]) -> str:
+    return str(data.get("code") or f"{data.get('source_object_code')}_{data.get('relation_type')}_{data.get('target_object_code')}")
+
+
 async def create_or_update_relation(
     db: AsyncSession,
     *,
@@ -353,7 +405,7 @@ async def create_or_update_relation(
     actor_id: int | None = None,
     status: str = "published",
 ) -> OntologyRelation:
-    code = str(data.get("code") or f"{data.get('source_object_code')}_{data.get('relation_type')}_{data.get('target_object_code')}")
+    code = relation_code(data)
     existing = await db.scalar(select(OntologyRelation).where(OntologyRelation.tenant_id == tenant_id, OntologyRelation.code == code))
     source_obj = await db.scalar(select(OntologyObject).where(OntologyObject.tenant_id == tenant_id, OntologyObject.code == data.get("source_object_code")))
     target_obj = await db.scalar(select(OntologyObject).where(OntologyObject.tenant_id == tenant_id, OntologyObject.code == data.get("target_object_code")))
@@ -521,6 +573,7 @@ async def publish_version(
     actor_id: int | None = None,
     title: str | None = None,
 ) -> dict[str, Any]:
+    promoted = await _promote_drafts(db, tenant_id=tenant_id, actor_id=actor_id)
     objects = await list_published_objects(db, tenant_id, include_runtime_config=True)
     relations = await list_published_relations(db, tenant_id, include_runtime_config=True)
     mappings = [
@@ -538,9 +591,38 @@ async def publish_version(
         published_at=datetime.now(),
     )
     db.add(version)
-    await log_ontology_action(db, tenant_id=tenant_id, action="publish", resource_type="ontology_version", resource_id=None, actor_id=actor_id, detail={"version": next_version})
+    await log_ontology_action(db, tenant_id=tenant_id, action="publish", resource_type="ontology_version", resource_id=None, actor_id=actor_id, detail={"version": next_version, "promoted": promoted})
     await db.flush()
-    return {"version": version.version, "title": version.title, "snapshot": version.snapshot, "published_at": version.published_at.isoformat() if version.published_at else None}
+    return {
+        "version": version.version,
+        "title": version.title,
+        "snapshot": version.snapshot,
+        "promoted": promoted,
+        "published_at": version.published_at.isoformat() if version.published_at else None,
+    }
+
+
+async def _promote_drafts(db: AsyncSession, *, tenant_id: int, actor_id: int | None) -> dict[str, int]:
+    objects = (await db.execute(
+        select(OntologyObject).options(selectinload(OntologyObject.fields))
+        .where(OntologyObject.tenant_id == tenant_id, OntologyObject.status != "deprecated")
+    )).scalars().all()
+    live_codes = {obj.code for obj in objects}
+    draft_objects = [obj for obj in objects if obj.status == "draft"]
+    for obj in draft_objects:
+        obj.status = "published"
+        obj.updated_by = actor_id
+    draft_fields = [field for obj in objects for field in obj.fields if field.status == "draft"]
+    for field in draft_fields:
+        field.status = "published"
+    relations = (await db.execute(
+        select(OntologyRelation).where(OntologyRelation.tenant_id == tenant_id, OntologyRelation.status == "draft")
+    )).scalars().all()
+    draft_relations = [rel for rel in relations if {rel.source_object_code, rel.target_object_code} <= live_codes]
+    for rel in draft_relations:
+        rel.status = "published"
+    await db.flush()
+    return {"objects": len(draft_objects), "fields": len(draft_fields), "relations": len(draft_relations)}
 
 
 def visible_version_snapshot(snapshot: dict, user: dict) -> dict:
@@ -553,41 +635,75 @@ def visible_version_snapshot(snapshot: dict, user: dict) -> dict:
     }
 
 
-async def impact_analysis(db: AsyncSession, *, tenant_id: int, object_code: str | None = None, field_code: str | None = None) -> dict[str, Any]:
-    impacted_forms = []
-    impacted_meta = []
-    impacted_knowledge = []
-    impacted_mappings = []
+async def impact_analysis(
+    db: AsyncSession,
+    *,
+    tenant_id: int,
+    object_code: str | None = None,
+    field_code: str | None = None,
+    include_runtime_config: bool = False,
+) -> dict[str, Any]:
+    impacted_forms: list[dict[str, Any]] = []
+    impacted_relations: list[dict[str, Any]] = []
+    impacted_mappings: list[dict[str, Any]] = []
+    impacted_knowledge: list[dict[str, Any]] = []
+    obj = await db.scalar(select(OntologyObject).where(OntologyObject.tenant_id == tenant_id, OntologyObject.code == object_code)) if object_code else None
 
-    if object_code:
-        forms = (await db.execute(select(Form).where(Form.tenant_id == tenant_id, Form.code == object_code))).scalars().all()
-        impacted_forms.extend([{"id": form.id, "name": form.name, "code": form.code, "impact": "bound object code"} for form in forms])
-        meta_models = (await db.execute(select(MetaModel).where(MetaModel.name == object_code.lower()))).scalars().all()
-        impacted_meta.extend([{"id": model.id, "name": model.name, "label": model.label, "impact": "model name match"} for model in meta_models])
-        links = (await db.execute(select(KnowledgeObjectLink).where(KnowledgeObjectLink.tenant_id == tenant_id, KnowledgeObjectLink.object_type == object_code).limit(100))).scalars().all()
-        impacted_knowledge.extend([{"id": link.id, "document_id": link.document_id, "object_name": link.object_name, "impact": "knowledge object type"} for link in links])
-        mappings_query = select(OntologyMapping).where(OntologyMapping.tenant_id == tenant_id, OntologyMapping.target_object_code == object_code)
+    if obj:
+        binding = (obj.metadata_json or {}).get("record_binding") or {}
+        bound_field = (binding.get("property_fields") or {}).get(field_code) if field_code else None
+        if include_runtime_config and binding.get("form_id") and (not field_code or bound_field):
+            form = await db.get(Form, int(binding["form_id"]))
+            if form and form.tenant_id == tenant_id:
+                impact = f"记录来源字段 {bound_field}" if bound_field else "对象记录来源"
+                impacted_forms.append({"id": form.id, "name": form.name, "code": form.code, "impact": impact})
+
+        relations = (await db.execute(
+            select(OntologyRelation)
+            .where(
+                OntologyRelation.tenant_id == tenant_id,
+                OntologyRelation.status != "deprecated",
+                or_(OntologyRelation.source_object_code == obj.code, OntologyRelation.target_object_code == obj.code),
+            )
+            .order_by(OntologyRelation.code)
+        )).scalars().all()
+        for rel in relations:
+            link = (rel.metadata_json or {}).get("record_link") or {}
+            link_fields = {link.get("source_field") if rel.source_object_code == obj.code else None,
+                           link.get("target_field") if rel.target_object_code == obj.code else None}
+            if field_code and field_code not in link_fields:
+                continue
+            impacted_relations.append({
+                "id": rel.id,
+                "name": rel.name,
+                "code": rel.code,
+                "impact": "关系匹配字段" if field_code else ("关系一端，已配置记录匹配" if link else "关系一端"),
+            })
+
+        mappings_query = select(OntologyMapping).where(OntologyMapping.tenant_id == tenant_id, OntologyMapping.target_object_code == obj.code)
         if field_code:
             mappings_query = mappings_query.where(OntologyMapping.target_field_code == field_code)
-        impacted_mappings.extend([mapping_payload(row) for row in (await db.execute(mappings_query)).scalars().all()])
+        impacted_mappings.extend(
+            {**mapping_payload(row), "name": f"{row.source_entity}.{row.source_field}", "impact": f"映射到 {row.target_field_code or obj.code}"}
+            for row in (await db.execute(mappings_query)).scalars().all()
+        )
 
-    if field_code:
-        fields = (await db.execute(select(FormField).where(FormField.tenant_id == tenant_id, FormField.field_name == field_code).limit(100))).scalars().all()
-        impacted_forms.extend([{"id": field.form_id, "field": field.field_name, "label": field.label, "impact": "form field name match"} for field in fields])
-        meta_fields = (await db.execute(select(MetaField).where(MetaField.field_name == field_code).limit(100))).scalars().all()
-        impacted_meta.extend([{"id": field.id, "field": field.field_name, "label": field.label, "impact": "meta field name match"} for field in meta_fields])
+        if not field_code:
+            links = (await db.execute(
+                select(KnowledgeObjectLink).where(KnowledgeObjectLink.tenant_id == tenant_id, KnowledgeObjectLink.object_type == obj.code).limit(100)
+            )).scalars().all()
+            impacted_knowledge.extend({"id": link.id, "document_id": link.document_id, "name": link.object_name, "impact": "知识对象链接"} for link in links)
 
-    blocking = bool(impacted_forms or impacted_mappings)
+    blocking = bool(impacted_forms or impacted_relations or impacted_mappings)
     return {
         "blocking": blocking,
         "items": {
             "forms": impacted_forms,
-            "meta_models": impacted_meta,
-            "knowledge": impacted_knowledge,
+            "relations": impacted_relations,
             "mappings": impacted_mappings,
-            "graph_assets": [],
+            "knowledge": impacted_knowledge,
         },
-        "warnings": ["Changing this object affects runtime forms or mappings."] if blocking else [],
+        "warnings": ["修改或废弃会影响记录来源、关系或字段映射。"] if blocking else [],
     }
 
 

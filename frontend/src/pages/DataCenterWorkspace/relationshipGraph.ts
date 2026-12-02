@@ -1,6 +1,6 @@
 import { isAxiosError } from 'axios';
 import {
-  listObjectRecords, objectTypeId, readObjectRecord, type ObjectBindingForm,
+  listObjectRecords, MAX_RECORD_BATCH, objectTypeId, readObjectRecord, readObjectRecords, type ObjectBindingForm,
   type ObjectRecord, type ObjectRecordDetail, type ObjectRecordPage, type ObjectRelationRecords,
   type RuntimeObjectType,
 } from '../../services/objectRuntime';
@@ -112,6 +112,29 @@ function makeEdge(nodeId: string, relatedId: string, relation: ObjectRelationRec
   };
 }
 
+type DetailOutcome = { detail: ObjectRecordDetail } | { forbidden: boolean };
+
+async function readDetails(nodes: readonly RelationshipNode[], signal?: AbortSignal): Promise<DetailOutcome[]> {
+  const outcomes: DetailOutcome[] = [];
+  for (let index = 0; index < nodes.length; index += MAX_RECORD_BATCH) {
+    signal?.throwIfAborted();
+    const batch = nodes.slice(index, index + MAX_RECORD_BATCH);
+    try {
+      const { data: { data: results } } = await readObjectRecords(
+        batch.map(node => ({ object_id: node.typeId, key: node.key })), signal);
+      outcomes.push(...batch.map((_, position): DetailOutcome => {
+        const result = results[position];
+        return result?.status === 200 && result.data ? { detail: result.data } : { forbidden: result?.status === 403 };
+      }));
+    } catch {
+      signal?.throwIfAborted();
+      outcomes.push(...batch.map(() => ({ forbidden: false })));
+    }
+  }
+  signal?.throwIfAborted();
+  return outcomes;
+}
+
 export async function loadRelationshipGraph(
   root: RelationshipRoot, depth: 1 | 2, signal?: AbortSignal,
 ): Promise<RelationshipGraph> {
@@ -157,21 +180,14 @@ export async function loadRelationshipGraph(
     const expand = neighbors.slice(0, MAX_EXPANSIONS);
     if (neighbors.length > expand.length) truncated = true;
 
-    for (let index = 0; index < expand.length; index += REQUEST_BATCH_SIZE) {
-      signal?.throwIfAborted();
-      const batch = expand.slice(index, index + REQUEST_BATCH_SIZE);
-      const outcomes = await Promise.allSettled(batch.map(node => readObjectRecord(node.typeId, node.key, signal)));
-      signal?.throwIfAborted();
-      for (const [position, outcome] of outcomes.entries()) {
-        if (outcome.status === 'rejected') {
-          failedExpansions++;
-          continue;
-        }
-        const node = batch[position];
-        const detail = outcome.value.data.data;
-        addRecordDetail(node, detail);
-        collectRelations(node, detail, 2);
+    for (const [position, outcome] of (await readDetails(expand, signal)).entries()) {
+      if (!('detail' in outcome)) {
+        failedExpansions++;
+        continue;
       }
+      const node = expand[position];
+      addRecordDetail(node, outcome.detail);
+      collectRelations(node, outcome.detail, 2);
     }
   }
 
@@ -254,21 +270,15 @@ export async function loadRelationshipOverview(
   }
   const details = new Map<string, ObjectRecordDetail>();
   const selected = [...nodes.values()];
-  for (let index = 0; index < selected.length; index += REQUEST_BATCH_SIZE) {
-    const batch = selected.slice(index, index + REQUEST_BATCH_SIZE);
-    const outcomes = await Promise.allSettled(batch.map(node => readObjectRecord(node.typeId, node.key, signal)));
-    signal?.throwIfAborted();
-    for (const [position, outcome] of outcomes.entries()) {
-      const node = batch[position];
-      if (outcome.status === 'fulfilled') {
-        const detail = outcome.value.data.data;
-        addRecordDetail(node, detail);
-        details.set(node.id, detail);
-      } else if (isForbidden(outcome.reason)) {
-        nodes.delete(node.id);
-      } else {
-        failedExpansions++;
-      }
+  for (const [position, outcome] of (await readDetails(selected, signal)).entries()) {
+    const node = selected[position];
+    if ('detail' in outcome) {
+      addRecordDetail(node, outcome.detail);
+      details.set(node.id, outcome.detail);
+    } else if (outcome.forbidden) {
+      nodes.delete(node.id);
+    } else {
+      failedExpansions++;
     }
   }
 

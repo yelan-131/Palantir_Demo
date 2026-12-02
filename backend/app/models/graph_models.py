@@ -299,12 +299,12 @@ RELATIONSHIP_SEED_RULES: list[dict[str, Any]] = [
 
 CYPHER_TEMPLATES = {
     "create_entity": (
-        "CREATE (n:{label} {{pg_id: $pg_id}}) SET n += $props RETURN n"
+        "MERGE (n:{label} {{pg_id: $pg_id}}) SET n += $props RETURN n"
     ),
     "create_relation": (
         "MATCH (a:{src_label} {{pg_id: $src_id}}) "
         "MATCH (b:{tgt_label} {{pg_id: $tgt_id}}) "
-        "CREATE (a)-[r:{rel_type}]->(b) SET r += $props RETURN r"
+        "MERGE (a)-[r:{rel_type}]->(b) SET r += $props RETURN r"
     ),
     "get_entity_by_id": (
         "MATCH (n:{label} {{pg_id: $pg_id}}) RETURN n"

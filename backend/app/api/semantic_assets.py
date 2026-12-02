@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
@@ -31,6 +31,7 @@ from app.models.relational import (
     OntologyCandidate,
     OntologyMapping,
     OntologyObject,
+    OntologyRelation,
     OntologyVersion,
     ProductionLine,
     Role,
@@ -50,7 +51,7 @@ from app.services.ontology_candidate_service import (
 from app.services.ontology_ai_candidate_service import OntologyAICandidateError, generate_ai_candidates_from_metadata
 from app.services.metadata_scan_service import parse_connection_config, scan_data_source_metadata
 from app.services.ontology_record_service import (
-    MAX_KEY_LENGTH, get_instance, get_instance_attachment, get_instance_editor, list_instances, set_record_binding, set_record_link,
+    MAX_KEY_LENGTH, get_instance, get_instance_attachment, get_instances, get_instance_editor, list_instances, set_record_binding, set_record_link,
     update_instance,
 )
 from app.services.ontology_service import (
@@ -62,11 +63,14 @@ from app.services.ontology_service import (
     impact_analysis,
     list_published_objects,
     list_published_relations,
+    log_ontology_action,
     mapping_payload,
     object_payload,
     publish_version,
     reject_candidate,
+    relation_code,
     relation_payload,
+    replace_object_fields,
     set_similarity_features,
     visible_version_snapshot,
 )
@@ -84,22 +88,39 @@ class OntologyObjectBody(BaseModel):
     code: str
     domain: str = "manufacturing"
     description: str | None = None
-    status: str = "published"
-    fields: list[dict[str, Any]] = []
+    status: Literal["draft", "published", "deprecated"] = "published"
+    fields: list[dict[str, Any]] | None = None
     source_type: str = "manual"
     source_ref: str | None = None
 
 
 class OntologyRelationBody(BaseModel):
-    code: str | None = None
+    code: Annotated[str, StringConstraints(strip_whitespace=True, max_length=180)] | None = None
     name: str
-    relation_type: str = "RELATED_TO"
+    relation_type: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)] = "RELATED_TO"
     source_object_code: str
     target_object_code: str
     description: str | None = None
     graph_enabled: bool = True
     source_type: str = "manual"
     source_ref: str | None = None
+
+
+class OntologyRelationUpdateBody(BaseModel):
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+    relation_type: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+    source_object_code: str
+    target_object_code: str
+    description: str | None = None
+
+
+class OntologyRecordRef(BaseModel):
+    object_id: int = Field(gt=0)
+    key: Annotated[str, StringConstraints(min_length=1, max_length=MAX_KEY_LENGTH)]
+
+
+class OntologyRecordBatchBody(BaseModel):
+    items: list[OntologyRecordRef] = Field(min_length=1, max_length=150)
 
 
 class OntologyRecordBindingBody(BaseModel):
@@ -1345,13 +1366,19 @@ async def list_ontology_relations(
 async def create_ontology_object(
     body: OntologyObjectBody,
     db: AsyncSession = Depends(get_db),
-    user: dict = Depends(get_current_user),
+    user: dict = Depends(require_admin),
 ):
     tenant_id = current_tenant_id(user)
+    code = body.code.strip()
+    existing = await db.scalar(select(OntologyObject).where(OntologyObject.tenant_id == tenant_id, OntologyObject.code == code))
+    if existing:
+        detail = (f"对象编码「{code}」已被一个已废弃的对象使用，请换一个编码" if existing.status == "deprecated"
+                  else f"对象编码「{code}」已存在，请使用新的编码或编辑现有对象")
+        raise HTTPException(status_code=409, detail=detail)
     obj = await create_or_update_object(
         db,
         tenant_id=tenant_id,
-        data=body.model_dump(),
+        data={**body.model_dump(), "code": code, "fields": body.fields or []},
         actor_id=current_user_id(user),
         status=body.status,
     )
@@ -1366,14 +1393,13 @@ async def update_ontology_object(
     object_id: int,
     body: OntologyObjectBody,
     db: AsyncSession = Depends(get_db),
-    user: dict = Depends(get_current_user),
+    user: dict = Depends(require_admin),
 ):
     tenant_id = current_tenant_id(user)
     existing = await db.get(OntologyObject, object_id)
     if not existing or existing.tenant_id != tenant_id:
         raise HTTPException(status_code=404, detail="Ontology object not found")
-    data = body.model_dump()
-    data["code"] = existing.code
+    data = {**body.model_dump(), "code": existing.code, "fields": []}
     obj = await create_or_update_object(
         db,
         tenant_id=tenant_id,
@@ -1381,6 +1407,9 @@ async def update_ontology_object(
         actor_id=current_user_id(user),
         status=body.status,
     )
+    if body.fields is not None:
+        await replace_object_fields(db, tenant_id=tenant_id, obj=obj, fields=body.fields)
+        await db.refresh(obj, attribute_names=["fields"])
     payload = object_payload(obj, include_runtime_config=bool(user.get("is_admin")))
     await db.commit()
     return {"data": payload}
@@ -1390,19 +1419,86 @@ async def update_ontology_object(
 async def create_ontology_relation(
     body: OntologyRelationBody,
     db: AsyncSession = Depends(get_db),
-    user: dict = Depends(get_current_user),
+    user: dict = Depends(require_admin),
 ):
     tenant_id = current_tenant_id(user)
+    data = body.model_dump()
+    await _require_live_relation_endpoints(db, tenant_id, body.source_object_code, body.target_object_code)
+    code = relation_code(data)
+    if await db.scalar(select(OntologyRelation.id).where(OntologyRelation.tenant_id == tenant_id, OntologyRelation.code == code)):
+        raise HTTPException(
+            status_code=409,
+            detail=f"关系编码「{code}」已存在。同一对对象之间新增关系时，请填写不同的关系编码或关系类型",
+        )
     relation = await create_or_update_relation(
         db,
         tenant_id=tenant_id,
-        data=body.model_dump(),
+        data={**data, "code": code},
         actor_id=current_user_id(user),
         status="published",
     )
     payload = relation_payload(relation, include_runtime_config=bool(user.get("is_admin")))
     await db.commit()
     return {"data": payload}
+
+
+async def _require_live_relation_endpoints(db: AsyncSession, tenant_id: int, source_code: str, target_code: str) -> None:
+    endpoints = (await db.scalars(select(OntologyObject.code).where(
+        OntologyObject.tenant_id == tenant_id,
+        OntologyObject.code.in_((source_code, target_code)),
+        OntologyObject.status != "deprecated",
+    ))).all()
+    missing = [code for code in (source_code, target_code) if code not in endpoints]
+    if missing:
+        raise HTTPException(status_code=422, detail=f"关系两端的对象不存在或已废弃：{'、'.join(dict.fromkeys(missing))}")
+
+
+async def _tenant_relation(db: AsyncSession, tenant_id: int, relation_id: int) -> OntologyRelation:
+    relation = await db.get(OntologyRelation, relation_id)
+    if not relation or relation.tenant_id != tenant_id:
+        raise HTTPException(status_code=404, detail="关系不存在")
+    return relation
+
+
+@router.put("/ontology-relations/{relation_id}")
+async def update_ontology_relation(
+    relation_id: int,
+    body: OntologyRelationUpdateBody,
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(require_admin),
+):
+    tenant_id = current_tenant_id(user)
+    relation = await _tenant_relation(db, tenant_id, relation_id)
+    await _require_live_relation_endpoints(db, tenant_id, body.source_object_code, body.target_object_code)
+    relation = await create_or_update_relation(
+        db,
+        tenant_id=tenant_id,
+        data={**body.model_dump(), "code": relation.code},
+        actor_id=current_user_id(user),
+        status=relation.status,
+    )
+    await db.flush()
+    payload = relation_payload(relation, include_runtime_config=True)
+    await db.commit()
+    return {"data": payload}
+
+
+@router.delete("/ontology-relations/{relation_id}")
+async def delete_ontology_relation(
+    relation_id: int,
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(require_admin),
+):
+    tenant_id = current_tenant_id(user)
+    relation = await _tenant_relation(db, tenant_id, relation_id)
+    detail = relation_payload(relation, include_runtime_config=True)
+    await db.delete(relation)
+    await log_ontology_action(
+        db, tenant_id=tenant_id, action="delete", resource_type="ontology_relation",
+        resource_id=relation_id, actor_id=current_user_id(user), detail=detail,
+    )
+    await db.commit()
+    return {"data": {"id": relation_id}}
 
 
 @router.put("/ontology-objects/{object_id}/record-binding")
@@ -1471,6 +1567,15 @@ async def get_ontology_instance(
     return {"data": await get_instance(db, user, object_id, key)}
 
 
+@router.post("/ontology-records/batch")
+async def get_ontology_instances(
+    body: OntologyRecordBatchBody,
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(get_current_user),
+):
+    return {"data": await get_instances(db, user, [(item.object_id, item.key) for item in body.items])}
+
+
 @router.get("/ontology-objects/{object_id}/attachments/{property_code}/{file_id}", response_class=FileResponse)
 async def download_ontology_instance_attachment(
     object_id: int,
@@ -1534,7 +1639,7 @@ async def list_ontology_mappings(
 async def generate_ontology_candidates(
     body: CandidateGenerateBody | None = None,
     db: AsyncSession = Depends(get_db),
-    user: dict = Depends(get_current_user),
+    user: dict = Depends(require_admin),
 ):
     tenant_id = current_tenant_id(user)
     body = body or CandidateGenerateBody()
@@ -1579,7 +1684,7 @@ async def semantic_mapping_workbench(
 async def create_semantic_mapping_candidate(
     body: SemanticMappingCandidateBody,
     db: AsyncSession = Depends(get_db),
-    user: dict = Depends(get_current_user),
+    user: dict = Depends(require_admin),
 ):
     tenant_id = current_tenant_id(user)
     try:
@@ -1603,7 +1708,7 @@ async def update_semantic_mapping_candidate(
     candidate_id: int,
     body: SemanticMappingCandidateUpdateBody,
     db: AsyncSession = Depends(get_db),
-    user: dict = Depends(get_current_user),
+    user: dict = Depends(require_admin),
 ):
     tenant_id = current_tenant_id(user)
     candidate = await db.get(OntologyCandidate, candidate_id)
@@ -1640,7 +1745,7 @@ async def approve_semantic_mapping_candidate(
     candidate_id: int,
     body: CandidateReviewBody | None = None,
     db: AsyncSession = Depends(get_db),
-    user: dict = Depends(get_current_user),
+    user: dict = Depends(require_admin),
 ):
     tenant_id = current_tenant_id(user)
     try:
@@ -1662,7 +1767,7 @@ async def reject_semantic_mapping_candidate(
     candidate_id: int,
     body: CandidateReviewBody | None = None,
     db: AsyncSession = Depends(get_db),
-    user: dict = Depends(get_current_user),
+    user: dict = Depends(require_admin),
 ):
     tenant_id = current_tenant_id(user)
     try:
@@ -1683,7 +1788,7 @@ async def reject_semantic_mapping_candidate(
 async def put_semantic_mapping_layout(
     body: SemanticMappingLayoutBody,
     db: AsyncSession = Depends(get_db),
-    user: dict = Depends(get_current_user),
+    user: dict = Depends(require_admin),
 ):
     tenant_id = current_tenant_id(user)
     row = await save_semantic_mapping_layout(
@@ -1720,7 +1825,7 @@ async def approve_ontology_candidate(
     candidate_id: int,
     body: CandidateReviewBody | None = None,
     db: AsyncSession = Depends(get_db),
-    user: dict = Depends(get_current_user),
+    user: dict = Depends(require_admin),
 ):
     tenant_id = current_tenant_id(user)
     try:
@@ -1742,7 +1847,7 @@ async def reject_ontology_candidate(
     candidate_id: int,
     body: CandidateReviewBody | None = None,
     db: AsyncSession = Depends(get_db),
-    user: dict = Depends(get_current_user),
+    user: dict = Depends(require_admin),
 ):
     tenant_id = current_tenant_id(user)
     try:
@@ -1763,7 +1868,7 @@ async def reject_ontology_candidate(
 async def publish_ontology(
     body: OntologyPublishBody | None = None,
     db: AsyncSession = Depends(get_db),
-    user: dict = Depends(get_current_user),
+    user: dict = Depends(require_admin),
 ):
     tenant_id = current_tenant_id(user)
     result = await publish_version(db, tenant_id=tenant_id, actor_id=current_user_id(user), title=(body.title if body else None))
@@ -1809,7 +1914,10 @@ async def get_ontology_impact(
     user: dict = Depends(get_current_user),
 ):
     tenant_id = current_tenant_id(user)
-    return {"data": await impact_analysis(db, tenant_id=tenant_id, object_code=object_code, field_code=field_code)}
+    return {"data": await impact_analysis(
+        db, tenant_id=tenant_id, object_code=object_code, field_code=field_code,
+        include_runtime_config=bool(user.get("is_admin")),
+    )}
 
 
 @router.get("/page-contracts")

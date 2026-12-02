@@ -332,13 +332,6 @@ export const getDataSourceSyncStatus = (id: number) => api.get(`/data-sources/${
 export const sampleDataSourceMetadata = (id: number, entityName?: string) =>
   api.post(`/data-sources/${id}/sample`, null, { params: { entity_name: entityName } });
 
-// Ontology
-export const listEntityTypes = () => api.get('/ontology/entities');
-export const getEntityType = (type: string) => api.get(`/ontology/entities/${type}`);
-export const listEntityInstances = (type: string, params?: Record<string, number>) =>
-  api.get(`/ontology/entities/${type}/instances`, { params });
-export const listRelationTypes = () => api.get('/ontology/relations');
-
 // Graph
 export const getGraphStats = () => api.get('/graph/stats');
 export const listGraphAssetNodes = (params?: { search?: string; entity_type?: string }) =>
@@ -366,8 +359,6 @@ export const getBusinessImpactAnalysis = (params: {
   max_hops?: number;
   limit?: number;
 }) => api.get('/graph/impact-analysis-by-object', { params, timeout: 6000 });
-export const getEntityRelationships = (entityType: string, entityId: number, relType?: string) =>
-  api.get(`/ontology/entities/${entityType}/instances/${entityId}/relationships`, { params: { rel_type: relType } });
 
 // Semantic low-code assets
 export const listSemanticDataAssets = () => api.get('/semantic-assets/data-assets');
@@ -383,10 +374,16 @@ export const listSemanticOntologyObjects = () => api.get<{ data: OntologyObjectI
 export const listSemanticOntologyRelations = () => api.get<{ data: OntologyRelationInfo[]; source?: string }>('/semantic-assets/ontology-relations');
 export const createSemanticOntologyObject = (data: Partial<OntologyObjectInfo> & { fields?: OntologyFieldInfo[] }) =>
   api.post('/semantic-assets/ontology-objects', data);
+export const updateSemanticOntologyObject = (objectId: number, data: Partial<OntologyObjectInfo> & { fields?: OntologyFieldInfo[] }) =>
+  api.put<{ data: OntologyObjectInfo }>(`/semantic-assets/ontology-objects/${objectId}`, data);
 export const updateOntologySimilarityFeatures = (objectId: number, features: OntologySimilarityFeature[]) =>
   api.put<{ data: OntologyObjectInfo }>(`/semantic-assets/ontology-objects/${objectId}/similarity-features`, { features });
 export const createSemanticOntologyRelation = (data: Partial<OntologyRelationInfo> & { source_object_code: string; target_object_code: string }) =>
   api.post('/semantic-assets/ontology-relations', data);
+export const updateSemanticOntologyRelation = (relationId: number, data: { name: string; relation_type: string; source_object_code: string; target_object_code: string; description?: string }) =>
+  api.put<{ data: OntologyRelationInfo }>(`/semantic-assets/ontology-relations/${relationId}`, data);
+export const deleteSemanticOntologyRelation = (relationId: number) =>
+  api.delete(`/semantic-assets/ontology-relations/${relationId}`);
 export const listSemanticOntologyMappings = (params?: { source_type?: string; object_code?: string }) =>
   api.get<{ data: OntologyMappingInfo[] }>('/semantic-assets/ontology-mappings', { params });
 export const generateSemanticOntologyCandidates = (data?: { source_id?: number; document_job_id?: string }) =>
@@ -413,7 +410,8 @@ export const approveSemanticOntologyCandidate = (id: number, data?: { note?: str
   api.post(`/semantic-assets/ontology-candidates/${id}/approve`, data ?? {});
 export const rejectSemanticOntologyCandidate = (id: number, data?: { note?: string }) =>
   api.post(`/semantic-assets/ontology-candidates/${id}/reject`, data ?? {});
-export const publishSemanticOntology = (data?: { title?: string }) => api.post('/semantic-assets/ontology/publish', data ?? {});
+export const publishSemanticOntology = (data?: { title?: string }) =>
+  api.post<{ data: { version: number; promoted?: { objects: number; fields: number; relations: number } } }>('/semantic-assets/ontology/publish', data ?? {});
 export const listSemanticOntologyVersions = () => api.get('/semantic-assets/ontology/versions');
 export const getSemanticOntologyImpact = (params?: { object_code?: string; field_code?: string }) =>
   api.get('/semantic-assets/ontology/impact', { params });
