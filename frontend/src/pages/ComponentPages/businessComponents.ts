@@ -85,6 +85,12 @@ const approvalStatusColumn: ViewConfig['table']['columns'][number] = {
   sortOrder: 0,
 };
 
+const listToolbarActions = ['create', 'refresh', 'import', 'export', 'copy', 'delete'];
+
+export function filterListToolbarActions(actions: string[]): string[] {
+  return [...new Set(actions.filter(action => listToolbarActions.includes(action)))];
+}
+
 /** Component toolbar configuration is independent; runtime authorization still applies. */
 export function resolveListView(view: ViewConfig | null, settings?: ListSettings, approvalStatusAvailable = false, showRecordMetadata = false, indexedSortFields?: ReadonlySet<string>): ViewConfig | null {
   if (!view || (!settings && !showRecordMetadata)) return view;
@@ -114,12 +120,12 @@ export function resolveListView(view: ViewConfig | null, settings?: ListSettings
   }).find(Boolean);
   const requestedSort = settings.displayGroups == null ? settings.defaultSort??sourceDefault : groupDefault;
   const sort = requestedSort && resolvedColumns.find(column=>column.fieldName===requestedSort.field&&column.sortable);
-  const toolbarActions = settings.toolbarGroups == null ? settings.toolbarActions : [...new Set(settings.toolbarGroups.flatMap(group=>group.actions))];
+  const toolbarActions = settings.toolbarGroups == null ? settings.toolbarActions : settings.toolbarGroups.flatMap(group=>group.actions);
   return {...view, table:{...view.table, columns:resolvedColumns,
     pageSize: resolveListPresentation(settings).pageSize ?? view.table.pageSize,
     defaultSort: sort && requestedSort ? {fieldName:sort.fieldName,order:requestedSort.order==='asc'?'ascend':'descend'} : undefined,
     rowClickAction: settings.rowClick == null ? view.table.rowClickAction : settings.rowClick === 'none' || view.table.rowActions.includes(settings.rowClick) || view.table.rowClickAction === settings.rowClick ? settings.rowClick : 'none',
-    toolbarActions: toolbarActions == null ? view.table.toolbarActions : toolbarActions.filter(action=>['create','refresh','import','export','copy','delete'].includes(action)),
+    toolbarActions: toolbarActions == null ? view.table.toolbarActions : filterListToolbarActions(toolbarActions),
     rowActions: settings.rowActions == null ? view.table.rowActions : view.table.rowActions.filter(action=>settings.rowActions!.includes(action)),
   }};
 }

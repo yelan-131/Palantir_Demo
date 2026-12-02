@@ -8,6 +8,7 @@ from anyio import CancelScope
 from sqlalchemy import select
 
 from app.core.audit import write_audit_log
+from app.core.audit_context import bind_audit_origin
 from app.core.db import db_session
 from app.models.relational import AuditLog
 
@@ -55,7 +56,7 @@ async def _write_query_audit(*, user: dict, settings: dict, action: str, details
     if user_id is None:
         return
     # The query outcome has already happened when the UI disconnects.
-    with CancelScope(shield=True):
+    with CancelScope(shield=True), bind_audit_origin("ai", run_id=details.get("run_id")):
         await write_audit_log(
             action=action,
             resource_type=AI_ASSISTANT_RESOURCE,

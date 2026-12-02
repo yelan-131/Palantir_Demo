@@ -1,0 +1,36 @@
+.relationship-group-picker {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+  margin-block-end: 12px;
+  padding-block-end: 10px;
+  border-block-end: 1px solid var(--mf-border);
+}
+
+.relationship-group-picker-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.relationship-group-picker-heading label {
+  overflow: hidden;
+  color: var(--mf-text);
+  font-size: var(--ui-text-control-size);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.relationship-group-picker-heading span {
+  flex-shrink: 0;
+  color: var(--mf-muted);
+  font-size: var(--ui-text-caption-size);
+  font-variant-numeric: tabular-nums;
+}
+
+.relationship-group-picker > .ant-select {
+  width: 100%;
+  min-width: 0;
+}

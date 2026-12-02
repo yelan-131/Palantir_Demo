@@ -1,20 +1,24 @@
 import { AimOutlined, ArrowRightOutlined, EditOutlined, ReloadOutlined } from '@/components/Icon/ant';
-import { Alert, Button, Card, Empty, Segmented, Select, Spin, Tag, Typography, message } from 'antd';
+import { Alert, Button, Card, Empty, Modal, Segmented, Select, Spin, Tag, Typography, message } from 'antd';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import { getRelationshipQuery } from '../../components/AiChatWidget/relationshipQuery';
 import {
-  listObjectRecords, loadObjectTypes, objectRuntimeError, objectTypeId, readObjectRecordForEdit, updateObjectRecord,
+  deleteObjectRecordLink, listObjectRecords, loadObjectTypes, objectRuntimeError, objectTypeId, readObjectRecordForEdit, updateObjectRecord,
   type ObjectRecord, type RelationshipObjectEditSnapshot, type RelationshipRecordMetadata, type RuntimeObjectType,
 } from '../../services/objectRuntime';
 import { CHART_SERIES_COLORS } from '../../theme/charts';
 import { MANUFACTURING_MATCH_TYPES } from './manufacturingMatch';
 import RelationshipMap from './RelationshipMap';
+import { groupRelationshipGraph } from './relationshipTypeGroups';
+import { typeGroupPositions } from './relationshipTypeSpatialLayout';
+import RelationshipGroupRecordPicker, { RelationshipGroupEdgePicker } from './RelationshipGroupRecordPicker';
+import RelationshipLinkEditor from './RelationshipLinkEditor';
 import { relationshipNodeLabel, relationshipPropertyLabel, relationshipValue, type RelationshipCardMatch } from './relationshipCardDetails';
 import { RELATIONSHIP_OBJECT_EDITOR_FORM_ID } from './RelationshipObjectEditor';
 import RelationshipObjectWiki from './RelationshipObjectWiki';
 import {
-  loadRelationshipGraph, loadRelationshipOverview, relationshipEdgeId, relationshipNodeId, renameRelationshipNode,
+  loadRelationshipGraph, loadRelationshipOverview, relationshipEdgeId, relationshipNodeId, renameRelationshipNode, traceRelationshipPath,
   type RelationshipGraph, type RelationshipNode,
 } from './relationshipGraph';
 import { loadRelationshipMatchEvidence, type RelationshipMatchEvidence } from './relationshipMatchEvidence';
@@ -30,12 +34,17 @@ import RelationshipMaterialReviewPanel from './RelationshipMaterialReviewPanel';
 import './relationshipExplorer.css';
 
 type RelationshipDepth = 'all' | 1 | 2;
+type RelationshipView = 'types' | 'records';
+type RelationshipScope = 'all' | 'product-lifecycle';
 const retiredGraphParams = ['axisType', 'axisX', 'axisY', 'axisZ', 'matchSource', 'attributeExample'];
 const materialReviewParam = 'materialParameterReview';
 const relationshipQueryParam = 'relationshipQuery';
 const materialReviewProductKey = 'VALVE-03';
 const materialReviewProductType = 'demo_relation_valve_product';
 const materialReviewGrade = 'A280G6 RH';
+const lifecycleTypePrefix = 'plm_lifecycle_';
+const lifecycleStartCode = `${lifecycleTypePrefix}opportunity`;
+const lifecycleEndCode = `${lifecycleTypePrefix}closure`;
 
 function normalizeRecordMetadata(metadata: RelationshipRecordMetadata): RelationshipRecordMetadata {
   return {
@@ -73,6 +82,8 @@ export default function RelationshipExplorer({ isAdmin }: { isAdmin: boolean }) 
   const [loaded, setLoaded] = useState<{ request: string; graph?: RelationshipGraph; error?: string }>();
   const [selectedNodeId, setSelectedNodeId] = useState<string>();
   const [selectedEdgeId, setSelectedEdgeId] = useState<string>();
+  const [relationshipView, setRelationshipView] = useState<RelationshipView>('types');
+  const [linkAnchor, setLinkAnchor] = useState<RelationshipNode>();
   const [editSession, setEditSession] = useState<{
     nodeId: string;
     snapshot?: RelationshipObjectEditSnapshot;
@@ -102,8 +113,18 @@ export default function RelationshipExplorer({ isAdmin }: { isAdmin: boolean }) 
   const [resetSignal, setResetSignal] = useState(0);
 
   const catalog = catalogResult?.revision === revision ? catalogResult.items : undefined;
-  const models = useMemo(() => (catalog ?? []).filter(item => item.status === 'published'
+  const allModels = useMemo(() => (catalog ?? []).filter(item => item.status === 'published'
     && (item.record_bound ?? Boolean(item.record_binding))), [catalog]);
+  const lifecycleModels = useMemo(() => allModels.filter(item => item.code.startsWith(lifecycleTypePrefix)), [allModels]);
+  const scope: RelationshipScope = params.get('scope') === 'product-lifecycle' ? 'product-lifecycle' : 'all';
+  const isLifecycle = scope === 'product-lifecycle';
+  const models = isLifecycle ? lifecycleModels : allModels;
+  const allowedTypeIds = useMemo(() => isLifecycle ? new Set(lifecycleModels.map(objectTypeId)) : undefined,
+    [isLifecycle, lifecycleModels]);
+  const startModel = isLifecycle ? models.find(item => item.code === lifecycleStartCode) : undefined;
+  const endModel = isLifecycle ? models.find(item => item.code === lifecycleEndCode) : undefined;
+  const lifecycleStartType = startModel && objectTypeId(startModel);
+  const lifecycleEndType = endModel && objectTypeId(endModel);
   const requestedType = params.get('objectType');
   const requestedKey = params.get('objectKey');
   const retiredStart = params.has('attributeExample') || /^-[1-9]\d*$/.test(requestedType ?? '');
@@ -113,12 +134,13 @@ export default function RelationshipExplorer({ isAdmin }: { isAdmin: boolean }) 
     : requestedDepth === '2' || requestedType || requestedKey ? 2 : 'all';
   const overview = depth === 'all';
   const model = overview ? undefined : requestedType
-    ? models.find(item => String(objectTypeId(item)) === requestedType || item.code === requestedType) : models[0];
+    ? models.find(item => String(objectTypeId(item)) === requestedType || item.code === requestedType) : startModel ?? models[0];
   const typeId = model && objectTypeId(model);
   const typeName = model?.name;
   const key = model ? requestedKey ?? (typeId === firstRecord?.typeId ? firstRecord?.key : undefined) : undefined;
   const rootId = typeId && key ? relationshipNodeId(typeId, key) : undefined;
-  const request = overview && catalog ? `overview:${revision}` : rootId ? `${rootId}:${depth}:${revision}` : undefined;
+  const requestScope = `${scope}:${revision}`;
+  const request = overview && catalog ? `${requestScope}:overview` : rootId ? `${requestScope}:${rootId}:${depth}` : undefined;
   const current = loaded?.request === request ? loaded : undefined;
   const liveGraph = current?.graph;
   const graphError = catalogError || (!overview && recordsError) || current?.error;
@@ -153,11 +175,16 @@ export default function RelationshipExplorer({ isAdmin }: { isAdmin: boolean }) 
     if (!neighbors.length) return discoveryGraph;
     const nodes = new Map(discoveryGraph.nodes.map(node => [node.id, node]));
     for (const node of neighbors) {
+      if (allowedTypeIds && !allowedTypeIds.has(node.typeId)) continue;
       if (!nodes.has(node.id)) nodes.set(node.id, node);
     }
     return { ...discoveryGraph, nodes: [...nodes.values()] };
-  }, [discoveryGraph, materialTrials, scopedAttributeSearch]);
+  }, [allowedTypeIds, discoveryGraph, materialTrials, scopedAttributeSearch]);
   const nodesById = useMemo(() => new Map(graph?.nodes.map(node => [node.id, node])), [graph]);
+  const lifecycleStart = graph?.nodes.find(node => node.typeId === lifecycleStartType);
+  const lifecycleEnd = graph?.nodes.find(node => node.typeId === lifecycleEndType);
+  const lifecyclePath = useMemo(() => graph && overview && lifecycleStart && lifecycleEnd
+    ? traceRelationshipPath(graph.edges, lifecycleStart.id, lifecycleEnd.id) : [], [graph, overview, lifecycleStart, lifecycleEnd]);
   const selectedNode = nodesById.get(selectedNodeId ?? '') ?? nodesById.get(graph?.rootId ?? '');
   const selectedAttributeSearch = scopedAttributeSearch?.node.id === selectedNode?.id ? scopedAttributeSearch : undefined;
   const attributeDiscovery = selectedAttributeSearch?.result;
@@ -165,6 +192,13 @@ export default function RelationshipExplorer({ isAdmin }: { isAdmin: boolean }) 
     ? buildRelationshipValveDurability(liveGraph, visibleValveRequirements, materialTrials?.trialsByGrade, materialTrials?.trialsComplete)
     : undefined, [liveGraph, visibleValveRequirements, materialTrials]);
   const activeGraphRequest = useRef(request);
+
+  useLayoutEffect(() => {
+    setSelectedNodeId(undefined);
+    setSelectedEdgeId(undefined);
+    setRecordSearch('');
+    setLinkAnchor(undefined);
+  }, [scope]);
 
   useLayoutEffect(() => {
     if (!activeQuery) return;
@@ -228,8 +262,8 @@ export default function RelationshipExplorer({ isAdmin }: { isAdmin: boolean }) 
   useEffect(() => {
     if (!request) return;
     const controller = new AbortController();
-    const result = depth === 'all' ? loadRelationshipOverview(models, controller.signal)
-      : typeId && typeName && key ? loadRelationshipGraph({ typeId, typeName, key }, depth, controller.signal) : undefined;
+    const result = depth === 'all' ? loadRelationshipOverview(models, controller.signal, allowedTypeIds)
+      : typeId && typeName && key ? loadRelationshipGraph({ typeId, typeName, key }, depth, controller.signal, allowedTypeIds) : undefined;
     if (!result) return;
     result.then(graphResult => {
       if (!controller.signal.aborted) setLoaded({ request, graph: graphResult });
@@ -238,7 +272,7 @@ export default function RelationshipExplorer({ isAdmin }: { isAdmin: boolean }) 
         ? '无法读取业务对象关系。' : '无法读取起点对象的关系。') });
     });
     return () => controller.abort();
-  }, [models, typeId, typeName, key, depth, request, recordRevision]);
+  }, [allowedTypeIds, models, typeId, typeName, key, depth, request, recordRevision]);
 
   useEffect(() => {
     if (!liveGraph || focusRecordEvidence) return;
@@ -291,13 +325,22 @@ export default function RelationshipExplorer({ isAdmin }: { isAdmin: boolean }) 
   })) ?? [], [graph, typeColors]);
   const graphEvidence = !focusRecordEvidence && matchEvidence?.graph === liveGraph ? matchEvidence?.byNode : undefined;
   const candidateEdges = useMemo(() => graph ? buildRelationshipCandidateEdges(graph, graphEvidence) : [], [graph, graphEvidence]);
-  const graphEdges = useMemo(() => [
-    ...(graph?.edges ?? []), ...candidateEdges.map(item => item.edge), ...(materialTrials?.edges.map(item => item.edge) ?? []),
-    ...(attributeDiscovery?.matches.map(item => item.edge) ?? []),
-  ], [graph, candidateEdges, materialTrials, attributeDiscovery]);
+  const graphEdges = useMemo(() => {
+    const edges = [
+      ...(graph?.edges ?? []), ...candidateEdges.map(item => item.edge), ...(materialTrials?.edges.map(item => item.edge) ?? []),
+      ...(attributeDiscovery?.matches.map(item => item.edge) ?? []),
+    ];
+    return allowedTypeIds ? edges.filter(edge => nodesById.has(edge.source) && nodesById.has(edge.target)) : edges;
+  }, [graph, candidateEdges, materialTrials, attributeDiscovery, allowedTypeIds, nodesById]);
   const candidateCount = graphEdges.length - (graph?.edges.length ?? 0);
+  const typeGraph = useMemo(() => groupRelationshipGraph(graph?.nodes ?? [], graphEdges), [graph?.nodes, graphEdges]);
+  const byType = relationshipView === 'types';
+  const typePositions = useMemo(() => byType
+    ? typeGroupPositions(typeGraph.types, typeGraph.relations, overview) : undefined, [byType, overview, typeGraph]);
   const { positions, nearby } = useRelationshipSimilarityScene(graph?.nodes, models, revision);
   const selectedEdge = graphEdges.find(edge => edge.id === selectedEdgeId);
+  const selectedTypeGroup = !selectedEdge && typeGraph.types.find(group => group.id === selectedNode?.typeId);
+  const selectedRelationGroup = selectedEdge && typeGraph.relations.find(group => group.records.some(edge => edge.id === selectedEdge.id));
   const editor = !materialReview && editSession?.nodeId === selectedNode?.id ? editSession : undefined;
   const editLocked = Boolean(editor) || saving;
   const incidentEdges = graphEdges.filter(edge => edge.source === selectedNode?.id || edge.target === selectedNode?.id);
@@ -360,6 +403,26 @@ export default function RelationshipExplorer({ isAdmin }: { isAdmin: boolean }) 
     }
     return { reviewTests: [...tests.values()], queryEdges: edges, highlightedEdgeIds: new Set(edges.map(edge => edge.id)) };
   }, [activeQuery, aiMaterialQuery, aiRelationshipQuery, graph, nodesById, reviewTestTypeId]);
+  const typeNodes = useMemo(() => typeGraph.types.map(group => ({
+    id: String(group.id), label: group.name, count: group.records.length,
+    color: typeColors.get(group.id) ?? CHART_SERIES_COLORS[0],
+  })), [typeColors, typeGraph.types]);
+  const typeEdges = useMemo(() => typeGraph.relations.map(group => ({
+    id: group.id, source: String(group.source.id), target: String(group.target.id),
+    label: group.name, count: group.records.length, kind: group.kind, symmetric: group.symmetric,
+  })), [typeGraph.relations]);
+  const highlightedTypeEdgeIds = useMemo(() => new Set(typeGraph.relations
+    .filter(group => group.records.some(edge => highlightedEdgeIds.has(edge.id))).map(group => group.id)),
+  [highlightedEdgeIds, typeGraph.relations]);
+  const groupOptions = useMemo(() => [
+    { label: '对象类型', options: typeGraph.types.map(group => ({
+      label: `${group.name} · ${group.records.length} 条记录`, value: `type:${group.id}`,
+    })) },
+    { label: '关系', options: typeGraph.relations.map(group => ({
+      label: `${group.name} · ${group.source.name}${group.symmetric ? ' ↔ ' : ' → '}${group.target.name}`,
+      value: `edge:${group.id}`,
+    })) },
+  ].filter(section => section.options.length), [typeGraph]);
   const trialModel = models.find(item => item.code === MANUFACTURING_MATCH_TYPES.trial.code);
   const graphTrials = trialModel ? [...new Map(wikiNeighbors.filter(({ node }) => node.typeId === objectTypeId(trialModel))
     .map(({ node }) => [node.id, { key: node.key, values: node.values, bindingForm: node.bindingForm }])).values()] : undefined;
@@ -370,6 +433,20 @@ export default function RelationshipExplorer({ isAdmin }: { isAdmin: boolean }) 
   function clearSelection() {
     setSelectedNodeId(undefined);
     setSelectedEdgeId(undefined);
+  }
+
+  function selectScope(nextScope: RelationshipScope) {
+    if (nextScope === scope || editLocked) return;
+    if (nextScope === 'product-lifecycle') setRelationshipView('types');
+    setParams(previous => {
+      const next = new URLSearchParams(previous);
+      next.set('view', 'graph');
+      next.set('objectView', 'records');
+      if (nextScope === 'all') next.delete('scope');
+      else next.set('scope', nextScope);
+      for (const key of ['objectType', 'objectKey', 'relationDepth', materialReviewParam, relationshipQueryParam]) next.delete(key);
+      return next;
+    });
   }
 
   function setStart(id: number, recordKey?: string) {
@@ -390,7 +467,7 @@ export default function RelationshipExplorer({ isAdmin }: { isAdmin: boolean }) 
 
   function selectDepth(nextDepth: RelationshipDepth) {
     const start = overview && nextDepth !== 'all'
-      ? selectedNode ?? (requestedType || requestedKey ? undefined : graph?.nodes[0]) : undefined;
+      ? selectedNode ?? (requestedType || requestedKey ? undefined : lifecycleStart ?? graph?.nodes[0]) : undefined;
     setRecordSearch('');
     clearSelection();
     setParams(previous => {
@@ -437,6 +514,21 @@ export default function RelationshipExplorer({ isAdmin }: { isAdmin: boolean }) 
     if (!edge) return;
     if (selectedNode?.id !== edge.source && selectedNode?.id !== edge.target) setSelectedNodeId(edge.source);
     setSelectedEdgeId(id);
+  }
+
+  function selectTypeGroup(typeId: number) {
+    const group = typeGraph.types.find(item => item.id === typeId);
+    const record = selectedNode?.typeId === typeId ? selectedNode : group?.records[0];
+    if (record) selectNode(record.id);
+  }
+
+  function selectRelationGroup(id: string) {
+    const group = typeGraph.relations.find(item => item.id === id);
+    if (!group || (selectedEdge && group.records.some(edge => edge.id === selectedEdge.id))) return;
+    const edge = group.records.find(item => highlightedEdgeIds.has(item.id))
+      ?? group.records.find(item => item.source === selectedNode?.id || item.target === selectedNode?.id)
+      ?? group.records[0];
+    if (edge) selectEdge(edge.id);
   }
 
   function cancelEdit() {
@@ -495,7 +587,7 @@ export default function RelationshipExplorer({ isAdmin }: { isAdmin: boolean }) 
       if (saved.key !== selectedNode.key) {
         const nextId = relationshipNodeId(selectedNode.typeId, saved.key);
         const isRoot = rootId === selectedNode.id;
-        const nextRequest = isRoot ? `${nextId}:${depth}:${revision}` : request;
+        const nextRequest = isRoot ? `${requestScope}:${nextId}:${depth}` : request;
         setLoaded(previous => previous?.request === request && previous?.graph && nextRequest
           ? { ...previous, request: nextRequest, graph: renameRelationshipNode(previous.graph, selectedNode, saved.key, data) }
           : previous);
@@ -523,8 +615,14 @@ export default function RelationshipExplorer({ isAdmin }: { isAdmin: boolean }) 
   return <div className="relationship-explorer" data-relationship-editing={editLocked || undefined}>
     <div className="relationship-explorer-toolbar">
       <div className="relationship-explorer-controls">
+        {editLocked ? <Button disabled>条件查询</Button> : <Link to="?view=graph">条件查询</Link>}
+        {(isLifecycle || lifecycleModels.length > 0) && <label>对象范围<Select<RelationshipScope>
+          aria-label="对象范围" value={scope} disabled={editLocked} onChange={selectScope}
+          options={[{ value: 'all', label: '全部对象' }, { value: 'product-lifecycle', label: '产品全生命周期' }]} /></label>}
         <Segmented<RelationshipDepth> aria-label="关系范围" value={depth} disabled={editLocked} onChange={selectDepth}
           options={[{ value: 'all', label: '全部' }, { value: 1, label: '一层关系' }, { value: 2, label: '两层关系' }]} />
+        {overview && lifecycleStart && <Button type="link" disabled={editLocked} onClick={() => selectNode(lifecycleStart.id)}>查看商机</Button>}
+        {overview && lifecycleEnd && <Button type="link" disabled={editLocked} onClick={() => selectNode(lifecycleEnd.id)}>查看关闭记录</Button>}
         {!overview && <><label>起点对象类型<Select aria-label="起点对象类型" value={typeId} placeholder="选择对象类型" showSearch optionFilterProp="label" disabled={editLocked}
           loading={!catalog && !catalogError} options={models.map(item => ({ value: objectTypeId(item), label: item.name }))}
           onChange={id => setStart(id)} /></label>
@@ -533,6 +631,8 @@ export default function RelationshipExplorer({ isAdmin }: { isAdmin: boolean }) 
           options={recordOptions} onChange={value => { if (typeId) setStart(typeId, value); }} /></label></>}
       </div>
       <div className="relationship-explorer-controls">
+        {isAdmin && selectedNode && !materialReview && <Button disabled={editLocked}
+          onClick={() => setLinkAnchor(selectedNode)}>建立记录关联</Button>}
         {(materialReview || canReviewMaterial) && <Button disabled={editLocked} onClick={toggleMaterialReview}>
           {materialReview ? '退出选材试算' : '牌号留空试算'}
         </Button>}
@@ -557,16 +657,17 @@ export default function RelationshipExplorer({ isAdmin }: { isAdmin: boolean }) 
     {!graphError && !graph && <Card>
       {(!catalog || (request && !current) || (typeId && (recordsLoading || recordsType !== typeId)))
         ? <div className="relationship-explorer-loading"><Spin /></div>
-        : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={overview ? '暂无可查看的业务对象记录' : key ? '当前起点记录不可浏览' : typeId !== undefined ? '暂无可查看的对象记录' : requestedType ? '当前对象类型不可浏览' : '请选择起点对象类型'}>
+        : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={overview ? isLifecycle ? '暂无可查看的产品全生命周期记录' : '暂无可查看的业务对象记录' : key ? '当前起点记录不可浏览' : typeId !== undefined ? '暂无可查看的对象记录' : requestedType ? '当前对象类型不可浏览' : '请选择起点对象类型'}>
           {isAdmin && !models.length && <Link to="?view=ontology">前往模型设计</Link>}
         </Empty>}
     </Card>}
     {graph && <div className="relationship-explorer-board">
-        <section className="relationship-explorer-main" aria-label="对象关系图">
+        <section className="relationship-explorer-main" aria-label={isLifecycle ? '产品全生命周期' : '对象关系图'}>
           <header className="relationship-explorer-caption">
-            <h2 className="relationship-explorer-panel-title">对象关系图</h2>
+            <h2 className="relationship-explorer-panel-title">{isLifecycle ? '产品全生命周期' : '对象关系图'}</h2>
             <span className="relationship-explorer-caption-detail" aria-live="polite">
-              {graphNodes.length} 个对象 · {graph.edges.length} 条记录关系{candidateCount > 0 ? ` · ${candidateCount} 条候选` : ''}
+              {byType ? `${typeGraph.types.length} 类对象 · ` : ''}{graphNodes.length} 条记录 · {graph.edges.length} 条记录关系
+              {candidateCount > 0 ? ` · ${candidateCount} 条候选` : ''}
             </span>
             {!overview && key && <span className="relationship-explorer-caption-detail">起点 <code>{key}</code></span>}
             {(aiMaterialQuery || aiRelationshipQuery) && <span className="relationship-explorer-caption-detail" role="status">
@@ -574,25 +675,42 @@ export default function RelationshipExplorer({ isAdmin }: { isAdmin: boolean }) 
             </span>}
             {!focusRecordEvidence && selectedNode && !selectedAttributeSearch && <span className="relationship-explorer-caption-detail" role="status">正在发现属性匹配…</span>}
             {attributeDiscovery && !attributeDiscovery.matches.length && <span className="relationship-explorer-caption-detail">未发现匹配属性</span>}
+            <div className="relationship-explorer-view">
+              {byType && <Select className="relationship-explorer-find" aria-label="查找对象或关系"
+                placeholder="查找对象或关系" showSearch optionFilterProp="label" options={groupOptions} disabled={editLocked}
+                value={selectedRelationGroup ? `edge:${selectedRelationGroup.id}` : selectedTypeGroup ? `type:${selectedTypeGroup.id}` : undefined}
+                onChange={value => value.startsWith('type:') ? selectTypeGroup(Number(value.slice(5))) : selectRelationGroup(value.slice(5))} />}
+              <Segmented<RelationshipView> aria-label="节点显示方式" value={relationshipView} disabled={editLocked}
+                onChange={setRelationshipView} options={[{ value: 'types', label: '按对象类型' }, { value: 'records', label: '逐条记录' }]} />
+            </div>
           </header>
           <div className="relationship-explorer-graph-content">
             <div className="relationship-explorer-map">
-              <RelationshipMap key={graph.rootId} nodes={graphNodes} edges={graphEdges} selectedNodeId={selectedNode?.id}
-                positions={positions} selectedEdgeId={selectedEdge?.id} onSelectNode={selectNode} onSelectEdge={selectEdge}
-                resetSignal={resetSignal} highlightedEdgeIds={highlightedEdgeIds} />
+              <RelationshipMap key={`${request}:${relationshipView}`} mode={relationshipView}
+                nodes={byType ? typeNodes : graphNodes} edges={byType ? typeEdges : graphEdges}
+                positions={byType ? typePositions : positions}
+                selectedNodeId={byType ? selectedTypeGroup ? String(selectedTypeGroup.id) : undefined : selectedNode?.id}
+                selectedEdgeId={byType ? selectedRelationGroup?.id : selectedEdge?.id}
+                highlightedEdgeIds={byType ? highlightedTypeEdgeIds : highlightedEdgeIds}
+                onSelectNode={byType ? id => selectTypeGroup(Number(id)) : selectNode}
+                onSelectEdge={byType ? selectRelationGroup : selectEdge} resetSignal={resetSignal} />
             </div>
             <div className="relationship-explorer-legend">
-              {[...relatedTypes].map(([id, name]) => <span key={id}><i style={{ backgroundColor: typeColors.get(id) ?? CHART_SERIES_COLORS[0] }} />{name}</span>)}
+              {!byType && [...relatedTypes].map(([id, name]) => <span key={id}><i style={{ backgroundColor: typeColors.get(id) ?? CHART_SERIES_COLORS[0] }} />{name}</span>)}
               {graph.edges.length > 0 && <span><i className="relationship-legend-line" />记录关系</span>}
               {candidateCount > 0 && <span><i className="relationship-legend-line relationship-legend-line--candidate" />候选关系</span>}
               {highlightedEdgeIds.size > 0 && <span><i className="relationship-legend-line relationship-legend-line--query" />查询依据</span>}
-              <span className="relationship-explorer-help">悬停高亮 · 点击在侧栏查看 · 左拖旋转 · 右拖平移 · 中键上下拖动或滚轮缩放</span>
+              <span className="relationship-explorer-help relationship-explorer-help--mouse">单击查看详情 · 左拖旋转 · 右键或中键拖动平移 · 滚轮缩放</span>
+              <span className="relationship-explorer-help relationship-explorer-help--touch">轻触查看详情 · 单指旋转 · 双指平移或缩放</span>
             </div>
           </div>
         </section>
         <aside className="relationship-explorer-inspector" aria-label="关系图详情">
           <header className="relationship-explorer-inspector-toolbar">
-            <h2 className="relationship-explorer-panel-title">{selectedEdge ? '连线详情' : '对象详情'}</h2>
+            <h2 className="relationship-explorer-panel-title">{selectedEdge ? '连线详情'
+              : !selectedNode && lifecyclePath.length ? '生命周期主链' : '对象详情'}</h2>
+            {lifecyclePath.length > 0 && (selectedNode || selectedEdge) && !editLocked &&
+              <Button type="link" size="small" onClick={clearSelection}>返回主链</Button>}
             {selectedNode && !selectedEdge && !materialReview && <div className="relationship-explorer-inspector-actions">{editor ? <>
               <span className="relationship-explorer-markdown-import" ref={setMarkdownImportTarget} />
               <Button disabled={saving} onClick={cancelEdit}>取消</Button>
@@ -601,6 +719,10 @@ export default function RelationshipExplorer({ isAdmin }: { isAdmin: boolean }) 
             </> : <Button icon={<EditOutlined />} onClick={() => void startEdit(selectedNode)}>编辑</Button>}</div>}
           </header>
           <div className="relationship-explorer-inspector-body" ref={inspectorBody}>
+            {byType && selectedTypeGroup && <RelationshipGroupRecordPicker group={selectedTypeGroup}
+              selectedRecordId={selectedNode?.id} onSelectRecord={selectNode} disabled={editLocked} />}
+            {byType && selectedRelationGroup && <RelationshipGroupEdgePicker group={selectedRelationGroup}
+              nodes={nodesById} selectedEdgeId={selectedEdge?.id} onSelectEdge={selectEdge} disabled={editLocked} />}
             {aiRelationshipQuery && !selectedEdge && selectedNode && selectedNode.id === graph.rootId &&
               <section className="relationship-query-summary" aria-label="对象与关系查询结果">
                 <h3>对象与关系查询结果</h3>
@@ -622,7 +744,9 @@ export default function RelationshipExplorer({ isAdmin }: { isAdmin: boolean }) 
                 fromQuery={aiMaterialQuery} />}
             {selectedEdge && <section className="relationship-explorer-selected-edge" aria-label="当前连线">
               <header><Typography.Text strong>{selectedEdge.label}</Typography.Text>
-                <Tag color={selectedEdge.kind === 'candidate' ? 'gold' : undefined}>{selectedEdge.kind === 'candidate' ? '候选' : '记录关系'}</Tag>
+                <Tag color={selectedEdge.kind === 'candidate' ? 'gold' : undefined}>
+                  {selectedEdge.kind === 'candidate' ? '候选' : selectedEdge.linkId ? '手工关联' : '记录关系'}
+                </Tag>
               </header>
               <div className="relationship-explorer-endpoints">
                 {edgeSource && <Button type="link" size="small" onClick={() => selectNode(edgeSource.id)}>{selectedAttributeMatch ? relationshipNodeLabel(edgeSource) : edgeSource.key}</Button>}
@@ -641,7 +765,25 @@ export default function RelationshipExplorer({ isAdmin }: { isAdmin: boolean }) 
                 <dd>{relationshipValue(selectedEdge.evidence.sourceValue)}</dd>
                 <dt>目标 · {edgeFieldLabel(selectedEdge.evidence.targetField, edgeTarget)}</dt>
                 <dd>{relationshipValue(selectedEdge.evidence.targetValue)}</dd>
-              </dl> : <Typography.Text type="secondary">暂无可查看的匹配字段和值</Typography.Text>}
+              </dl> : selectedEdge.linkId ? <Typography.Text type="secondary">由管理员建立的记录关联</Typography.Text>
+                : <Typography.Text type="secondary">暂无可查看的匹配字段和值</Typography.Text>}
+              {isAdmin && !editLocked && selectedEdge.linkId && <Button danger type="link" size="small" onClick={() => {
+                const linkId = selectedEdge.linkId!;
+                Modal.confirm({
+                  title: '移除这条手工关联？', okText: '移除关联', cancelText: '取消', okType: 'danger',
+                  onOk: async () => {
+                    try {
+                      await deleteObjectRecordLink(linkId);
+                      setSelectedEdgeId(undefined);
+                      setRevision(value => value + 1);
+                      message.success('已移除记录关联');
+                    } catch (error) {
+                      message.error(objectRuntimeError(error, '移除记录关联失败。'));
+                      throw error;
+                    }
+                  },
+                });
+              }}>移除手工关联</Button>}
               {selectedValveDurability && <RelationshipValveDurabilityEvidencePanel entries={selectedValveDurability} nodesById={nodesById} onOpenRequirement={selectNode} />}
             </section>}
             {selectedNode ? <RelationshipObjectWiki key={selectedNode.id} node={selectedNode} model={selectedModel}
@@ -660,9 +802,22 @@ export default function RelationshipExplorer({ isAdmin }: { isAdmin: boolean }) 
               recordMetadataDraft={editor?.recordMetadataDraft} onRecordMetadataChange={draft => {
                 setEditSession(session => session?.nodeId === selectedNode.id ? { ...session, recordMetadataDraft: draft } : session);
               }} />
-              : <Typography.Text type="secondary">点击图中对象查看卡片</Typography.Text>}
+              : lifecyclePath.length > 0 ? <ol className="relationship-lifecycle-path" aria-label="从商机到生命周期关闭">
+                {lifecyclePath.map(id => {
+                  const node = nodesById.get(id);
+                  return node && <li key={id}><Button type="text" onClick={() => selectNode(id)}>
+                    <span>{node.typeName}</span><small>{node.key}</small>
+                  </Button></li>;
+                })}
+              </ol> : <Typography.Text type="secondary">{byType ? '选择图中的对象类型或关系，查看包含的记录。' : '点击图中对象查看卡片'}</Typography.Text>}
           </div>
         </aside>
       </div>}
+    {linkAnchor && isAdmin && <RelationshipLinkEditor node={linkAnchor} models={models}
+      onClose={() => setLinkAnchor(undefined)} onSaved={() => {
+        setLinkAnchor(undefined);
+        setRevision(value => value + 1);
+        message.success('已建立记录关联');
+      }} />}
   </div>;
 }

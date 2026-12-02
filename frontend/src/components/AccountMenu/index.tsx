@@ -13,7 +13,7 @@ export interface AccountMenuUser {
   username?: string;
   display_name?: string;
   email?: string;
-  avatar_url?: string;
+  avatar_url?: string | null;
   is_admin?: boolean;
   roles?: AccountMenuRole[];
 }
@@ -34,7 +34,7 @@ export default function AccountMenu({ user, onNavigate, onLogout, compact = fals
         disabled: true,
         label: (
           <div className="user-menu-header">
-            <Avatar size={36} src={user?.avatar_url} icon={<UserOutlined />} />
+            <Avatar size={36} src={user?.avatar_url ?? undefined} icon={<UserOutlined />} />
             <div>
               <strong>{user?.display_name || user?.username || '用户'}</strong>
               <span>{user?.email || user?.username || ''}</span>
@@ -75,7 +75,7 @@ export default function AccountMenu({ user, onNavigate, onLogout, compact = fals
         }}
       >
         <Space>
-          <Avatar size={compact ? 30 : 'small'} icon={<UserOutlined />} style={{ backgroundColor: 'var(--shell-avatar-background, #697586)' }} />
+          <Avatar size={compact ? 30 : 'small'} src={user?.avatar_url ?? undefined} icon={<UserOutlined />} style={{ backgroundColor: 'var(--shell-avatar-background, #697586)' }} />
           {!compact && <span style={{ fontSize: 13 }}>{user?.display_name || user?.username || '用户'}</span>}
         </Space>
       </button>

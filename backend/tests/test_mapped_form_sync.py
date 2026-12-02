@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.api import data_sources, forms
 from app.api.deps import get_current_user, get_db
 from app.models.relational import (
-    Base, DataSource, DataSourceMetadata, DataSourceSyncStatus, Form, FormVersion, MappedFormSyncBinding,
+    AuditLog, Base, DataSource, DataSourceMetadata, DataSourceSyncStatus, Form, FormVersion, MappedFormSyncBinding,
     MappedFormSyncRun, OntologyField, OntologyMapping, OntologyObject, OntologyObjectSource, OntologySourceProperty, Tenant,
 )
 from app.services import mapped_form_sync
@@ -99,7 +99,7 @@ async def form_records(client):
 
 @pytest.mark.asyncio
 async def test_mapped_sync_creates_then_updates_one_form_record(sync_client):
-    client, _, source_rows, read_keys, _ = sync_client
+    client, sessions, source_rows, read_keys, _ = sync_client
     counts = {"read": 1, "created": 1, "updated": 0, "unchanged": 0}
     first = await client.post(SYNC_URL, json=SYNC_BODY)
     assert first.status_code == 200, first.text
@@ -124,6 +124,11 @@ async def test_mapped_sync_creates_then_updates_one_form_record(sync_client):
     assert current["id"] == original["id"]
     assert current["data"] == {"work_order_id": ORDER_ID, "planned": 800, "completed": 357, "note": "保留业务备注"}
     assert read_keys == [ORDER_ID] * 3
+    async with sessions() as db:
+        audits = (await db.scalars(select(AuditLog).where(AuditLog.operation_source == "sync").order_by(AuditLog.id))).all()
+    assert [event.action for event in audits] == ["create", "update"]
+    assert json.loads(audits[1].old_values)["data"] == {"completed": 356}
+    assert json.loads(audits[1].new_values)["data"] == {"completed": 357}
 
 
 @pytest.mark.asyncio

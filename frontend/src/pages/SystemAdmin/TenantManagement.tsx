@@ -1,10 +1,8 @@
 import { PropertyGroup, PropertyInspectorHeader } from '@/components/PropertyInspector';
 import InspectorTabs from '@/components/PropertyInspector/InspectorTabs';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { ComponentRef, MouseEvent } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   Alert,
-  Avatar,
   Button,
   Collapse,
   Drawer,
@@ -15,14 +13,14 @@ import {
   Pagination,
   Progress,
   Select,
+  Skeleton,
   Space,
   Spin,
-  Table,
   Tag,
   Typography,
   message,
 } from 'antd';
-import type { FormInstance, TableColumnsType } from 'antd';
+import type { FormInstance } from 'antd';
 import {
   AppstoreOutlined,
   BankOutlined,
@@ -58,6 +56,7 @@ import { inviteStatusLabel, TenantAuditGroups, TenantMembersGroups } from './Ten
 import { useVisibleElementWidth } from './useVisibleElementWidth';
 import './tenantFormDialog.css';
 import './tenantConfiguration.css';
+import './tenantDirectory.css';
 
 const statusColor: Record<TenantStatus, string> = {
   active: 'green',
@@ -115,6 +114,76 @@ const loginPath = (slug: string) => `/login?tenant=${encodeURIComponent(slug)}`;
 function OnboardingTag({ tenant }: { tenant: PlatformTenantItem }) {
   const status = tenant.onboardingStatus;
   return <Tag color={status === 'ready' ? 'green' : status === 'pending' ? 'blue' : undefined}>{onboardingLabel[status]}</Tag>;
+}
+
+function TenantListStatus({ state, label }: { state: TenantStatus | PlatformTenantItem['onboardingStatus']; label: string }) {
+  return <span className="tenant-list-status" data-state={state}>{label}</span>;
+}
+
+function TenantDirectoryRow({ tenant, position, selected, showSummary, onSelect }: {
+  tenant: PlatformTenantItem;
+  position: number;
+  selected: boolean;
+  showSummary: boolean;
+  onSelect: (trigger: HTMLButtonElement) => void;
+}) {
+  const id = useId();
+  const { name, slug, status, onboardingStatus } = tenant;
+  const isPlatformTenant = tenant.id === 1;
+  const descriptionIds = [`${id}-sequence`, isPlatformTenant && `${id}-kind`, `${id}-key`, `${id}-states`, showSummary && `${id}-summary`];
+  const domains = showSummary ? tenant.domains?.map(({ domain }) => domain).join('、') || '未绑定' : '';
+  const usage = showSummary ? [
+    `用户 ${formatCount(tenant.usage?.users ?? 0)}`,
+    `应用 ${formatCount(tenant.usage?.applications ?? 0)}`,
+    `记录 ${formatCount(tenant.usage?.dynamicRecords ?? 0)}`,
+    `待邀 ${formatCount(tenant.pendingInvitesCount ?? 0)}`,
+  ].join(' · ') : '';
+  const lastLogin = showSummary ? formatTime(tenant.lastLoginAt) : '';
+
+  return (
+    <button
+      type="button"
+      className="tenant-directory-row"
+      data-tenant-id={tenant.id}
+      aria-current={selected || undefined}
+      aria-labelledby={`${id}-name`}
+      aria-describedby={descriptionIds.filter(Boolean).join(' ')}
+      onClick={(event) => onSelect(event.currentTarget)}
+    >
+      <span className="tenant-directory-sequence ui-num" id={`${id}-sequence`}>
+        <span className="tenant-directory-sr-only">序号</span>
+        {position}
+      </span>
+      <span className="tenant-directory-identity">
+        <span className="tenant-directory-icon"><BankOutlined aria-hidden="true" /></span>
+        <span className="tenant-directory-name">
+          <strong className="tenant-directory-truncate" id={`${id}-name`} title={name}>{name}</strong>
+          {isPlatformTenant && <Tag id={`${id}-kind`}>平台租户</Tag>}
+        </span>
+      </span>
+      <span className="tenant-directory-key" id={`${id}-key`}>
+        <span className="tenant-directory-sr-only">租户标识</span>
+        <span className="tenant-directory-truncate" title={slug}>{slug}</span>
+      </span>
+      <span className="tenant-directory-states" id={`${id}-states`}>
+        <span className="tenant-directory-state">
+          <span className="tenant-directory-sr-only">可用状态</span>
+          <TenantListStatus state={status} label={statusLabel[status] || status} />
+        </span>
+        <span className="tenant-directory-state">
+          <span className="tenant-directory-sr-only">开通进度</span>
+          <TenantListStatus state={onboardingStatus} label={onboardingLabel[onboardingStatus]} />
+        </span>
+      </span>
+      {showSummary && (
+        <span className="tenant-directory-summary" id={`${id}-summary`}>
+          <span className="tenant-directory-truncate" title={domains}>{domains}</span>
+          <span className="tenant-directory-truncate" title={usage}>{usage}</span>
+          <span className="tenant-directory-truncate" title={lastLogin}>{lastLogin}</span>
+        </span>
+      )}
+    </button>
+  );
 }
 
 const limitValue = (value: unknown): number | null | undefined => {
@@ -213,9 +282,9 @@ export default function TenantManagement({ active }: { active: boolean }) {
   const [recentInvite, setRecentInvite] = useState<PlatformTenantInvite>();
   const workbench = useRef<HTMLDivElement>(null);
   const workbenchWidth = useVisibleElementWidth(workbench);
-  // Leave enough room for the core columns alongside the properties panel.
+  // Keep the directory and the properties panel side by side when space allows.
   const dockDetail = workbenchWidth >= 820;
-  const tenantTable = useRef<ComponentRef<typeof Table>>(null);
+  const tenantList = useRef<HTMLDivElement>(null);
   const dockedDetail = useRef<HTMLElement>(null);
   const detailTrigger = useRef<HTMLElement | null>(null);
   const currentTenantId = useRef<number | null>(null);
@@ -404,7 +473,7 @@ export default function TenantManagement({ active }: { active: boolean }) {
     leaveDetail(() => {
       const focusTarget = detailTrigger.current?.isConnected
         ? detailTrigger.current
-        : workbench.current?.querySelector<HTMLButtonElement>('.is-selected-tenant button');
+        : tenantList.current?.querySelector<HTMLButtonElement>('button[aria-current]');
       detailRequest.current += 1;
       currentTenantId.current = null;
       setSelectedTenantId(null);
@@ -435,7 +504,9 @@ export default function TenantManagement({ active }: { active: boolean }) {
       const createdIndex = rows?.findIndex((row) => row.id === tenant.id) ?? -1;
       if (createdIndex >= 0) {
         setTenantPage(Math.floor(createdIndex / tenantPageSize) + 1);
-        requestAnimationFrame(() => tenantTable.current?.scrollTo({ key: tenant.id }));
+        requestAnimationFrame(() => {
+          tenantList.current?.querySelector(`[data-tenant-id="${tenant.id}"]`)?.scrollIntoView({ block: 'nearest' });
+        });
       }
       if (tenant.adminInvite?.emailDelivered === false) message.warning('租户已创建，邀请邮件发送失败');
       else message.success('租户已创建，管理员邀请已发送');
@@ -561,30 +632,9 @@ export default function TenantManagement({ active }: { active: boolean }) {
 
   const selectedTenant = detail ?? tenants.find((tenant) => tenant.id === selectedTenantId);
   const detailDocked = dockDetail && selectedTenantId !== null;
-  const showSummaryColumns = !detailDocked && workbenchWidth >= 960;
+  const showListSummary = !detailDocked && workbenchWidth >= 960;
   const lifecycleTitle = lifecycleTarget === 'suspended' && detail?.status === 'archived'
     ? '取消归档' : lifecycleTarget && lifecycleLabel[lifecycleTarget];
-
-  const listSummaryColumns: TableColumnsType<PlatformTenantItem> = [
-    {
-      title: '邮箱域名',
-      width: '15%',
-      ellipsis: true,
-      render: (_value, record) => record.domains?.map(({ domain }) => domain).join('、') || '未绑定',
-    },
-    {
-      title: '运营摘要',
-      width: '20%',
-      ellipsis: true,
-      render: (_value, record) => [
-        `用户 ${formatCount(record.usage?.users ?? 0)}`,
-        `应用 ${formatCount(record.usage?.applications ?? 0)}`,
-        `记录 ${formatCount(record.usage?.dynamicRecords ?? 0)}`,
-        `待邀 ${formatCount(record.pendingInvitesCount ?? 0)}`,
-      ].join(' · '),
-    },
-    { title: '最近登录', dataIndex: 'lastLoginAt', width: '15%', ellipsis: true, render: (value: string | null) => formatTime(value) },
-  ];
 
   const detailTitle = selectedTenant?.name ?? '租户详情';
   const detailActions = (
@@ -719,7 +769,7 @@ export default function TenantManagement({ active }: { active: boolean }) {
           onChange={(event) => {
             setQuery(event.target.value);
             setTenantPage(1);
-            tenantTable.current?.scrollTo({ top: 0 });
+            tenantList.current?.scrollTo({ top: 0 });
           }}
         />
         <Space>
@@ -729,73 +779,59 @@ export default function TenantManagement({ active }: { active: boolean }) {
       </div>
 
       <div ref={workbench} className={`tenant-workbench${detailDocked ? ' is-docked' : ''}`}>
-        <section className="identity-directory-list tenant-workbench-list" aria-label="租户列表">
+        <section className="identity-directory-list tenant-workbench-list" aria-label="租户列表" aria-busy={loading}>
           {listError && <Alert type="error" showIcon message={listError} action={<Button onClick={loadTenants}>重试</Button>} />}
-          <Table<PlatformTenantItem>
-            ref={tenantTable}
-            className="identity-directory-table tenant-management-table"
-            rowKey="id"
-            size="small"
-            loading={loading}
-            dataSource={pagedTenants}
-            locale={{ emptyText: searchTerm ? '未找到匹配的租户' : '暂无租户' }}
-            onRow={(record) => ({
-              onClick: (event: MouseEvent<HTMLTableRowElement>) => openDetail(record, event.currentTarget.querySelector<HTMLButtonElement>('.tenant-directory-item') ?? undefined),
-            })}
-            columns={[
-              {
-                title: '租户名称',
-                width: showSummaryColumns ? '18%' : '33%',
-                render: (_value, record) => (
-                  <button type="button" className="identity-directory-item tenant-directory-item" aria-current={record.id === selectedTenantId || undefined}>
-                    <Avatar className="identity-directory-avatar tenant-table-avatar" size={24} icon={<BankOutlined />} aria-hidden="true" />
-                    <strong title={record.name}>{record.name}</strong>
-                  </button>
-                ),
-              },
-              {
-                title: '租户标识',
-                width: showSummaryColumns ? '13%' : '28%',
-                render: (_value, record) => (
-                  <span className="tenant-directory-slug">
-                    <span title={record.slug}>{record.slug}</span>
-                    {record.id === 1 && <Tag>平台租户</Tag>}
-                  </span>
-                ),
-              },
-              {
-                title: '可用状态',
-                dataIndex: 'status',
-                width: showSummaryColumns ? '8%' : '15%',
-                render: (status: TenantStatus) => <Tag color={statusColor[status]}>{statusLabel[status] || status}</Tag>,
-              },
-              {
-                title: '开通进度',
-                width: showSummaryColumns ? '11%' : '24%',
-                render: (_value, record) => <OnboardingTag tenant={record} />,
-              },
-              ...(showSummaryColumns ? listSummaryColumns : []),
-            ]}
-            pagination={false}
-            tableLayout="fixed"
-            scroll={{ x: showSummaryColumns ? 920 : 440, y: '100%' }}
-            rowClassName={(record) => record.id === selectedTenantId ? 'is-selected-tenant' : ''}
-          />
-          <div className="identity-directory-footer tenant-management-pagination">
-            <Pagination
-              current={currentPage}
-              pageSize={tenantPageSize}
-              total={filteredTenants.length}
-              showSizeChanger
-              pageSizeOptions={[20, 50, 100, 200]}
-              showTotal={(total) => `共 ${formatCount(total)} 个租户`}
-              onChange={(page, pageSize) => {
-                setTenantPage(page);
-                setTenantPageSize(pageSize);
-                tenantTable.current?.scrollTo({ top: 0 });
-              }}
-            />
+          <div ref={tenantList} className={`tenant-directory-scroll${showListSummary ? ' has-summary' : ''}`}>
+            {pagedTenants.length > 0 ? (
+              <>
+                <div className="tenant-directory-head" aria-hidden="true">
+                  <span className="tenant-directory-sequence-heading">序号</span>
+                  <span>租户名称</span>
+                  <span>租户标识</span>
+                  <span className="tenant-status-heading">可用状态</span>
+                  <span className="tenant-status-heading">开通进度</span>
+                  {showListSummary && <><span>邮箱域名</span><span>运营摘要</span><span>最近登录</span></>}
+                </div>
+                <ul className="tenant-directory-rows" role="list">
+                  {pagedTenants.map((tenant, index) => (
+                    <li key={tenant.id}>
+                      <TenantDirectoryRow
+                        tenant={tenant}
+                        position={pageStart + index + 1}
+                        selected={tenant.id === selectedTenantId}
+                        showSummary={showListSummary}
+                        onSelect={(trigger) => openDetail(tenant, trigger)}
+                      />
+                    </li>
+                  ))}
+                </ul>
+              </>
+            ) : loading ? (
+              <Skeleton className="tenant-directory-placeholder" active title={false} paragraph={{ rows: 2 }} />
+            ) : !listError && (
+              <p className="tenant-directory-placeholder">{searchTerm ? '未找到匹配的租户' : '暂无租户'}</p>
+            )}
           </div>
+          {pagedTenants.length > 0 && (
+            <footer className="tenant-directory-footer">
+              <span aria-live="polite">共 {formatCount(filteredTenants.length)} 个租户</span>
+              {filteredTenants.length > 20 && (
+                <Pagination
+                  current={currentPage}
+                  pageSize={tenantPageSize}
+                  total={filteredTenants.length}
+                  size="small"
+                  showSizeChanger={{ getPopupContainer: (trigger) => trigger.ownerDocument.body }}
+                  pageSizeOptions={[20, 50, 100, 200]}
+                  onChange={(page, pageSize) => {
+                    setTenantPage(page);
+                    setTenantPageSize(pageSize);
+                    tenantList.current?.scrollTo({ top: 0 });
+                  }}
+                />
+              )}
+            </footer>
+          )}
         </section>
         {detailDocked && (
           <aside

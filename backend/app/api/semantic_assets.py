@@ -8,7 +8,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, model_validator
-from sqlalchemy import and_, func, inspect, select, text
+from sqlalchemy import and_, delete, func, inspect, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import current_tenant_id, current_user_id, get_current_user, get_db, require_admin
@@ -31,6 +31,7 @@ from app.models.relational import (
     OntologyCandidate,
     OntologyMapping,
     OntologyObject,
+    OntologyRecordLink,
     OntologyRelation,
     OntologyVersion,
     ProductionLine,
@@ -42,6 +43,7 @@ from app.models.relational import (
     WorkOrder,
     Warehouse,
 )
+from app.services import field_uniqueness
 from app.services.ontology_candidate_service import (
     generate_candidates_from_metadata,
     infer_field_code,
@@ -50,9 +52,22 @@ from app.services.ontology_candidate_service import (
 )
 from app.services.ontology_ai_candidate_service import OntologyAICandidateError, generate_ai_candidates_from_metadata
 from app.services.metadata_scan_service import parse_connection_config, scan_data_source_metadata
+from app.services.ontology_record_filters import OntologyRecordFilter
 from app.services.ontology_record_service import (
-    MAX_KEY_LENGTH, add_record_source, delete_record_source, update_record_source, get_instance, get_instance_attachment, get_instances, get_instance_editor, list_instances, set_record_binding, set_record_link,
+    MAX_KEY_LENGTH,
+    add_explicit_link,
+    add_record_source,
+    delete_explicit_link,
+    delete_record_source,
+    get_instance,
+    get_instance_attachment,
+    get_instances,
+    get_instance_editor,
+    list_instances,
+    set_record_binding,
+    set_record_link,
     update_instance,
+    update_record_source,
 )
 from app.services.ontology_service import (
     OntologySimilarityFeature,
@@ -123,6 +138,14 @@ class OntologyRecordBatchBody(BaseModel):
     items: list[OntologyRecordRef] = Field(min_length=1, max_length=150)
 
 
+class OntologyRecordSearchBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    filters: list[OntologyRecordFilter] = Field(default_factory=list, max_length=12)
+    page: int = Field(default=1, ge=1)
+    page_size: int = Field(default=20, ge=1, le=100)
+
+
 class OntologyRecordBindingBody(BaseModel):
     form_id: int = Field(gt=0)
     key_field: str = Field(min_length=1, max_length=120)
@@ -138,6 +161,14 @@ class OntologySimilarityFeaturesBody(BaseModel):
 class OntologyRecordLinkBody(BaseModel):
     source_field: str = Field(min_length=1, max_length=120)
     target_field: str = Field(min_length=1, max_length=120)
+
+
+class OntologyExplicitLinkBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    relation_id: int = Field(gt=0)
+    source_key: Annotated[str, StringConstraints(min_length=1, max_length=MAX_KEY_LENGTH)]
+    target_key: Annotated[str, StringConstraints(min_length=1, max_length=MAX_KEY_LENGTH)]
 
 
 OntologyRecordTag = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
@@ -1454,8 +1485,11 @@ async def _require_live_relation_endpoints(db: AsyncSession, tenant_id: int, sou
 
 
 async def _tenant_relation(db: AsyncSession, tenant_id: int, relation_id: int) -> OntologyRelation:
-    relation = await db.get(OntologyRelation, relation_id)
-    if not relation or relation.tenant_id != tenant_id:
+    await field_uniqueness.lock(db, tenant_id)
+    relation = await db.scalar(select(OntologyRelation).where(
+        OntologyRelation.tenant_id == tenant_id, OntologyRelation.id == relation_id,
+    ).with_for_update())
+    if relation is None:
         raise HTTPException(status_code=404, detail="关系不存在")
     return relation
 
@@ -1492,6 +1526,9 @@ async def delete_ontology_relation(
     tenant_id = current_tenant_id(user)
     relation = await _tenant_relation(db, tenant_id, relation_id)
     detail = relation_payload(relation, include_runtime_config=True)
+    await db.execute(delete(OntologyRecordLink).where(
+        OntologyRecordLink.tenant_id == tenant_id, OntologyRecordLink.relation_id == relation_id,
+    ))
     await db.delete(relation)
     await log_ontology_action(
         db, tenant_id=tenant_id, action="delete", resource_type="ontology_relation",
@@ -1588,6 +1625,29 @@ async def bind_ontology_link(
     return {"data": payload}
 
 
+@router.post("/ontology-links")
+async def add_ontology_explicit_link(
+    body: OntologyExplicitLinkBody,
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(require_admin),
+):
+    link = await add_explicit_link(db, user, body.relation_id, body.source_key, body.target_key)
+    payload = {"id": link.id, **body.model_dump()}
+    await db.commit()
+    return {"data": payload}
+
+
+@router.delete("/ontology-links/{link_id}")
+async def delete_ontology_explicit_link(
+    link_id: int,
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(require_admin),
+):
+    await delete_explicit_link(db, user, link_id)
+    await db.commit()
+    return {"data": {"id": link_id}}
+
+
 @router.get("/ontology-objects/{object_id}/records")
 async def list_ontology_instances(
     object_id: int,
@@ -1598,6 +1658,18 @@ async def list_ontology_instances(
     user: dict = Depends(get_current_user),
 ):
     return {"data": await list_instances(db, user, object_id, q=q, page=page, page_size=page_size)}
+
+
+@router.post("/ontology-objects/{object_id}/records/search")
+async def search_ontology_instances(
+    object_id: int,
+    body: OntologyRecordSearchBody,
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(get_current_user),
+):
+    return {"data": await list_instances(
+        db, user, object_id, q=None, page=body.page, page_size=body.page_size, filters=body.filters,
+    )}
 
 
 @router.get("/ontology-objects/{object_id}/record")

@@ -16,7 +16,7 @@ from app.core.permissions import allowed_form_fields
 from app.core.principal import current_tenant_id, current_user_id
 from app.models.relational import (
     DataSource, Form, MappedFormSyncBinding, OntologyMapping, OntologyObject, OntologyObjectSource,
-    OntologyRecordMetadata, OntologyRelation, OntologyRelationRule, OntologySourceProperty,
+    OntologyRecordLink, OntologyRecordMetadata, OntologyRelation, OntologyRelationRule, OntologySourceProperty,
 )
 from app.services import field_uniqueness, form_files, form_rules, records
 from app.services.designer_permissions import field_settings, require_action
@@ -25,6 +25,7 @@ from app.services.form_rules import config as field_config
 from app.services.form_runtime import _field_proxy_from_payload, _latest_form_version
 from app.services.form_schemas import DynamicRecordUpdate
 from app.services.form_workflow_start import _protect_pending_form_record
+from app.services.ontology_record_filters import OntologyRecordFilter, compile_record_filters
 from app.services.ontology_service import log_ontology_action, record_bindings, record_link
 from app.services.static_options import parse_options
 from app.services.workflow_field_policy import current_policy
@@ -322,25 +323,32 @@ async def _iter_instances(db, user, view, *, filter_field=None, filter_value=Non
     cache = {}
     equals = (filter_field, filter_value) if filter_field else None
     async for raw in records.iter_raw(db, view.form, fields=view.fields, equals=equals):
-        if raw.get("status") in {"draft", "archived"}:
-            continue
-        key = _key(raw["data"].get(view.key_field))
-        if key is None or (filter_field and _key(raw["data"].get(filter_field)) != filter_value):
-            continue
-        if not await records.record_allowed(db, user, view.form, "view", raw, cache=cache):
-            continue
-        projected = await records.project_record(db, user, view.form, raw, view.fields, cache=cache)
-        masked = {field for field, state in projected.get("field_states", {}).items() if state.get("masked")}
-        data = projected["data"]
-        if (_key(data.get(view.key_field)) != key or view.key_field in masked
-                or (filter_field and (filter_field in masked or _key(data.get(filter_field)) != filter_value))):
-            continue
-        values = {code: data[field] for code, field in view.properties.items() if field in data}
-        masked_codes = {code for code, field in view.properties.items() if field in masked}
-        item = {"instance_id": f"{view.object_type.id}:{key}", "key": key, "values": values, "updated_at": projected.get("updated_at")}
-        if masked_codes:
-            item["masked_fields"] = sorted(masked_codes)
-        yield item, masked_codes, raw
+        projected = await _project_instance(db, user, view, raw, cache, filter_field=filter_field, filter_value=filter_value)
+        if projected is not None:
+            item, masked = projected
+            yield item, masked, raw
+
+
+async def _project_instance(db, user, view, raw, cache, *, filter_field=None, filter_value=None):
+    if raw.get("status") in {"draft", "archived"}:
+        return None
+    key = _key(raw["data"].get(view.key_field))
+    if key is None or (filter_field and _key(raw["data"].get(filter_field)) != filter_value):
+        return None
+    if not await records.record_allowed(db, user, view.form, "view", raw, cache=cache):
+        return None
+    projected = await records.project_record(db, user, view.form, raw, view.fields, cache=cache)
+    masked = {field for field, state in projected.get("field_states", {}).items() if state.get("masked")}
+    data = projected["data"]
+    if (_key(data.get(view.key_field)) != key or view.key_field in masked
+            or (filter_field and (filter_field in masked or _key(data.get(filter_field)) != filter_value))):
+        return None
+    values = {code: data[field] for code, field in view.properties.items() if field in data}
+    masked_codes = {code for code, field in view.properties.items() if field in masked}
+    item = {"instance_id": f"{view.object_type.id}:{key}", "key": key, "values": values, "updated_at": projected.get("updated_at")}
+    if masked_codes:
+        item["masked_fields"] = sorted(masked_codes)
+    return item, masked_codes
 
 
 async def _iter_object_instances(db, user, views, *, key=None):
@@ -350,13 +358,19 @@ async def _iter_object_instances(db, user, views, *, key=None):
             yield view, item, masked, raw
 
 
-async def list_instances(db, user, object_id, *, q, page, page_size, exact_name_fields: tuple[str, ...] | None = None) -> dict:
+async def list_instances(
+    db, user, object_id, *, q, page, page_size, exact_name_fields: tuple[str, ...] | None = None,
+    filters: list[OntologyRecordFilter] | None = None,
+) -> dict:
     obj = await _published_type(db, current_tenant_id(user), object_id=object_id)
     views = await _active_views(db, user, obj)
+    predicates = compile_record_filters(obj.fields, filters) if filters else ()
     query = q.strip().casefold() if q else ""
     offset = (page - 1) * page_size
     total, items = 0, []
     async for view, item, masked, _ in _iter_object_instances(db, user, views):
+        if not all(predicate(item, masked) for predicate in predicates):
+            continue
         if len(views) > 1:
             item["binding_form"] = view.form_info
         if query and exact_name_fields is not None:
@@ -379,9 +393,9 @@ async def list_instances(db, user, object_id, *, q, page, page_size, exact_name_
     return result
 
 
-async def _related_records(db, user, view, item, masked, rel, *, outgoing: bool) -> dict | None:
+async def _related_records(db, user, view, item, masked, rel, explicit_links, *, outgoing: bool) -> dict | None:
     link = record_link(rel)
-    if not link:
+    if not link and not explicit_links:
         return None
     tenant_id = view.object_type.tenant_id
     related_code = rel.target_object_code if outgoing else rel.source_object_code
@@ -397,36 +411,75 @@ async def _related_records(db, user, view, item, masked, rel, *, outgoing: bool)
         if exc.status_code not in {403, 404, 409, 422}:
             raise
         section["state"] = "restricted" if exc.status_code == 403 else "unbound"
-        return section
+        return section if link else None
+
+    explicit_records = {}
+    views_by_form = {other.form.id: other for other in others}
+    cache = {}
+    for explicit_link in explicit_links:
+        endpoint = _link_endpoint(explicit_link, source=not outgoing)
+        record = await _read_link_endpoint(db, user, views_by_form, endpoint, cache)
+        if record is not None:
+            explicit_records[endpoint[:2]] = {**record, "link_id": explicit_link.id, "origin": "manual"}
+
+    if link:
+        await _match_related_records(db, user, view, item, masked, others, link, explicit_records, section, outgoing=outgoing)
+    if not explicit_records:
+        return section if link else None
+
+    # A rule match and an explicit link between the same endpoints share one edge.
+    rule_records = section["records"]
+    rule_total = section["total"] if section["state"] == "matched" else 0
+    evidence = section.get("evidence")
+    if evidence and any("evidence" not in record for record in explicit_records.values()):
+        section.pop("evidence")
+        for record in rule_records:
+            record["evidence"] = evidence
+    section.update(
+        state="matched",
+        total=len(explicit_records) + rule_total,
+        records=[*explicit_records.values(), *rule_records][:_LINK_PREVIEW_LIMIT],
+    )
+    return section
+
+
+async def _match_related_records(db, user, view, item, masked, others, link, explicit_records, section, *, outgoing):
     others = [other for other in others if _valid_link(*((view, other) if outgoing else (other, view)), link)]
     if not others:
-        return section
+        return
     own_property = link["source_field" if outgoing else "target_field"]
     other_property = link["target_field" if outgoing else "source_field"]
     if own_property in masked or own_property not in item["values"]:
         section["state"] = "restricted"
-        return section
+        return
     value = _key(item["values"][own_property])
     section["state"] = "missing"
     if value is None:
-        return section
+        return
+    matched_explicit = []
     for other in others:
-        async for record, _masked, _raw in _iter_instances(
+        async for record, _masked, raw in _iter_instances(
             db, user, other, filter_field=other.properties[other_property], filter_value=value,
         ):
             section["total"] += 1
-            if section["total"] <= _LINK_PREVIEW_LIMIT:
+            explicit = explicit_records.get((other.form.id, raw["id"]))
+            if explicit is not None:
+                matched_explicit.append(explicit)
+            elif len(section["records"]) < _LINK_PREVIEW_LIMIT:
                 section["records"].append(record)
     if outgoing and section["total"] > 1:
         section.update(state="ambiguous", records=[])
     elif section["total"]:
         section["state"] = "matched"
         # Both projected endpoint values were checked against this lookup key.
-        section["evidence"] = {
+        evidence = {
             "source_field": link["source_field"], "source_value": value,
             "target_field": link["target_field"], "target_value": value,
         }
-    return section
+        section["evidence"] = evidence
+        section["total"] -= len(matched_explicit)
+        for explicit in matched_explicit:
+            explicit["evidence"] = evidence
 
 
 async def _mapped_sources(db, view, visible_codes) -> dict:
@@ -462,6 +515,114 @@ async def _find_instance(db, user, views, key):
     if match is None:
         raise HTTPException(404, "未找到对象实例")
     return match
+
+
+def _link_endpoint(link, *, source):
+    if source:
+        return link.source_form_id, link.source_record_id, link.source_created_at
+    return link.target_form_id, link.target_record_id, link.target_created_at
+
+
+async def _read_link_endpoint(db, user, views_by_form, endpoint, cache):
+    form_id, record_id, created_at = endpoint
+    view = views_by_form.get(form_id)
+    if view is None:
+        return None
+    try:
+        raw = await records.read_raw(db, view.form, record_id, fields=view.fields)
+    except HTTPException as exc:
+        if exc.status_code != 404:
+            raise
+        return None
+    if _record_creation_identity(raw) != created_at:
+        return None
+    projected = await _project_instance(db, user, view, raw, cache)
+    return projected[0] if projected else None
+
+
+async def _link_relation(db, tenant_id, relation_id):
+    relation = await db.scalar(select(OntologyRelation).where(
+        OntologyRelation.tenant_id == tenant_id,
+        OntologyRelation.id == relation_id,
+        OntologyRelation.status == "published",
+    ).with_for_update())
+    if relation is None:
+        raise HTTPException(404, "未找到已发布的关系类型")
+    return relation
+
+
+async def add_explicit_link(db, user, relation_id, source_key, target_key):
+    tenant_id = current_tenant_id(user)
+    await field_uniqueness.lock(db, tenant_id)
+    relation = await _link_relation(db, tenant_id, relation_id)
+    source = await _published_type(db, tenant_id, code=relation.source_object_code)
+    target = await _published_type(db, tenant_id, code=relation.target_object_code)
+    source_view, _, _, source_raw = await _find_instance(db, user, await _active_views(db, user, source), source_key)
+    target_view, _, _, target_raw = await _find_instance(db, user, await _active_views(db, user, target), target_key)
+    actor_id = current_user_id(user)
+    identity = {
+        "tenant_id": tenant_id, "relation_id": relation_id,
+        "source_form_id": source_view.form.id, "source_record_id": source_raw["id"],
+        "source_created_at": _record_creation_identity(source_raw),
+        "target_form_id": target_view.form.id, "target_record_id": target_raw["id"],
+        "target_created_at": _record_creation_identity(target_raw),
+    }
+    link = await db.scalar(select(OntologyRecordLink).filter_by(**identity))
+    if link is None:
+        link = OntologyRecordLink(**identity, created_by=actor_id)
+        db.add(link)
+        await db.flush()
+        await log_ontology_action(
+            db, tenant_id=tenant_id, action="create", resource_type="ontology_link", resource_id=link.id,
+            actor_id=actor_id, detail=identity,
+        )
+    return link
+
+
+async def delete_explicit_link(db, user, link_id):
+    tenant_id = current_tenant_id(user)
+    await field_uniqueness.lock(db, tenant_id)
+    link = await db.scalar(select(OntologyRecordLink).where(
+        OntologyRecordLink.tenant_id == tenant_id, OntologyRecordLink.id == link_id,
+    ))
+    if link is None:
+        raise HTTPException(404, "未找到手工关系")
+    relation = await _link_relation(db, tenant_id, link.relation_id)
+    for source, code in ((True, relation.source_object_code), (False, relation.target_object_code)):
+        obj = await _published_type(db, tenant_id, code=code)
+        views = {view.form.id: view for view in await _active_views(db, user, obj)}
+        if await _read_link_endpoint(db, user, views, _link_endpoint(link, source=source), {}) is None:
+            raise HTTPException(404, "未找到手工关系的关联记录")
+    await db.delete(link)
+    await log_ontology_action(
+        db, tenant_id=tenant_id, action="delete", resource_type="ontology_link", resource_id=link.id,
+        actor_id=current_user_id(user), detail={
+            "relation_id": link.relation_id,
+            "source": _link_endpoint(link, source=True),
+            "target": _link_endpoint(link, source=False),
+        },
+    )
+
+
+async def _explicit_links_for_instance(db, view, raw):
+    tenant_id = view.object_type.tenant_id
+    endpoint = view.form.id, raw["id"], _record_creation_identity(raw)
+    form_id, record_id, created_at = endpoint
+    links = (await db.scalars(select(OntologyRecordLink).where(
+        OntologyRecordLink.tenant_id == tenant_id,
+        or_(
+            and_(OntologyRecordLink.source_form_id == form_id, OntologyRecordLink.source_record_id == record_id,
+                 OntologyRecordLink.source_created_at == created_at),
+            and_(OntologyRecordLink.target_form_id == form_id, OntologyRecordLink.target_record_id == record_id,
+                 OntologyRecordLink.target_created_at == created_at),
+        ),
+    ).order_by(OntologyRecordLink.id))).all()
+    by_relation = {}
+    for link in links:
+        for outgoing in (True, False):
+            if _link_endpoint(link, source=outgoing) == endpoint:
+                by_relation.setdefault((link.relation_id, outgoing), []).append(link)
+    return by_relation
 
 
 def _metadata_identity(view, raw):
@@ -568,13 +729,17 @@ async def get_instance(db, user, object_id, key) -> dict:
         OntologyRelation.tenant_id == tenant_id, OntologyRelation.status == "published",
         or_(OntologyRelation.source_object_code == obj.code, OntologyRelation.target_object_code == obj.code),
     ).order_by(OntologyRelation.id))).all()
+    explicit_links = await _explicit_links_for_instance(db, view, raw) if relations else {}
     sections = []
     for rel in relations:
         for outgoing, code in ((True, rel.source_object_code), (False, rel.target_object_code)):
             if code != obj.code:
                 continue
             try:
-                section = await _related_records(db, user, view, item, masked, rel, outgoing=outgoing)
+                section = await _related_records(
+                    db, user, view, item, masked, rel,
+                    explicit_links.get((rel.id, outgoing), ()), outgoing=outgoing,
+                )
             except HTTPException as exc:
                 if exc.status_code != 404:
                     raise

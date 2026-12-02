@@ -18,7 +18,7 @@ import {BarChartOutlined, CopyOutlined, DatabaseOutlined, DeleteOutlined, Filter
 import {PropertyInspectorHeader, PropertyHelp, PropertyGroup, PropertyRow, PropertyAdvanced} from '@/components/PropertyInspector';
 import type {PlatformForm, PlatformFormField} from '@/services/api';
 import {APPROVAL_STATUS_FIELD, APPROVAL_STATUS_LABEL, isRecordMetadataField, RECORD_METADATA_FIELDS} from './businessComponents';
-import {bindWidgetSource, heightPercentStops, setSharedFilterTargets, sharedFilterTargetOptions, widgetSourceId, type PageDefinition, type PageWidget} from './model';
+import {bindWidgetSource, canvasDataDefinition, heightPercentStops, setSharedFilterTargets, sharedFilterTargetOptions, widgetSourceId, type PageDefinition, type PageWidget} from './model';
 import {planWidgetSourceChange, widgetSourceChangeImpact} from './widgetSourceImpact';
 import {widgetFontOptions, widgetPalettes} from '../AppPrograms/analyticsWidgetAppearance';
 import '../AppPrograms/analytics-editor-panel.css';
@@ -70,7 +70,7 @@ interface Props {
   disabled: boolean;
   sourceOpen: boolean;
   sourceSlots?:Record<'properties'|'actions'|'status',React.RefCallback<HTMLDivElement>>;
-  sourceIsBusiness: boolean;
+  sourceAvailable: boolean;
   savedPageSource?: boolean;
   savedPageAccess?: boolean;
   approvalStatusAvailable?: boolean;
@@ -78,6 +78,7 @@ interface Props {
   onPanel: (panel: Panel) => void;
   onTab: (tab: WidgetTab) => void;
   onSelect: (id: string) => void;
+  onConfigureListFilter?: (widget: PageWidget) => void;
   readWidgetSize: (id: string, axis: 'width' | 'height') => number | undefined;
   onChange: (definition: PageDefinition) => void;
   onAdd: (type: WidgetType) => void;
@@ -96,9 +97,15 @@ export default function Inspector(props: Props) {
   const hasLegacyAccess = Boolean(definition.roleIds?.length) || props.savedPageAccess;
   const panel = requestedPanel==='filters' && !hasPageSource ? 'style' : requestedPanel;
   const widget = definition.widgets.find(item => item.id === props.selected);
-  const usesPageFilters = hasPageSource && widgetSourceId(definition, widget) === definition.sourceFormId;
-  const tabs = inspectorTabs(widget?.type, props.sourceIsBusiness, sourceOpen);
+  const widgetSource = widgetSourceId(definition, widget);
+  const usesPageFilters = hasPageSource && widgetSource === definition.sourceFormId;
+  const tabs = inspectorTabs(widget?.type, props.sourceAvailable, sourceOpen);
   const tab = tabs.some(item=>item.key===requestedTab) ? requestedTab : 'basic';
+  const listFilterSources = tab==='data' && widget?.type==='record-list' && widgetSource!=null ?
+    canvasDataDefinition(definition).widgets.filter(item=>item.id!==widget.id && item.targetWidgetIds?.includes(widget.id)
+      && widgetSourceId(definition,item)===widgetSource && (item.type==='record-filter'
+        || item.type==='chart' && item.dimension && (item.interaction??'filter')==='filter')) : [];
+  const listUsesGlobalFilters = widget?.type==='record-list' && usesPageFilters && definition.filterFields.length>0;
   const panelKey = panel==='widget' ? `${widget?.id}:${tab}` : panel;
   const [sourceChangeRequest,setSourceChangeRequest] = useState<SourceChangeRequest>();
   const panelBody = useRef<HTMLDivElement>(null);
@@ -128,6 +135,9 @@ export default function Inspector(props: Props) {
   const publishedView = publishedForm?.config?.viewConfig as ViewConfig | undefined;
   const listActionsView = publishedForm ? publishedView?.tabs?.[0] ?? publishedView : sourceView;
   const publishedFields = publishedForm?.fields?.filter(field=>!field.archived) ?? [];
+  const listSourceNotice = widgetSource==null ? <Alert type="info" message="请在「列表」页签选择业务来源" />
+    : <Alert type={props.publishedSource?.error?'warning':'info'} showIcon message={props.publishedSource?.error?'加载来源表单失败':'正在读取来源表单'}
+      description={props.publishedSource?.error} />;
   const update = (value: Partial<PageWidget>) => widget && onChange({...definition,widgets:definition.widgets.map(item=>item.id===widget.id?{...item,...value}:item)});
   const fixedWidth = widget?.customWidth != null;
   const fixedHeight = widget?.customHeight != null;
@@ -333,7 +343,8 @@ export default function Inspector(props: Props) {
             <PropertyRow label="说明对齐">
               <Select value={appearance.subtitleAlign??'left'} options={[...textAlignmentOptions]} onChange={subtitleAlign=>patchAppearance({subtitleAlign})} />
             </PropertyRow>
-      </>} actionSettings={widget.type==='record-list'&&<BusinessProperties roles={roles} widget={widget} tab="toolbar" fields={fields} view={listActionsView} onChange={update} disabled={disabled||sourceOpen} />} contentSettings={<>
+      </>} actionSettings={widget.type==='record-list'&&(publishedForm ? <BusinessProperties roles={roles} widget={widget} tab="toolbar"
+        fields={publishedFields} view={listActionsView} onChange={update} disabled={disabled||sourceOpen} /> : listSourceNotice)} contentSettings={<>
         {widget.type==='chart'&&<PropertySubgroup title="图表展示">
           <PropertyRow label="图表类型"><Select value={widget.chartType??'bar'} options={[{label:'对比柱状图',value:'bar'},{label:'趋势折线图',value:'line'},{label:'占比环形图',value:'pie'},{label:'排行表',value:'rank-table'}]} onChange={chartType=>update({chartType})} /></PropertyRow>
           {seriesChart&&<>
@@ -353,7 +364,8 @@ export default function Inspector(props: Props) {
           </PropertyRow>
         </PropertySubgroup>}
       </>}/>
-      {widget.type==='record-list'&&<div data-property-section="interaction"><BusinessProperties roles={roles} widget={widget} tab="interaction" fields={fields} view={listActionsView} onChange={update} disabled={disabled||sourceOpen} /></div>}
+      {widget.type==='record-list'&&<div data-property-section="interaction"><BusinessProperties roles={roles} widget={widget} tab="interaction"
+        fields={publishedFields} view={publishedView} onChange={update} disabled={disabled||sourceOpen||!publishedForm} /></div>}
       {widget.type==='chart'&&<PropertyGroup title="图表交互" section="interaction" hint="图表可联动使用同一业务来源的列表、指标和其他图表。">
         <PropertyRow label="点击图表">
           <Select value={widget.interaction??'filter'} options={[{label:'筛选数据',value:'filter'},{label:'打开业务明细',value:'drilldown'},{label:'进入来源表单',value:'navigate'},{label:'不触发联动',value:'none'}]} onChange={interaction=>update({interaction})} />
@@ -375,7 +387,19 @@ export default function Inspector(props: Props) {
 
     </>}
     {tab === 'data' && widget.type !== 'workspace' && <>
-      {widget.type!=='record-filter'&&<PropertyGroup title="数据来源"><PropertyRow label="业务来源" hint="来源统一在「应用配置 → 业务数据」中管理。也可右键组件，选择「业务配置 → 字段与录入」打开当前来源。"><Select aria-label="组件业务来源" showSearch optionFilterProp="label" placeholder="选择业务数据来源" value={widgetSourceId(definition, widget)} options={forms.map(form=>({label:form.name,value:form.id}))} onChange={changeWidgetSource} /></PropertyRow></PropertyGroup>}
+      {widget.type!=='record-filter'&&<PropertyGroup title="数据来源">
+        <PropertyRow label="业务来源" hint="来源统一在「应用配置 → 业务数据」中管理。也可右键组件，选择「业务配置 → 字段与录入」打开当前来源。">
+          <Select showSearch optionFilterProp="label" placeholder="选择业务数据来源" value={widgetSource}
+            options={forms.map(form=>({label:form.name,value:form.id}))} onChange={changeWidgetSource} />
+        </PropertyRow>
+        {(listUsesGlobalFilters || listFilterSources.length>0)&&<PropertyRow label="筛选联动" hint="这些筛选会限制本列表的记录范围。列表内的查询条件可在下方单独配置。">
+          <div className="component-list-filter-links">
+            {listUsesGlobalFilters&&<Button type="link" size="small" disabled={disabled||sourceOpen} onClick={()=>onPanel('filters')}>全局筛选</Button>}
+            {listFilterSources.map(item=><Button key={item.id} type="link" size="small" disabled={disabled||sourceOpen||!props.onConfigureListFilter}
+              title={item.title} aria-label={`配置联动 ${item.title}`} onClick={()=>props.onConfigureListFilter?.(item)}>{item.title}</Button>)}
+          </div>
+        </PropertyRow>}
+      </PropertyGroup>}
       {statistical && (!widgetSourceId(definition,widget) ? renderMetricSections(<Alert type="info" message="请先选择业务来源" />)
         : !publishedMetricSource ? renderMetricSections(<Alert type={props.publishedSource?.error?'warning':'info'} showIcon
           message={props.publishedSource?.error?'读取已发布的业务来源失败':publishedForm?'请先发布业务数据来源':'正在读取已发布的业务来源'} description={props.publishedSource?.error} />)

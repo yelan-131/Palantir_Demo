@@ -448,6 +448,58 @@ async def test_updates_deletes_and_failed_audit_are_transactional(environment, m
 
 
 @pytest.mark.asyncio
+async def test_record_audit_keeps_persisted_changes_and_omits_sensitive_values(environment):
+    db, factory, form, user, client = environment
+    field = await db.scalar(select(FormField).where(FormField.form_id == 1, FormField.field_name == 'secret'))
+    field.ui_config = {'sensitive': True}
+    db.add_all([
+        FormField(tenant_id=1, form_id=1, field_name='public_total', label='公开合计', field_type='integer',
+            ui_config={'computed': {'expression': 'qty * 2'}}),
+        FormField(tenant_id=1, form_id=1, field_name='restricted_qty', label='内部数量', field_type='integer',
+            ui_config={'rules': {'masked': {'enabled': True, 'conditions': {'strategy': 'role', 'roleIds': [1]}}}}),
+        FormField(tenant_id=1, form_id=1, field_name='restricted_total', label='内部合计', field_type='integer',
+            ui_config={'computed': {'expression': 'restricted_qty * 2'}}),
+    ])
+    await db.commit()
+    created = await client.post('/forms/1/records', json={'data': {
+        'title': 'Visible', 'qty': 2, 'secret': 'old-secret', 'restricted_qty': 31,
+    }})
+    assert created.status_code == 200, created.text
+    record_id = created.json()['data']['id']
+    url = f'/forms/1/records/{record_id}'
+
+    for _ in range(2):
+        response = await client.put(url, json={'data': {
+            'title': 'Visible', 'qty': 3, 'secret': 'new-secret', 'restricted_qty': 32,
+        }})
+        assert response.status_code == 200, response.text
+        assert response.json()['data']['data']['public_total'] == 6
+    assert (await client.delete(url)).status_code == 200
+
+    async with factory() as fresh:
+        audits = (await fresh.scalars(select(AuditLog).where(AuditLog.resource_id == record_id).order_by(AuditLog.id))).all()
+    assert [event.action for event in audits] == ['create', 'update', 'delete']
+    create, update, delete = audits
+    hidden = ['restricted_qty', 'restricted_total', 'secret']
+    for snapshot in (json.loads(create.new_values), json.loads(delete.old_values)):
+        assert snapshot['redacted_fields'] == hidden
+        assert not set(hidden) & snapshot['data'].keys()
+        assert snapshot['data']['title'] == 'Visible'
+
+    assert json.loads(update.old_values) == {'form_id': form.id, 'data': {'qty': 2, 'public_total': 4}}
+    assert json.loads(update.new_values) == {
+        'form_id': form.id,
+        'data': {'qty': 3, 'public_total': 6},
+        'field_labels': {'qty': 'qty', 'public_total': '公开合计', 'secret': 'secret',
+                         'restricted_qty': '内部数量', 'restricted_total': '内部合计'},
+        'redacted_fields': hidden,
+    }
+    for event in audits:
+        for values in (event.old_values or '', event.new_values or ''):
+            assert 'old-secret' not in values and 'new-secret' not in values
+
+
+@pytest.mark.asyncio
 async def test_published_schema_and_conditional_denies_apply_before_counts(environment):
     db, _, form, user, client = environment
     own = await seed(db, 'Allowed')

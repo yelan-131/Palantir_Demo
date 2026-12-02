@@ -129,7 +129,7 @@ async def init_db():
         await _ensure_sqlite_business_tenant_columns(conn)
         await _ensure_sqlite_saas_hardening_columns(conn)
         await _ensure_sqlite_application_columns(conn)
-        await _ensure_sqlite_audit_batches(conn)
+        await _ensure_sqlite_audit_columns(conn)
         await conn.run_sync(ensure_sqlite_tenant_registry_schema)
         await conn.run_sync(install_application_menu_tools)
         await conn.run_sync(install_component_page_tools)
@@ -283,14 +283,24 @@ async def _ensure_sqlite_ai_memory_columns(conn) -> None:
             await conn.execute(text(f"ALTER TABLE ai_memory_entries ADD COLUMN {column_name} {definition}"))
 
 
-async def _ensure_sqlite_audit_batches(conn) -> None:
+async def _ensure_sqlite_audit_columns(conn) -> None:
     from sqlalchemy import text
 
     existing = await conn.execute(text("PRAGMA table_info(audit_logs)"))
-    if not any(row[1] == "parent_event_id" for row in existing.fetchall()):
+    columns = {row[1] for row in existing.fetchall()}
+    if "parent_event_id" not in columns:
         await conn.execute(text("ALTER TABLE audit_logs ADD COLUMN parent_event_id INTEGER REFERENCES audit_logs(id)"))
+    if "ip_address" not in columns:
+        await conn.execute(text("ALTER TABLE audit_logs ADD COLUMN ip_address VARCHAR(45)"))
+    if "operation_source" not in columns:
+        await conn.execute(text("ALTER TABLE audit_logs ADD COLUMN operation_source VARCHAR(16)"))
+    if "ai_run_id" not in columns:
+        await conn.execute(text("ALTER TABLE audit_logs ADD COLUMN ai_run_id VARCHAR(128)"))
     await conn.execute(text(
         "CREATE INDEX IF NOT EXISTS ix_audit_logs_tenant_parent ON audit_logs (tenant_id, parent_event_id)"
+    ))
+    await conn.execute(text(
+        "CREATE INDEX IF NOT EXISTS ix_audit_logs_tenant_source ON audit_logs (tenant_id, operation_source)"
     ))
 
 
@@ -415,7 +425,8 @@ async def _ensure_sqlite_identity_access_columns(conn) -> None:
     user_columns = {row[1] for row in existing.fetchall()}
     user_definitions = {
         "login_failed_count": "INTEGER NOT NULL DEFAULT 0",
-        "avatar_url": "VARCHAR(1000)",
+        "phone": "VARCHAR(40)",
+        "avatar_url": "TEXT",
         "locked_until": "DATETIME",
         "force_password_change": "BOOLEAN NOT NULL DEFAULT 0",
         "last_login_at": "DATETIME",

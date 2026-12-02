@@ -102,7 +102,7 @@ async def test_external_delivery_sends_mapped_fields_and_stable_key(environment,
 
 
 @pytest.mark.asyncio
-async def test_approving_node_queues_only_reached_delivery(environment,monkeypatch):
+async def test_approving_node_queues_only_reached_delivery(environment):
     from app.api import workflow
     from app.models.relational import WorkflowDef,WorkflowInstance,WorkflowApproval
     db,_,_,user,_=environment
@@ -117,8 +117,6 @@ async def test_approving_node_queues_only_reached_delivery(environment,monkeypat
                           status='pending',form_data=json.dumps({'title':'Delivered','qty':5}),workflow_state=json.dumps(state))
     db.add(inst);await db.flush()
     db.add(WorkflowApproval(instance_id=inst.id,approver_id=1,node_id='approval'));await db.commit()
-    async def audit(**kwargs):pass
-    monkeypatch.setattr(workflow,'write_audit_log',audit)
     await workflow._act_on_step(inst.id,workflow.StepApprovalRequest(),action='approve',user={**user,'is_admin':True},db=db)
     state=json.loads(inst.workflow_state)
     assert state['dispatch_pending']

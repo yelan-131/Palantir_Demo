@@ -7,6 +7,7 @@ from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import settings
+from app.core.audit_context import AuditIPMiddleware
 from app.core.error_catalog import ERROR_CODE, REQUEST_ID
 from app.core.logging import get_logger, setup_logging
 from app.core.request_diagnostics import METRICS, install_request_diagnostics
@@ -69,6 +70,7 @@ app = FastAPI(
     openapi_url=None if settings.IS_PRODUCTION else "/openapi.json",
 )
 install_request_diagnostics(app)
+app.add_middleware(AuditIPMiddleware)
 
 
 # ── CORS ──────────────────────────────────────────────────

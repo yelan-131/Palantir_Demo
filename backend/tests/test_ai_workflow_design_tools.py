@@ -1,4 +1,5 @@
 from copy import deepcopy
+import json
 from unittest.mock import AsyncMock
 
 import pytest
@@ -9,10 +10,9 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.core import db as db_module
 from app.core.application_menu_registry_schema import install_workflow_design_tools
 from app.models.relational import (
-    AIAgentSkillDefinition, AIAgentToolDefinition, Base, ComponentPage, Form, FormField, Role, Tenant, User, UserRole,
+    AIAgentSkillDefinition, AIAgentToolDefinition, AuditLog, Base, ComponentPage, Form, FormField, Role, Tenant, User, UserRole,
     WorkflowBinding, WorkflowDef,
 )
-from app.services import form_versions
 from app.services.ai import agent_registry, harness_runtime as runtime, tool_handlers, workbench_preview
 from app.services.ai.agent_definition import use_agent_registry
 from app.services.ai.agent_registry import load_seed_registry
@@ -174,7 +174,6 @@ async def test_workflow_skill_reads_validates_saves_and_publishes_through_confir
     monkeypatch.setattr(db_module, "db_session", factory)
     monkeypatch.setattr(agent_registry, "db_session", factory)
     monkeypatch.setattr(tool_handlers, "db_session", factory)
-    monkeypatch.setattr(form_versions, "write_audit_log", AsyncMock())
     settings = merge_ai_settings({"aiEnabled": True, "agentMode": "confirm"})
     settings.update(rolePolicies=[], domains=["low-code"])
     monkeypatch.setattr(runtime, "load_persisted_ai_settings", AsyncMock())
@@ -221,6 +220,7 @@ async def test_workflow_skill_reads_validates_saves_and_publishes_through_confir
             async with factory() as db:
                 assert await db.scalar(select(WorkflowDef.id)) is None
                 assert await db.scalar(select(WorkflowBinding.id)) is None
+                assert await db.scalar(select(AuditLog.id).where(AuditLog.resource_type == "workflow_def")) is None
                 with pytest.raises(HTTPException, match="重新确认"):
                     await execute_workflow_design_tool(SAVE, db, user=ADMIN, payload=save_args)
             await confirm()
@@ -247,6 +247,20 @@ async def test_workflow_skill_reads_validates_saves_and_publishes_through_confir
                 assert binding.workflow_id == saved["revision"]["id"]
                 assert binding.enabled and binding.trigger_action == "submit"
                 assert (await db.get(WorkflowDef, binding.workflow_id)).status == "published"
+                logs = (await db.scalars(select(AuditLog).order_by(AuditLog.id))).all()
+                drafts = [entry for entry in logs if entry.resource_type == "workflow_def"]
+                assert [entry.action for entry in drafts] == ["save_draft", "save_draft"]
+                assert drafts[0].old_values is None
+                assert json.loads(drafts[1].old_values)["version"] == revision["version"]
+                assert json.loads(drafts[1].new_values)["changed_configuration"] == ["annotations"]
+                [publication] = [entry for entry in logs if entry.action == "publish"]
+                assert publication.resource_type == "form"
+                flow = json.loads(publication.new_values)["workflow"]
+                assert flow["workflow_id"] == binding.workflow_id
+                assert flow["draft_version"] == revised["revision"]["version"]
+                assert flow["version"] == revised["revision"]["version"] + 1
+                assert flow["changes"]["after"]["nodes"][1]["name"] == "抄送"
+                assert "ccRecipients" not in json.dumps(flow)
                 with pytest.raises(HTTPException) as blocked:
                     await execute_workflow_design_tool(GET, db, user={**ADMIN, "tenant_id": 2}, payload=target)
                 assert blocked.value.status_code == 404

@@ -85,8 +85,6 @@ async def test_real_sqlite_submit_reject_resubmit_approve(tmp_path,monkeypatch):
         await db.commit()
         applicant={'uid':1,'tenant_id':1,'is_admin':True}
         approver={'uid':2,'tenant_id':1,'is_admin':True}
-        # Keep generic audit isolated in this in-memory fixture; real material audit is asserted below.
-        monkeypatch.setattr(workflow,'write_audit_log',AsyncMock())
         created=await api.create_material_application(api.MaterialBody(title='申请测试',part_no='MAT-1'),db,applicant)
         assert created['data']['status']=='draft'
         assert not created['data']['workflow_id']

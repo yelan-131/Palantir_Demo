@@ -21,49 +21,6 @@
   grid-template-columns: minmax(0, 1fr) var(--property-inspector-panel-width);
 }
 
-.tenant-workbench-list > .ant-alert {
-  flex: none;
-  margin: 12px;
-}
-
-.tenant-management-table .ant-table-cell {
-  white-space: nowrap;
-}
-
-.tenant-management-table .ant-tag {
-  margin-inline-end: 0;
-}
-
-.tenant-management-table .ant-table-tbody > .ant-table-row > td {
-  height: 44px;
-  padding-block: 8px;
-}
-
-.tenant-management-table .tenant-directory-item {
-  gap: 8px;
-  padding-block: 0;
-}
-
-.tenant-directory-item > strong {
-  min-width: 0;
-}
-
-.tenant-directory-slug {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.tenant-directory-slug > span:first-child {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.tenant-directory-slug > .ant-tag {
-  flex: none;
-}
-
 .tenant-workbench-detail {
   display: flex;
   flex-direction: column;

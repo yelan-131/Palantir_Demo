@@ -2,9 +2,7 @@ import { PropertyGroup, PropertyInspectorHeader } from '@/components/PropertyIns
 import InspectorTabs from '@/components/PropertyInspector/InspectorTabs';
 import { isPlatformAdmin, useAuthStore } from '@/stores/authStore';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { ComponentRef } from 'react';
 import {
-  Avatar,
   Button,
   Empty,
   Form,
@@ -16,7 +14,6 @@ import {
   Skeleton,
   Space,
   Switch,
-  Table,
   Tag,
   Typography,
   message,
@@ -34,6 +31,8 @@ import {
   getAISettings,
   updateAISettings,
 } from '@/services/api';
+import { IdentityDirectory, IdentityDirectoryName } from './IdentityDirectory';
+import type { IdentityDirectoryColumn } from './IdentityDirectory';
 import { IdentityInspectorValues } from './IdentityInspectorValues';
 
 interface RoleItem {
@@ -96,7 +95,7 @@ export default function RoleManagement({ active }: { active: boolean }) {
   const [query, setQuery] = useState('');
   const [rolePage, setRolePage] = useState(1);
   const [rolePageSize, setRolePageSize] = useState(100);
-  const roleTable = useRef<ComponentRef<typeof Table>>(null);
+  const roleListScroll = useRef<HTMLDivElement>(null);
   const latestRequest = useRef(0);
   const [createForm] = Form.useForm();
   const [roleInfoForm] = Form.useForm<{ label: string; description?: string }>();
@@ -202,8 +201,6 @@ export default function RoleManagement({ active }: { active: boolean }) {
       .some((value) => value?.toLowerCase().includes(searchTerm)));
   }, [roles, searchTerm]);
 
-  const permissionCount = filteredRoles.reduce((sum, role) => sum + (role.permissions?.length || 0), 0);
-
   const selectedRole = useMemo(
     () => roles.find((role) => role.id === selectedRoleId) || null,
     [roles, selectedRoleId],
@@ -217,6 +214,36 @@ export default function RoleManagement({ active }: { active: boolean }) {
     (role: RoleItem) => users.filter((user) => user.roles?.some((item) => item.id === role.id || item.name === role.name)),
     [users],
   );
+
+  const roleColumns: IdentityDirectoryColumn<RoleItem>[] = [
+    {
+      key: 'role',
+      label: '角色',
+      render: (role) => <IdentityDirectoryName name={role.label || role.name} code={role.name} icon={<SafetyCertificateOutlined />} />,
+    },
+    {
+      key: 'description',
+      label: '描述',
+      render: (role) => <span className="identity-record-truncate" title={role.description}>{role.description || '—'}</span>,
+    },
+    {
+      key: 'users',
+      label: '绑定用户',
+      render: (role) => {
+        const boundUsers = getBoundUsers(role);
+        if (!boundUsers.length) return <span>未绑定</span>;
+        return (
+          <span className="management-tag-line">
+            {boundUsers.slice(0, 2).map((user) => {
+              const name = user.display_name || user.username;
+              return <Tag key={user.id} color={user.is_admin ? 'red' : 'green'} title={name}>{name}</Tag>;
+            })}
+            {boundUsers.length > 2 && <Tag className="identity-record-more">+{boundUsers.length - 2}</Tag>}
+          </span>
+        );
+      },
+    },
+  ];
 
   const deleteRole = async (role: RoleItem) => {
     await adminDeleteRole(role.id);
@@ -270,7 +297,7 @@ export default function RoleManagement({ active }: { active: boolean }) {
           onChange={(event) => {
             setQuery(event.target.value);
             setRolePage(1);
-            roleTable.current?.scrollTo({ top: 0 });
+            roleListScroll.current?.scrollTo({ top: 0 });
           }}
         />
         <Space>
@@ -280,74 +307,32 @@ export default function RoleManagement({ active }: { active: boolean }) {
       </div>
 
       <div className="role-management-workbench">
-        <section className="role-list-panel identity-directory-list" aria-label="角色列表">
-          <Table<RoleItem>
-            ref={roleTable}
-            dataSource={pagedRoles}
-            rowKey="id"
-            loading={loading}
-            size="small"
-            className="role-management-table identity-directory-table"
-            tableLayout="fixed"
-            scroll={{ x: 320, y: '100%' }}
-            pagination={false}
-            locale={searchTerm ? { emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="未找到匹配的角色" /> } : undefined}
-            rowClassName={(role) => (role.id === selectedRoleId ? 'role-row-selected' : '')}
-            onRow={(role) => ({
-              onClick: () => setSelectedRoleId(role.id),
-            })}
-            columns={[
-              {
-                title: '角色',
-                width: '32%',
-                render: (_value, role) => (
-                  <button type="button" className="identity-directory-item" aria-current={role.id === selectedRoleId || undefined}>
-                    <Avatar className="identity-directory-avatar" size={32} icon={<SafetyCertificateOutlined />} aria-hidden="true" />
-                    <span>
-                      <strong title={role.label || role.name}>{role.label || role.name}</strong>
-                      <small title={role.name}>{role.name}</small>
-                    </span>
-                  </button>
-                ),
-              },
-              { title: '描述', dataIndex: 'description', width: '40%', ellipsis: true },
-              {
-                title: '绑定用户',
-                width: '28%',
-                render: (_value, role) => {
-                  const boundUsers = getBoundUsers(role);
-                  return boundUsers.length ? (
-                    <span className="management-tag-line">
-                      {boundUsers.slice(0, 2).map((user) => (
-                        <Tag key={user.id} color={user.is_admin ? 'red' : 'green'}>
-                          {user.display_name || user.username}
-                        </Tag>
-                      ))}
-                      {boundUsers.length > 2 && <Tag>+{boundUsers.length - 2}</Tag>}
-                    </span>
-                  ) : (
-                    <Typography.Text type="secondary">未绑定</Typography.Text>
-                  );
-                },
-              },
-            ]}
-          />
-          <div className="role-management-pagination identity-directory-footer">
+        <IdentityDirectory
+          label="角色列表"
+          className="role-list-panel"
+          columns={roleColumns}
+          records={pagedRoles}
+          selectedId={selectedRoleId}
+          loading={loading}
+          emptyText={searchTerm ? '未找到匹配的角色' : '暂无角色'}
+          scrollRef={roleListScroll}
+          onSelect={setSelectedRoleId}
+          footer={(
             <Pagination
               current={currentPage}
               pageSize={rolePageSize}
               total={filteredRoles.length}
+              size="small"
               showSizeChanger
               pageSizeOptions={[20, 50, 100, 200]}
-              showTotal={(total) => `共 ${total} 个角色 · ${permissionCount} 条权限规则`}
               onChange={(page, pageSize) => {
                 setRolePage(page);
                 setRolePageSize(pageSize);
-                roleTable.current?.scrollTo({ top: 0 });
+                roleListScroll.current?.scrollTo({ top: 0 });
               }}
             />
-          </div>
-        </section>
+          )}
+        />
 
         <RolePreviewPanel
           role={selectedRole}

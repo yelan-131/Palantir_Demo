@@ -708,7 +708,7 @@ export default function ProfessionalFlowDesigner({
   roles: string[];
   roleOptions?: Array<{ value: string; label: string }>;
   users?: Array<{ value: string; label: string }>;
-  onChange: (config: FlowDesignerConfig) => void;
+  onChange: (config: FlowDesignerConfig, change?: {automatic: true}) => void;
 }) {
   const [selection, setSelection] = useState<Selection>({ type: 'canvas' });
   const [pendingPort, setPendingPort] = useState<{ nodeId: string; side: FlowPortSide } | null>(null);
@@ -846,7 +846,7 @@ export default function ProfessionalFlowDesigner({
             approvalMode: node.approvalMode || 'single',
           }
         : node)),
-    });
+    }, {automatic: true});
   }, [config, onChange]);
 
   useLayoutEffect(() => {
@@ -888,7 +888,7 @@ export default function ProfessionalFlowDesigner({
     onChange({
       ...config,
       nodes: config.nodes.map((node) => ({ ...node, x: centeredX })),
-    });
+    }, {automatic: true});
   }, [config, onChange, viewportWidth]);
 
   const applyConfig = (nextConfig: FlowDesignerConfig, options: { record?: boolean } = {}) => {

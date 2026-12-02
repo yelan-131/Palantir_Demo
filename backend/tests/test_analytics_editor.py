@@ -295,6 +295,52 @@ async def test_legacy_initialization_and_general_publish_still_work(environment,
 
 
 @pytest.mark.asyncio
+async def test_source_form_only_publishes_schema_without_promoting_the_board_draft(environment):
+    db, _, form, user, client = environment
+    await seed(db, 'A')
+    original_version = await published_board(db, form, user)
+    original_config = copy.deepcopy(original_version.snapshot['form']['config'])
+    before = (await client.get(f'{BASE}/editor')).json()
+    draft = copy.deepcopy(before['design'])
+    draft['metrics'][0]['expression'] = 'unknown(qty)'
+    response = await client.put(f'{BASE}/draft', json={'design': draft, 'expectedRevision': before['revision']})
+    assert response.status_code == 200, response.text
+    await db.refresh(form)
+    working_config = copy.deepcopy(form.config)
+    field = await db.scalar(select(FormField).where(FormField.form_id == form.id, FormField.field_name == 'qty'))
+    field.label = '新数量名称'
+    await db.commit()
+
+    preview = (await client.get('/forms/1/publish/preview')).json()['data']
+    assert preview['blocking_count'] > 0
+    assert (await client.post('/forms/1/publish')).status_code == 409
+    preview = (await client.get('/forms/1/publish/preview', params={'source_form_only': True})).json()['data']
+    assert preview['blocking_count'] == 0
+    response = await client.post('/forms/1/publish', json={'source_form_only': True})
+    assert response.status_code == 200, response.text
+    version = response.json()['data']
+    assert version['version'] == 2
+    assert next(item for item in version['snapshot']['fields'] if item['field_name'] == 'qty')['label'] == '新数量名称'
+    snapshot_config = version['snapshot']['form']['config']
+    assert {key: value for key, value in snapshot_config.items() if key.startswith('analytics')} == {
+        key: value for key, value in original_config.items() if key.startswith('analytics')}
+    await db.refresh(form)
+    assert {key: value for key, value in form.config.items() if key.startswith('analytics')} == {
+        key: value for key, value in working_config.items() if key.startswith('analytics')}
+
+    after = (await client.get(f'{BASE}/editor')).json()
+    assert (after['publishedVersion'], after['publishedAt']) == (before['publishedVersion'], before['publishedAt'])
+    assert after['publishedDesign'] == before['publishedDesign'] and after['design'] == draft
+    assert after['revision'] != before['revision']
+    history = (await client.get(f'{BASE}/versions')).json()
+    assert [item['version'] for item in history['items']] == [1]
+    assert history['total'] == 1 and history['items'][0]['current'] is True
+    runtime = (await client.get('/dashboard/programs/record-contract')).json()
+    assert runtime['analyticsDesign'] == before['publishedDesign']
+    assert (runtime['analyticsPublishedVersion'], runtime['analyticsPublishedAt']) == (before['publishedVersion'], before['publishedAt'])
+
+
+@pytest.mark.asyncio
 async def test_running_legacy_dashboard_can_publish_first_version_without_promoting_other_drafts(environment):
     from app.models.relational import FormLayout, FormPermission, WorkflowBinding, WorkflowDef
     from app.services.records import runtime_fields

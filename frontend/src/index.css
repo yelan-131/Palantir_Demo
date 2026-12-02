@@ -3071,10 +3071,21 @@ button {
   }
 }
 
+.navigation-area-page:has(> .audit-page) {
+  height: 100%;
+  overflow: auto;
+}
+
+.audit-page {
+  height: 100%;
+  min-height: 0;
+}
+
 .audit-summary-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
+  flex: none;
 }
 
 .audit-summary-card .ant-card-body {
@@ -3088,10 +3099,24 @@ button {
   margin: 0 !important;
 }
 
+.audit-page > .audit-console-card {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  height: auto;
+  min-height: 300px;
+}
+
 .audit-console-card > .ant-card-body {
   display: flex;
   flex-direction: column;
+  flex: 1;
+  min-height: 0;
   gap: 14px;
+}
+
+.audit-console-card > .ant-card-body > :is(.audit-toolbar, .ant-alert) {
+  flex: none;
 }
 
 .audit-toolbar {
@@ -3128,6 +3153,24 @@ button {
   min-width: 0;
 }
 
+.audit-events,
+.audit-event-table,
+.audit-event-table :is(.ant-spin-nested-loading, .ant-spin-container, .ant-table, .ant-table-container) {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.audit-event-table .ant-table-body {
+  flex: 1;
+  min-height: 0;
+}
+
+.audit-event-table :is(.ant-table-header, .ant-table-pagination) {
+  flex: none;
+}
+
 .audit-event-table .ant-table-thead > tr > th {
   color: var(--ui-muted);
   font-weight: 500;
@@ -3152,6 +3195,15 @@ button {
 
 .audit-event-table td.audit-event-content {
   color: var(--ui-text-2);
+}
+
+.audit-event-sequence,
+.audit-event-ip {
+  font-variant-numeric: tabular-nums;
+}
+
+.audit-event-details .audit-event-ip {
+  overflow-wrap: anywhere;
 }
 
 .audit-event-heading {
@@ -3232,6 +3284,36 @@ button {
   display: grid;
   gap: 12px;
   min-width: 0;
+}
+
+.audit-value-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  text-align: start;
+}
+
+.audit-value-table :is(th, td) {
+  padding: 8px;
+  border-bottom: 1px solid var(--ui-border);
+  text-align: start;
+  vertical-align: top;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.audit-value-table thead th {
+  background: var(--ui-canvas);
+}
+
+.audit-value-table th:first-child {
+  width: 26%;
+}
+
+.audit-design-changes {
+  margin: 0;
+  padding-inline-start: 20px;
+  overflow-wrap: anywhere;
 }
 
 .audit-detail pre {

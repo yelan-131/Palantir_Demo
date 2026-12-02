@@ -6,6 +6,7 @@ export interface UserInfo {
   username: string;
   display_name: string;
   email: string;
+  avatar_url?: string | null;
   is_admin: boolean;
   roles: { name: string; label: string }[];
   tenant_id?: number;
@@ -19,6 +20,7 @@ interface AuthState {
   isAuthenticated: boolean;
   login: (token: string, user: UserInfo, requiresPasswordChange?: boolean) => void;
   completePasswordChange: (token: string) => void;
+  updateAvatar: (token: string, avatarUrl: string | null) => boolean;
   logout: () => void;
   restore: () => Promise<void>;
 }
@@ -43,6 +45,19 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     const user = { ...current.user, force_password_change: false };
     localStorage.setItem('mf_user', JSON.stringify(user));
     set({ user });
+  },
+
+  updateAvatar: (token, avatar_url) => {
+    const current = get();
+    if (current.token !== token || !current.user || localStorage.getItem('mf_token') !== token) return false;
+    const user = { ...current.user, avatar_url };
+    try {
+      localStorage.setItem('mf_user', JSON.stringify(user));
+    } catch {
+      // The profile is already saved on the server if the browser cache is full.
+    }
+    set({ user });
+    return true;
   },
 
   logout: () => {

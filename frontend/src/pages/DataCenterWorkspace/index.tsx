@@ -10,6 +10,7 @@ const Pipelines = lazy(() => import('../Pipeline'));
 const Assets = lazy(() => import('../SystemAdmin/SemanticAssetCenter'));
 const ObjectBrowser = lazy(() => import('./ObjectBrowser'));
 const RelationshipExplorer = lazy(() => import('./RelationshipExplorer'));
+const RelationshipTypeExplorer = lazy(() => import('./RelationshipTypeExplorer'));
 
 export default function DataCenterWorkspace({ workspace }: { workspace: DataWorkspace }) {
   const [params, setParams] = useSearchParams();
@@ -20,6 +21,7 @@ export default function DataCenterWorkspace({ workspace }: { workspace: DataWork
   const { tabs, activeKey, forbidden } = dataWorkspaceSelection(workspace, params.get(parameter), isAdmin);
   const selectTab = (key: string) => {
     setParams(previous => {
+      if (workspace === 'objects' && key === 'graph') return new URLSearchParams({ [parameter]: key });
       const next = new URLSearchParams(previous);
       next.set(parameter, key);
       return next;
@@ -32,9 +34,13 @@ export default function DataCenterWorkspace({ workspace }: { workspace: DataWork
   } else if (workspace === 'assets') {
     content = activeKey === 'data' ? <Assets embedded view="data" /> : activeKey === 'pipelines' ? <Pipelines /> : <Sources />;
   } else {
+    const recordGraph = params.get('objectView') === 'records'
+      || ['objectKey', 'relationDepth', 'relationshipQuery', 'materialParameterReview'].some(key => params.has(key));
     content = activeKey === 'browse'
       ? <ObjectBrowser isAdmin={isAdmin} openModelDesign={() => selectTab('ontology')} />
-      : activeKey === 'graph' ? <RelationshipExplorer key={accountKey} isAdmin={isAdmin} /> : <Assets embedded view="ontology" />;
+      : activeKey === 'graph'
+        ? recordGraph ? <RelationshipExplorer key={accountKey} isAdmin={isAdmin} /> : <RelationshipTypeExplorer key={accountKey} isAdmin={isAdmin} />
+        : <Assets embedded view="ontology" />;
   }
 
   return <div className="data-center-workspace">

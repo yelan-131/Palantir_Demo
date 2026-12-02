@@ -8,7 +8,7 @@ from sqlalchemy import func, inspect, select, text
 
 from tests.test_record_service import environment
 from app.api import forms
-from app.models.relational import Application, ApplicationMenuNode, Form, FormAction, FormField, FormLayout, FormVersion, WorkflowBinding, WorkflowDef, WorkflowDefVersion
+from app.models.relational import Application, ApplicationMenuNode, AuditLog, Form, FormAction, FormField, FormLayout, FormVersion, WorkflowBinding, WorkflowDef, WorkflowDefVersion
 from app.services import form_creation, form_fields, form_versions, form_layouts
 from app.services.ai.low_code_tools import execute_add_form_field, execute_create_form_definition
 from app.services.ai.form_configuration_tools import execute_form_configuration_tool
@@ -24,12 +24,58 @@ async def column_names(db, table_name):
 def local_audit(monkeypatch):
     async def audit(**kwargs):
         pass
-    # Audit storage has its own connection in production. Keep these tests isolated.
-    monkeypatch.setattr(form_fields, 'write_audit_log', audit)
-    monkeypatch.setattr(form_versions, 'write_audit_log', audit)
+    # Legacy best-effort audit callers use a separate connection.
     monkeypatch.setattr(forms, 'write_audit_log', audit)
     monkeypatch.setattr(form_creation, 'write_audit_log', audit)
     monkeypatch.setattr('app.services.ai.low_code_tools.write_audit_log', audit)
+
+
+@pytest.mark.asyncio
+async def test_form_audit_distinguishes_draft_structure_from_published_changes(environment):
+    db, _, _, user, client = environment
+    user['is_admin'] = True
+    initial = await client.post('/forms/1/publish')
+    assert initial.status_code == 200, initial.text
+    initial_version = initial.json()['data']['version']
+    field = await client.post('/forms/1/fields', json={'field_name': 'note', 'label': '备注'})
+    assert field.status_code == 200, field.text
+    field_id = field.json()['data']['id']
+    for _ in range(2):
+        edited = await client.put(f'/forms/1/fields/{field_id}', json={'label': '补充说明'})
+        assert edited.status_code == 200, edited.text
+    control = {'id': 'section-note', 'source': 'component', 'controlType': 'divider', 'name': '说明'}
+    config = {
+        'formDesignerControls': [control],
+        'viewConfigMeta': {'draftVersion': 2, 'draftSavedAt': 'first'},
+        'externalSettings': {'apiKey': 'do-not-copy-config-values'},
+    }
+    saved = await client.put('/forms/1', json={'config': config})
+    assert saved.status_code == 200, saved.text
+    config['viewConfigMeta'] = {'draftVersion': 3, 'draftSavedAt': 'second'}
+    no_op = await client.put('/forms/1', json={'config': config})
+    assert no_op.status_code == 200, no_op.text
+    published = await client.post('/forms/1/publish')
+    assert published.status_code == 200, published.text
+    events = (await db.scalars(select(AuditLog).where(
+        AuditLog.resource_type == 'form', AuditLog.action.in_(['save_draft', 'publish']),
+    ).order_by(AuditLog.id))).all()
+    assert [event.action for event in events] == ['publish', 'save_draft', 'publish']
+    assert all('do-not-copy-config-values' not in event.new_values for event in events)
+    save_detail, publish_detail = (json.loads(event.new_values) for event in events[1:])
+    added = {'kind': 'component', 'action': 'add', 'label': '说明', 'key': 'section-note'}
+    added_field = {'kind': 'field', 'action': 'add', 'label': '补充说明', 'key': 'note'}
+    assert save_detail['changes'] == [added]
+    assert publish_detail['changes'] == [added, added_field]
+    assert save_detail['version'] == 2
+    assert publish_detail['previous_version'] == initial_version
+    assert publish_detail['version'] == initial_version + 1
+    draft_field_events = (await db.scalars(select(AuditLog).where(
+        AuditLog.action.in_(['create_field', 'update_field']),
+    ).order_by(AuditLog.id))).all()
+    assert [event.action for event in draft_field_events] == ['create_field', 'update_field']
+    assert json.loads(draft_field_events[-1].new_values)['changes'] == [
+        {**added_field, 'action': 'update', 'properties': ['label']},
+    ]
 
 
 @pytest.mark.asyncio
@@ -124,6 +170,8 @@ async def test_configuration_tools_use_same_routes_and_dispatch_registry(environ
 
 @pytest.mark.asyncio
 async def test_designer_publish_commits_form_and_workflow_together(environment):
+    from app.core.audit_context import bind_audit_ip_address, bind_audit_origin
+    from app.services.ai.form_record_tools import prepare_record_update, update_form_record
     from app.services.workflow_definitions import WorkflowDefCreate, stage_workflow_definition
     from tests.test_record_service import seed
 
@@ -170,7 +218,8 @@ async def test_designer_publish_commits_form_and_workflow_together(environment):
     assert await db.scalar(select(func.count()).select_from(WorkflowDefVersion)) == 1
     assert await db.scalar(select(func.count()).select_from(FormVersion)) == 1
 
-    update = await client.put(form_url, json={'config': draft_config})
+    component = {'id': 'note-divider', 'source': 'component', 'controlType': 'divider', 'name': '分发说明'}
+    update = await client.put(form_url, json={'config': {**draft_config, 'formDesignerControls': [component]}})
     assert update.status_code == 200, update.text
     published = await client.post(f'/forms/{form_id}/publish', json=request)
     assert published.status_code == 200, published.text
@@ -193,6 +242,39 @@ async def test_designer_publish_commits_form_and_workflow_together(environment):
     assert '分发组织' in missing.json()['detail']
     valid = await client.post(records_url, json={'data': {'title': 'New record', 'organization': 'A'}})
     assert valid.status_code == 200, valid.text
+
+    record_id = valid.json()['data']['id']
+    with bind_audit_ip_address('192.0.2.5'):
+        manual = await client.put(f'{records_url}/{record_id}', json={'data': {'organization': 'B'}})
+        assert manual.status_code == 200, manual.text
+        args = await prepare_record_update(
+            db, user=user, payload={'form_id': form_id, 'record_id': record_id, 'data': {'organization': 'C'}},
+        )
+        with bind_audit_origin('ai', run_id='form-and-workflow-audit'):
+            await update_form_record(db, user=user, payload=args)
+
+    releases = (await db.scalars(select(AuditLog).where(
+        AuditLog.resource_type == 'form', AuditLog.action == 'publish', AuditLog.resource_id == form_id,
+    ).order_by(AuditLog.id))).all()
+    assert len(releases) == 2
+    release = json.loads(releases[-1].new_values)
+    assert release['workflow']['workflow_id'] == workflow_id
+    assert release['workflow']['version'] == workflow.version
+    assert {(item['kind'], item['key']) for item in release['changes']} >= {
+        ('component', 'note-divider'), ('field', 'organization'),
+    }
+
+    changes = (await db.scalars(select(AuditLog).where(
+        AuditLog.resource_type.in_(['physical_record', 'dynamic_record']),
+        AuditLog.action == 'update', AuditLog.resource_id == record_id,
+    ).order_by(AuditLog.id))).all()
+    assert [(event.user_id, event.operation_source, event.ai_run_id) for event in changes] == [
+        (user['uid'], 'human', None), (user['uid'], 'ai', 'form-and-workflow-audit'),
+    ]
+    assert [
+        (json.loads(event.old_values)['data']['organization'], json.loads(event.new_values)['data']['organization'])
+        for event in changes
+    ] == [('A', 'B'), ('B', 'C')]
 
 
 @pytest.mark.asyncio

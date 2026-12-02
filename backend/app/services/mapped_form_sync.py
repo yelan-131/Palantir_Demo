@@ -12,6 +12,7 @@ from sqlalchemy import String, and_, cast, delete, func, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
+from app.core.audit_context import bind_audit_origin
 from app.core.logging import get_logger
 from app.core.principal import current_tenant_id, current_user_id
 from app.core.production_errors import coded_error
@@ -107,7 +108,8 @@ async def _apply_sync(db, user, plan, entity_name, source_key, progress):
         payloads[identity] = payload
 
     async with read_snapshot():
-        counts = await _upsert_rows(db, user, plan.form, plan.fields, plan.target_fields, plan.key_field, payloads)
+        with bind_audit_origin("sync"):
+            counts = await _upsert_rows(db, user, plan.form, plan.fields, plan.target_fields, plan.key_field, payloads)
     plan.source.last_sync = datetime.now()
     return {"read": progress.read, **counts}
 

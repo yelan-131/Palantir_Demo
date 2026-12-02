@@ -23,6 +23,7 @@ from app.models.relational import (
     OntologyObject,
     OntologyObjectSource,
     OntologyPublishLog,
+    OntologyRecordLink,
     OntologyRelation,
     OntologyRelationRule,
     OntologySourceProperty,
@@ -34,7 +35,7 @@ OBJECTS_URL = "/api/v1/semantic-assets/ontology-objects"
 RELATIONS_URL = "/api/v1/semantic-assets/ontology-relations"
 MODEL_TABLES = (
     OntologyObject, OntologyField, OntologyRelation, OntologyMapping,
-    OntologyObjectSource, OntologySourceProperty, OntologyRelationRule,
+    OntologyObjectSource, OntologySourceProperty, OntologyRelationRule, OntologyRecordLink,
 )
 
 

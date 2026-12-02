@@ -56,7 +56,6 @@ async def test_business_draft_rejection_resubmit_approval_and_personal_history(t
             # Generic audit used to open another session; isolate it from the fixture.
             monkeypatch.setattr(forms, 'write_audit_log', AsyncMock())
             monkeypatch.setattr(form_admin, 'write_audit_log', AsyncMock())
-            monkeypatch.setattr(workflow, 'write_audit_log', AsyncMock())
             async with AsyncClient(transport=ASGITransport(app=app), base_url='http://test') as client:
                 response = await client.post('/forms/1/records', json={'data': {'status': 'Open'}})
                 assert response.status_code == 200, response.text

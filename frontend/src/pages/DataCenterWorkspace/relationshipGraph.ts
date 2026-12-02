@@ -2,7 +2,7 @@ import { isAxiosError } from 'axios';
 import {
   listObjectRecords, MAX_RECORD_BATCH, objectTypeId, readObjectRecord, readObjectRecords, type ObjectBindingForm,
   type ObjectRecord, type ObjectRecordDetail, type ObjectRecordPage, type ObjectRelationRecords,
-  type RuntimeObjectType,
+  searchObjectRecords, type RelationshipFilter, type RuntimeObjectType,
 } from '../../services/objectRuntime';
 
 export const MAX_LOCAL_NODES = 60;
@@ -12,6 +12,8 @@ const MAX_OVERVIEW_EDGES = 320;
 const OVERVIEW_PAGE_SIZE = 100;
 const MAX_EXPANSIONS = 12;
 const REQUEST_BATCH_SIZE = 4;
+const TYPE_QUERY_ROOT_LIMIT = 30;
+const TYPE_QUERY_EXPANSION_LIMIT = 60;
 
 export interface RelationshipRoot {
   typeId: number;
@@ -38,6 +40,8 @@ export interface RelationshipEdge {
   relationId: number | string;
   code: string;
   kind?: 'candidate';
+  origin?: 'manual' | 'property_match';
+  linkId?: number;
   symmetric?: boolean;
   strength?: number;
   evidence?: {
@@ -57,8 +61,47 @@ export interface RelationshipGraph {
   unresolvedRelations: number;
 }
 
+export interface TypeRelationshipQueryInput {
+  typeId: number;
+  typeName: string;
+  filters: RelationshipFilter[];
+  relationIds: number[];
+  depth: 1 | 2;
+}
+
+export interface TypeRelationshipQueryResult extends RelationshipGraph {
+  rootTotal: number;
+}
+
 export const relationshipNodeId = (typeId: number, key: string) => JSON.stringify([typeId, key]);
 export const relationshipEdgeId = (relationId: number | string, source: string, target: string) => JSON.stringify([String(relationId), source, target]);
+
+export function traceRelationshipPath(edges: readonly RelationshipEdge[], start: string, end: string): string[] {
+  const outgoing = new Map<string, string[]>();
+  for (const edge of edges) {
+    if (edge.kind === 'candidate' || edge.symmetric) continue;
+    const targets = outgoing.get(edge.source) ?? [];
+    targets.push(edge.target);
+    outgoing.set(edge.source, targets);
+  }
+
+  const previous = new Map<string, string | undefined>([[start, undefined]]);
+  const queue = [start];
+  for (let index = 0; index < queue.length; index++) {
+    const node = queue[index];
+    if (node === end) {
+      const path = [];
+      for (let current: string | undefined = end; current !== undefined; current = previous.get(current)) path.push(current);
+      return path.reverse();
+    }
+    for (const target of outgoing.get(node) ?? []) {
+      if (previous.has(target)) continue;
+      previous.set(target, node);
+      queue.push(target);
+    }
+  }
+  return [];
+}
 
 export function renameRelationshipNode(graph: RelationshipGraph, record: RelationshipNode, key: string, values: Record<string, unknown>): RelationshipGraph {
   const id = relationshipNodeId(record.typeId, key);
@@ -85,6 +128,7 @@ function makeNode(
     values: record.values,
     ...(record.masked_fields?.length && { maskedFields: record.masked_fields }),
     ...(record.record_metadata && { recordMetadata: record.record_metadata }),
+    ...(record.binding_form && { bindingForm: record.binding_form }),
     updatedAt: record.updated_at,
     level,
   };
@@ -94,17 +138,21 @@ function addRecordDetail(node: RelationshipNode, detail: ObjectRecordDetail) {
   node.values = detail.values;
   node.maskedFields = detail.masked_fields;
   node.updatedAt = detail.updated_at;
-  node.bindingForm = detail.binding_form;
+  node.bindingForm = detail.binding_form ?? node.bindingForm;
   node.sources = detail.sources;
   if (detail.record_metadata) node.recordMetadata = detail.record_metadata;
 }
 
-function makeEdge(nodeId: string, relatedId: string, relation: ObjectRelationRecords): RelationshipEdge {
+function makeEdge(
+  nodeId: string, relatedId: string, relation: ObjectRelationRecords, record: ObjectRelationRecords['records'][number],
+): RelationshipEdge {
   const [source, target] = relation.direction === 'outgoing' ? [nodeId, relatedId] : [relatedId, nodeId];
   const id = relationshipEdgeId(relation.id, source, target);
-  const { evidence } = relation;
+  const evidence = record.evidence ?? (record.origin === 'manual' ? undefined : relation.evidence);
   return {
     id, source, target, label: relation.name, relationId: relation.id, code: relation.code,
+    ...(record.origin && { origin: record.origin }),
+    ...(record.link_id !== undefined && { linkId: record.link_id }),
     ...(evidence && { evidence: {
       sourceField: evidence.source_field, sourceValue: evidence.source_value,
       targetField: evidence.target_field, targetValue: evidence.target_value,
@@ -135,35 +183,32 @@ async function readDetails(nodes: readonly RelationshipNode[], signal?: AbortSig
   return outcomes;
 }
 
-export async function loadRelationshipGraph(
-  root: RelationshipRoot, depth: 1 | 2, signal?: AbortSignal,
-): Promise<RelationshipGraph> {
-  signal?.throwIfAborted();
-  const { data: { data: rootRecord } } = await readObjectRecord(root.typeId, root.key, signal);
-  signal?.throwIfAborted();
-  const rootNode = makeNode(root.typeId, root.typeName, rootRecord, 0);
-  addRecordDetail(rootNode, rootRecord);
-
-  const nodes = new Map([[rootNode.id, rootNode]]);
+function relationshipTraversal(
+  nodeLimit: number, edgeLimit: number, relationIds: readonly number[] = [], allowedTypeIds?: ReadonlySet<number>,
+) {
+  const allowedRelations = new Set(relationIds.map(String));
+  const nodes = new Map<string, RelationshipNode>();
   const edges = new Map<string, RelationshipEdge>();
-  let truncated = false;
-  let failedExpansions = 0;
-  let unresolvedRelations = 0;
+  const blocked = new Set<string>();
+  const status = { truncated: false, unresolvedRelations: 0 };
 
-  function collectRelations(node: RelationshipNode, detail: ObjectRecordDetail, level: 1 | 2) {
+  function collect(node: RelationshipNode, detail: ObjectRecordDetail, level: 1 | 2) {
     for (const relation of detail.relations) {
+      if (allowedRelations.size && !allowedRelations.has(String(relation.id))) continue;
+      if (allowedTypeIds && !allowedTypeIds.has(relation.related_object_id)) continue;
       if (relation.state !== 'matched') {
-        unresolvedRelations++;
+        status.unresolvedRelations++;
         continue;
       }
-      if (relation.total > relation.records.length) truncated = true;
+      if (relation.total > relation.records.length) status.truncated = true;
       for (const record of relation.records) {
         const typeId = relation.related_object_id;
         const relatedId = relationshipNodeId(typeId, record.key);
-        const edge = makeEdge(node.id, relatedId, relation);
+        if (blocked.has(relatedId)) continue;
+        const edge = makeEdge(node.id, relatedId, relation, record);
         if (edges.has(edge.id)) continue;
-        if (edges.size >= MAX_LOCAL_EDGES || (!nodes.has(relatedId) && nodes.size >= MAX_LOCAL_NODES)) {
-          truncated = true;
+        if (edges.size >= edgeLimit || (!nodes.has(relatedId) && nodes.size >= nodeLimit)) {
+          status.truncated = true;
           continue;
         }
         if (!nodes.has(relatedId)) {
@@ -174,11 +219,26 @@ export async function loadRelationshipGraph(
     }
   }
 
-  collectRelations(rootNode, rootRecord, 1);
+  return { nodes, edges, blocked, status, collect };
+}
+
+export async function loadRelationshipGraph(
+  root: RelationshipRoot, depth: 1 | 2, signal?: AbortSignal, allowedTypeIds?: ReadonlySet<number>,
+): Promise<RelationshipGraph> {
+  signal?.throwIfAborted();
+  const { data: { data: rootRecord } } = await readObjectRecord(root.typeId, root.key, signal);
+  signal?.throwIfAborted();
+  const rootNode = makeNode(root.typeId, root.typeName, rootRecord, 0);
+  addRecordDetail(rootNode, rootRecord);
+
+  const { nodes, edges, status, collect } = relationshipTraversal(MAX_LOCAL_NODES, MAX_LOCAL_EDGES, [], allowedTypeIds);
+  nodes.set(rootNode.id, rootNode);
+  let failedExpansions = 0;
+  collect(rootNode, rootRecord, 1);
   if (depth === 2) {
     const neighbors = [...nodes.values()].filter(node => node.level === 1);
     const expand = neighbors.slice(0, MAX_EXPANSIONS);
-    if (neighbors.length > expand.length) truncated = true;
+    if (neighbors.length > expand.length) status.truncated = true;
 
     for (const [position, outcome] of (await readDetails(expand, signal)).entries()) {
       if (!('detail' in outcome)) {
@@ -187,12 +247,67 @@ export async function loadRelationshipGraph(
       }
       const node = expand[position];
       addRecordDetail(node, outcome.detail);
-      collectRelations(node, outcome.detail, 2);
+      collect(node, outcome.detail, 2);
     }
   }
 
-  return { rootId: rootNode.id, nodes: [...nodes.values()], edges: [...edges.values()], truncated,
-    failedExpansions, unresolvedRelations };
+  return { rootId: rootNode.id, nodes: [...nodes.values()], edges: [...edges.values()], ...status, failedExpansions };
+}
+
+export async function loadTypeRelationshipQuery(
+  { typeId, typeName, filters, relationIds, depth }: TypeRelationshipQueryInput, signal?: AbortSignal,
+): Promise<TypeRelationshipQueryResult> {
+  signal?.throwIfAborted();
+  const { data: { data: result } } = await searchObjectRecords(typeId, {
+    filters, page: 1, page_size: TYPE_QUERY_ROOT_LIMIT,
+  }, signal);
+  signal?.throwIfAborted();
+  const { nodes, edges, blocked, status, collect } = relationshipTraversal(MAX_OVERVIEW_NODES, MAX_OVERVIEW_EDGES, relationIds);
+  for (const record of result.items.slice(0, TYPE_QUERY_ROOT_LIMIT)) {
+    const root = makeNode(typeId, typeName, record, 0);
+    root.bindingForm ??= result.binding_form;
+    nodes.set(root.id, root);
+  }
+  const roots = [...nodes.values()];
+  status.truncated = roots.length < result.total;
+  let failedExpansions = 0;
+
+  async function expand(records: RelationshipNode[], level: 1 | 2) {
+    const outcomes = await readDetails(records, signal);
+    for (const [index, outcome] of outcomes.entries()) {
+      if (!('detail' in outcome)) {
+        status.truncated = true;
+        if (outcome.forbidden) {
+          const { id } = records[index];
+          blocked.add(id);
+          nodes.delete(id);
+        } else {
+          failedExpansions++;
+        }
+      }
+    }
+    for (const [index, outcome] of outcomes.entries()) {
+      if (!('detail' in outcome)) continue;
+      const node = records[index];
+      addRecordDetail(node, outcome.detail);
+      collect(node, outcome.detail, level);
+    }
+  }
+
+  await expand(roots, 1);
+  if (depth === 2) {
+    // Starting records have already been expanded, including any linked to another starting record.
+    const neighbors = [...nodes.values()].filter(node => node.level === 1);
+    if (neighbors.length > TYPE_QUERY_EXPANSION_LIMIT) status.truncated = true;
+    await expand(neighbors.slice(0, TYPE_QUERY_EXPANSION_LIMIT), 2);
+  }
+  return {
+    rootTotal: result.total,
+    nodes: [...nodes.values()],
+    edges: [...edges.values()].filter(edge => !blocked.has(edge.source) && !blocked.has(edge.target)),
+    ...status,
+    failedExpansions,
+  };
 }
 
 function isForbidden(error: unknown) {
@@ -200,11 +315,12 @@ function isForbidden(error: unknown) {
 }
 
 export async function loadRelationshipOverview(
-  models: readonly RuntimeObjectType[], signal?: AbortSignal,
+  models: readonly RuntimeObjectType[], signal?: AbortSignal, allowedTypeIds?: ReadonlySet<number>,
 ): Promise<RelationshipGraph> {
   signal?.throwIfAborted();
   const types = models.map(model => ({ typeId: objectTypeId(model), typeName: model.name }))
     .filter(({ typeId }) => Number.isSafeInteger(typeId) && typeId > 0)
+    .filter(({ typeId }) => !allowedTypeIds || allowedTypeIds.has(typeId))
     .sort((first, second) => first.typeId - second.typeId);
   const pages: { typeId: number; typeName: string; page: ObjectRecordPage }[] = [];
   let truncated = false;
@@ -286,6 +402,7 @@ export async function loadRelationshipOverview(
   const partialPreviews: { nodeId: string; relation: ObjectRelationRecords }[] = [];
   for (const [nodeId, detail] of details) {
     for (const relation of detail.relations) {
+      if (allowedTypeIds && !allowedTypeIds.has(relation.related_object_id)) continue;
       if (relation.state === 'restricted') continue;
       if (relation.state !== 'matched') {
         unresolvedRelations++;
@@ -294,7 +411,7 @@ export async function loadRelationshipOverview(
       if (relation.total > relation.records.length) partialPreviews.push({ nodeId, relation });
       for (const record of relation.records) {
         const relatedId = relationshipNodeId(relation.related_object_id, record.key);
-        const edge = makeEdge(nodeId, relatedId, relation);
+        const edge = makeEdge(nodeId, relatedId, relation, record);
         if (edges.has(edge.id)) continue;
         if (!nodes.has(relatedId) || edges.size === MAX_OVERVIEW_EDGES) {
           truncated = true;

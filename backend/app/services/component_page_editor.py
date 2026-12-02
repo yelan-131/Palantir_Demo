@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from uuid import uuid4
 from fastapi import HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.production_errors import coded_error
@@ -12,6 +12,7 @@ from app.core.permissions import get_user_role_ids, allowed_form_fields
 from app.models.relational import ComponentPage, ComponentPageVersion, OrgUnit, UserOrgMembership
 from app.services.records import runtime_fields, change_audit
 from app.services.analytics_data import load_data
+from app.services.design_audit import item_changes, property_changes
 from app.services.component_page_definitions import PageDefinition, analytics_design, bound_host, check_audience, check_host, find_page, published, source_definitions, source_form, validate_draft_sources, validate_publish, widget_source_id
 
 
@@ -48,11 +49,16 @@ async def editor_payload(db, page):
 
 async def save_page_definition(code, body, db, user, *, releasing):
     page = await find_page(db, user, code)
+    previous_revision = page.revision
+    previous_version = page.published_version
     if releasing:
         await validate_publish(db, user, body.definition)
+        previous = await published(db, page)
     else:
         await validate_draft_sources(db, user, body.definition)
-    values = {'draft': body.definition.model_dump(), 'revision': ComponentPage.revision + 1}
+        previous = page.draft
+    definition = body.definition.model_dump()
+    values = {'draft': definition, 'revision': ComponentPage.revision + 1}
     if releasing:
         values['published_version'] = ComponentPage.published_version + 1
     updated = await db.execute(update(ComponentPage).where(ComponentPage.id == page.id,
@@ -62,10 +68,28 @@ async def save_page_definition(code, body, db, user, *, releasing):
     await db.refresh(page)
     if releasing:
         db.add(ComponentPageVersion(tenant_id=page.tenant_id, page_id=page.id, version=page.published_version,
-                                   definition=body.definition.model_dump(), published_by=current_user_id(user)))
-    await change_audit(db, tenant_id=page.tenant_id, user_id=current_user_id(user),
-                       action='publish' if releasing else 'save_draft', resource_type='component_page',
-                       resource_id=page.id, new_values={'revision': page.revision, 'version': page.published_version})
+                                   definition=definition, published_by=current_user_id(user)))
+    previous = previous or {}
+    if previous:
+        try:
+            previous = PageDefinition.model_validate(previous).model_dump()
+        except ValidationError:
+            # Legacy stored drafts must remain repairable by a valid edit.
+            pass
+    if releasing or previous != definition:
+        changes = item_changes(
+            previous.get('widgets'), definition.get('widgets'),
+            kind='component', key='id', label='title', ordered=True,
+        )
+        await change_audit(
+            db, tenant_id=page.tenant_id, user_id=current_user_id(user),
+            action='publish' if releasing else 'save_draft', resource_type='component_page',
+            resource_id=page.id, new_values={
+                'title': body.definition.title, 'revision': page.revision, 'previous_revision': previous_revision,
+                'version': page.published_version, 'previous_version': previous_version, 'changes': changes,
+                'settings': property_changes(previous, definition, ('title', 'style', 'sourceFormId', 'roleIds', 'filterFields')),
+            },
+        )
     await db.commit()
     return await editor_payload(db, page)
 

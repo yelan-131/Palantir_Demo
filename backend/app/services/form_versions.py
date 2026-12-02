@@ -7,8 +7,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.identifiers import assert_safe_identifier
 from app.core.principal import current_tenant_id, current_user_id, ensure_admin
-from app.core.audit import write_audit_log
-from app.services.form_runtime import _latest_form_version
+from app.services.design_audit import snapshot_changes
+from app.services.form_runtime import _latest_form_version, analytics_publication
 from app.services.form_definition import (
     _build_publish_preview,
     _ensure_form_permission,
@@ -16,23 +16,28 @@ from app.services.form_definition import (
     _form_version_payload,
     _permission_payload,
     _promote_snapshot_config,
+    _published_analytics_config,
+    _replace_analytics_config,
     _uid,
 )
 
 
-async def preview_form_publish(form_id: int, db: AsyncSession, user: dict):
+async def preview_form_publish(form_id: int, db: AsyncSession, user: dict, *, source_form_only: bool = False):
     ensure_admin(user)
     from app.models.relational import Form
     tenant_id = current_tenant_id(user)
     form = await db.get(Form, form_id)
     if not form or form.tenant_id != tenant_id:
         raise HTTPException(404, 'Form not found')
-    report, _snapshot = await _build_publish_preview(db, tenant_id, form)
+    report, _snapshot = await _build_publish_preview(db, tenant_id, form, source_form_only=source_form_only)
     return {'data': {'form_id': form_id, **report}}
 
 
-async def _publish_workflow_draft(db, form, workflow_id: int, user: dict, published_at: str, *, expected_version: int | None = None):
-    from app.models.relational import WorkflowBinding, WorkflowDef
+async def _publish_workflow_draft(
+    db, form, workflow_id: int, user: dict, published_at: str, *, expected_version: int | None = None,
+) -> dict:
+    from app.models.relational import WorkflowBinding, WorkflowDef, WorkflowDefVersion
+    from app.services.workflow_audit import changed_workflow_sections, workflow_structure
     from app.services.workflow_definitions import snapshot_definition
     from app.services.workflow_routing import validate_graph
     from app.services.workflow_views import _definition_config
@@ -64,8 +69,20 @@ async def _publish_workflow_draft(db, form, workflow_id: int, user: dict, publis
     for action in actions:
         assert_safe_identifier(action)
 
+    previous_id = meta.get('publishedWorkflowId')
+    previous_version = meta.get('publishedVersion')
+    previous_id = previous_id if type(previous_id) is int else None
+    previous_version = previous_version if type(previous_version) is int else None
+    previous = None
+    if previous_id is not None and previous_version is not None:
+        previous = await db.scalar(select(WorkflowDefVersion).where(
+            WorkflowDefVersion.tenant_id == form.tenant_id,
+            WorkflowDefVersion.workflow_id == previous_id,
+            WorkflowDefVersion.version == previous_version,
+        ))
+    draft_version = int(definition.version or 1)
     definition.status = 'published'
-    definition.version = int(definition.version or 1) + 1
+    definition.version = draft_version + 1
     snapshot_definition(db, definition, published_by=current_user_id(user))
     bindings = (await db.scalars(select(WorkflowBinding).where(
         WorkflowBinding.form_id == form.id, WorkflowBinding.tenant_id == form.tenant_id,
@@ -89,11 +106,25 @@ async def _publish_workflow_draft(db, form, workflow_id: int, user: dict, publis
     form.config = {**config, 'workflowDesigner': {
         **meta, 'publishedWorkflowId': workflow_id, 'publishedVersion': definition.version, 'publishedAt': published_at,
     }}
+    previous_flow = _definition_config(previous)
+    return {
+        'workflow_id': workflow_id,
+        'name': definition.name,
+        'previous_workflow_id': previous_id,
+        'previous_version': previous_version,
+        'draft_version': draft_version,
+        'version': definition.version,
+        'changes': {
+            'before': workflow_structure(previous_flow) if previous is not None else None,
+            'after': workflow_structure(flow),
+            'sections': changed_workflow_sections(previous_flow, flow),
+        },
+    }
 
 
 async def publish_form(form_id: int, db: AsyncSession, user: dict, *,
                        defer_commit: bool = False, workflow_draft_id: int | None = None,
-                       workflow_draft_version: int | None = None):
+                       workflow_draft_version: int | None = None, source_form_only: bool = False):
     ensure_admin(user)
     from app.models.relational import Form, FormVersion
     tenant_id = current_tenant_id(user)
@@ -105,29 +136,49 @@ async def publish_form(form_id: int, db: AsyncSession, user: dict, *,
     await db.refresh(form)
     now = datetime.now()
     published_at = now.isoformat()
+    workflow = None
     async with db.begin_nested():
         if workflow_draft_id is not None:
-            await _publish_workflow_draft(db, form, workflow_draft_id, user, published_at,
-                                          expected_version=workflow_draft_version)
-        report, snapshot = await _build_publish_preview(db, tenant_id, form)
+            workflow = await _publish_workflow_draft(db, form, workflow_draft_id, user, published_at,
+                                                     expected_version=workflow_draft_version)
+        report, snapshot = await _build_publish_preview(db, tenant_id, form, source_form_only=source_form_only)
         if report['blocking_count'] > 0:
             raise HTTPException(409, {'message': 'Publish blocked by incompatible form changes', 'report': report})
-    snapshot = _promote_snapshot_config(snapshot, published_at, report['next_version'])
+    latest = await _latest_form_version(db, tenant_id, form_id)
+    published_analytics = _published_analytics_config(form, latest) if source_form_only else None
+    if published_analytics is not None:
+        analytics_version, analytics_at = (analytics_publication(latest, published_analytics if latest else form.config or {})
+                                           if isinstance(published_analytics.get('analyticsDesign'), dict) else (None, None))
+        report.update(scope='source_form', analytics_published_version=analytics_version, analytics_published_at=analytics_at)
+    snapshot = _promote_snapshot_config(snapshot, published_at, report['next_version'], published_analytics=published_analytics)
     from app.services.designer_permissions import sync_published
     await sync_published(db, form, snapshot['form']['config'])
     from app.models.relational import FormPermission
     snapshot['permissions'] = [_permission_payload(row) for row in (await db.scalars(select(FormPermission).where(FormPermission.tenant_id == tenant_id, FormPermission.form_id == form_id))).all()]
     version = FormVersion(tenant_id=tenant_id, form_id=form.id, version=report['next_version'], status='published', snapshot=snapshot, impact_report=report, published_by=_uid(user), published_at=now)
     form.status = 'published'
-    form.config = (snapshot.get('form') or {}).get('config') or form.config
+    config = snapshot['form']['config']
+    if source_form_only:
+        config = dict(config)
+        _replace_analytics_config(config, form.config or {})
+    form.config = config
     db.add(version)
-    if defer_commit:
-        await db.flush()
-    else:
+    from app.services.records import change_audit
+
+    audit_values = {
+        'form_name': form.name, 'version': version.version, 'previous_version': report['latest_version'],
+        'impact_report': report,
+        'changes': snapshot_changes((latest.snapshot or {}) if latest else {}, snapshot),
+    }
+    if workflow:
+        audit_values['workflow'] = workflow
+    await change_audit(
+        db, tenant_id=tenant_id, user_id=current_user_id(user),
+        action='publish', resource_type='form', resource_id=form_id, new_values=audit_values,
+    )
+    if not defer_commit:
         await db.commit()
     await db.refresh(version)
-    if not defer_commit:
-        await write_audit_log(tenant_id=tenant_id, user_id=current_user_id(user), action='publish', resource_type='form', resource_id=form.id, new_values={'version': version.version, 'impact_report': report})
     return {'data': _form_version_payload(version)}
 
 

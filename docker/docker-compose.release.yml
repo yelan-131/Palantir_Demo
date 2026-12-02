@@ -44,6 +44,7 @@ services:
     environment:
       APP_MODE: production
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1}
       DEMO_AUTH_OPTIONAL: "false"
       SECRET_KEY: ${SECRET_KEY:?SECRET_KEY is required}
       APP_PUBLIC_URL: ${APP_PUBLIC_URL:?APP_PUBLIC_URL is required}

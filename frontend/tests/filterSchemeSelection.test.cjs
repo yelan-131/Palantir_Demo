@@ -238,14 +238,16 @@ function loadBusinessConfigurationEditor() {
   const inspectorTabs = () => null;
   const propertyRow = () => null;
   const inputNumber = () => null;
+  const viewConfig = load('../../utils/viewConfig.ts');
   const filterControls = load('filterControls.ts', {
-    './businessComponents': businessComponents, '@/utils/viewConfig': load('../../utils/viewConfig.ts'),
+    './businessComponents': businessComponents, '@/utils/viewConfig': viewConfig,
   });
   const imports = {
     antd: { Button: 'button', Input: 'input', InputNumber: inputNumber, Select: 'select', Switch: 'input', Tooltip: 'span' },
     '@/components/Icon/ant': { CopyOutlined: 'i', DeleteOutlined: 'i', PlusOutlined: 'i' },
     '@/components/PropertyInspector': { PropertyGroup: 'section', PropertyHelp: 'span', PropertyRow: propertyRow },
     '@/components/PropertyInspector/InspectorTabs': inspectorTabs,
+    '@/utils/viewConfig': viewConfig,
     './businessComponents': businessComponents,
     './filterControls': filterControls,
     './ColumnPicker': columnPicker,
@@ -263,6 +265,26 @@ function loadBusinessConfigurationEditor() {
   }).default;
   return { businessProperties, filterSchemes, toolbar, configurationTabs, columnPicker, inspectorTabs, inputNumber, propertyRow };
 }
+
+test('editing inherited list buttons saves only actions supported by the component toolbar', () => {
+  const { businessProperties, toolbar, propertyRow } = loadBusinessConfigurationEditor();
+  const patches = [];
+  const editToolbar = (view, listSettings) => businessProperties({
+    widget: {...widget, listSettings}, tab: 'toolbar', fields: [], roles: [], disabled: false, view,
+    onChange: patch => patches.push(plain(patch)),
+  });
+  const view = {table: {toolbarActions: ['refresh','settings','export'], rowActions: ['delete']}};
+  const editor = editToolbar(view);
+  const groupsFor = element => plain(element.props.groups);
+  assert.deepEqual(groupsFor(editor)[0].actions, ['refresh','export','delete']);
+  const importSetting = findElement(toolbar.default(editor.props), node => node.type === propertyRow && node.props.label === '导入');
+  importSetting.props.children.props.onChange(true);
+  assert.deepEqual(patches[0].listSettings.toolbarGroups[0].actions, ['refresh','export','delete','import']);
+  assert.deepEqual(groupsFor(editToolbar(view, {toolbarGroups: []})), []);
+  assert.deepEqual(groupsFor(editToolbar(view, {toolbarActions: [], rowActions: []}))[0].actions, []);
+  assert.deepEqual(groupsFor(editToolbar({table: {}}))[0].actions, ['create','refresh','delete']);
+  assert.deepEqual(groupsFor(editToolbar())[0].actions, ['create','refresh','export']);
+});
 
 test('adding a filter scheme selects the new copy in the shared preview', () => {
   const {filterSchemes} = loadBusinessConfigurationEditor();

@@ -5,8 +5,8 @@ import ToolbarGroups, {PropertySubgroup} from './ToolbarGroups';
 import {Alert, Button, Input, InputNumber, Select, Switch} from 'antd';
 import {PropertyGroup, PropertyRow} from '@/components/PropertyInspector';
 import type {PlatformFormField} from '@/services/api';
-import type {ViewConfig} from '@/utils/viewConfig';
-import {APPROVAL_STATUS_FIELD, APPROVAL_STATUS_LABEL, RECORD_METADATA_FIELDS, filterButtonActions, withDefaultRecordMetadata} from './businessComponents';
+import {makeDefaultViewConfig, type ViewConfig} from '@/utils/viewConfig';
+import {APPROVAL_STATUS_FIELD, APPROVAL_STATUS_LABEL, RECORD_METADATA_FIELDS, filterButtonActions, filterListToolbarActions, withDefaultRecordMetadata} from './businessComponents';
 import {sourceFilterConfig, sourceFilterControlLabel, type FilterField} from './filterControls';
 import type {PageWidget} from './model';
 
@@ -82,10 +82,17 @@ export default function BusinessProperties({widget,tab,fields,view,onChange,disa
     </>}
   </PropertySubgroup>;
   if(widget.type!=='record-list')return null;
-  const sourceActions = list.toolbarActions ?? view?.table?.toolbarActions ?? [];
-  const allowsDelete = (list.rowActions ?? view?.table?.rowActions)?.includes('delete');
-  const enabledActions = allowsDelete ? [...new Set([...sourceActions, 'delete'])] : sourceActions;
-  if(tab==='toolbar') return <ToolbarGroups groups={list.toolbarGroups ?? [{id:'default-toolbar',name:'默认权限组',roleIds:[],actions:enabledActions}]} roles={roles} disabled={disabled} onChange={toolbarGroups=>patchList({toolbarGroups})}/>;
+  if(tab==='toolbar') {
+    const sourceActions = Array.isArray(firstSourceTable?.toolbarActions) ? firstSourceTable.toolbarActions
+      : view ? ['create','refresh'] : makeDefaultViewConfig([]).table.toolbarActions;
+    // Legacy published views default to delete when row actions were not configured.
+    const sourceAllowsDelete = Array.isArray(firstSourceTable?.rowActions) ? firstSourceTable.rowActions.includes('delete') : Boolean(view);
+    const inheritsDelete = sourceAllowsDelete && (list.rowActions == null || list.rowActions.includes('delete'));
+    const toolbarActions = list.toolbarActions ?? sourceActions;
+    const actions = filterListToolbarActions(inheritsDelete ? [...toolbarActions, 'delete'] : toolbarActions);
+    return <ToolbarGroups groups={list.toolbarGroups ?? [{id:'default-toolbar',name:'默认权限组',roleIds:[],actions}]}
+      roles={roles} disabled={disabled} onChange={toolbarGroups=>patchList({toolbarGroups})}/>;
+  }
   if(tab==='data')return <>
     <PropertyGroup title="列表筛选">
       <PropertyRow label="启用列表筛选" hint="在表格上方显示查询条件，使用当前列表的业务来源。">
@@ -130,10 +137,31 @@ export default function BusinessProperties({widget,tab,fields,view,onChange,disa
       }}/>
     </PropertyGroup>
   </>;
-  return <><PropertyGroup title="列表交互" hint={<>按钮受业务权限、记录状态与审批规则约束；记录选择仅作用于当前页。</>}>
-    <PropertyRow label="行点击"><Select allowClear value={list.rowClick??undefined} placeholder="沿用来源" options={[{label:'无动作',value:'none'},{label:'打开详情',value:'detail',disabled:!!view?.table?.rowActions&&!view.table.rowActions.includes('detail')&&view.table.rowClickAction!=='detail'},{label:'编辑记录',value:'edit',disabled:!!view?.table?.rowActions&&!view.table.rowActions.includes('edit')&&view.table.rowClickAction!=='edit'}]} onChange={rowClick=>patchList({rowClick})} /></PropertyRow>
-    <PropertyRow label="记录选择"><Select value={list.selection??'none'} options={[{label:'不启用',value:'none'},{label:'单选',value:'single'},{label:'多选',value:'multiple'}]} onChange={selection=>patchList({selection})} /></PropertyRow>
-    <Button size="small" onClick={()=>patchList({rowClick:null,toolbarActions:null,toolbarGroups:null,rowActions:null})}>恢复来源操作配置</Button>
-
-  </PropertyGroup></>;
+  type RowClick = ViewConfig['table']['rowClickAction'];
+  const rowClickLabels: Record<RowClick, string> = {none:'无动作', detail:'打开详情', edit:'编辑记录'};
+  const sourceRowClick = firstSourceTable?.rowClickAction ?? 'detail';
+  const inheritedActionLabel = sourceViews.length > 1 ? '沿用当前来源视图'
+    : sourceViews.length === 1 ? `沿用来源（${rowClickLabels[sourceRowClick]}）` : '沿用来源';
+  const sourceSupports = (action: 'detail' | 'edit') => !sourceViews.length || sourceViews.some(source => {
+    const table = source.table;
+    return !Array.isArray(table?.rowActions) || table.rowActions.includes(action) || (table.rowClickAction ?? 'detail') === action;
+  });
+  const hasActionOverride = list.rowClick != null || list.rowActions != null || list.toolbarActions != null || list.toolbarGroups != null;
+  const rowClickHint = '可在草稿预览中测试打开详情。发布后的编辑操作受来源权限和记录状态约束。';
+  return <PropertyGroup title="列表交互">
+    <PropertyRow label="行点击" hint={sourceViews.length > 1 ? `自定义操作仅在支持该操作的来源视图生效。${rowClickHint}` : rowClickHint}>
+      <Select<RowClick | 'inherit'> disabled={disabled} value={list.rowClick ?? 'inherit'} options={[
+        {label:inheritedActionLabel,value:'inherit'},
+        {label:rowClickLabels.none,value:'none'},
+        {label:rowClickLabels.detail,value:'detail',disabled:!sourceSupports('detail')},
+        {label:rowClickLabels.edit,value:'edit',disabled:!sourceSupports('edit')},
+      ]} onChange={rowClick=>patchList({rowClick:rowClick==='inherit' ? null : rowClick})} />
+    </PropertyRow>
+    <PropertyRow label="记录选择" hint="仅作用于当前页。">
+      <Select disabled={disabled} value={list.selection??'none'} options={[{label:'不启用',value:'none'},{label:'单选',value:'single'},{label:'多选',value:'multiple'}]} onChange={selection=>patchList({selection})} />
+    </PropertyRow>
+    {hasActionOverride&&<Button size="small" disabled={disabled} onClick={()=>patchList({rowClick:null,toolbarActions:null,toolbarGroups:null,rowActions:null})}>
+      恢复来源行与工具栏操作
+    </Button>}
+  </PropertyGroup>;
 }

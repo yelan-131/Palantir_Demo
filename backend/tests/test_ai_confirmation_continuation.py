@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.api import ai_assistant as api
 from app.core import db as db_module
-from app.models.relational import Application, Base, Tenant
+from app.models.relational import Application, AuditLog, Base, Tenant
 from app.services.ai import agent_definition, agent_registry, settings as ai_settings
 from app.services.ai.agent_items import extract_confirmation_payload
 from app.services.ai.agent_runs import AGENT_RUNS
@@ -179,6 +179,11 @@ async def test_confirmation_continues_once_in_the_original_conversation(monkeypa
                 async with factory() as db:
                     application = (await db.scalars(select(Application).where(Application.code == 'inspection'))).one()
                     assert application.status == 'draft'
+                    audit = (await db.scalars(select(AuditLog).where(
+                        AuditLog.resource_type == 'application', AuditLog.resource_id == application.id,
+                        AuditLog.action == 'create',
+                    ))).one()
+                    assert (audit.operation_source, audit.ai_run_id) == ('ai', parent['run_id'])
                 return
             else:
                 response = await client.post(url, json=request)

@@ -27,10 +27,14 @@ router = APIRouter(dependencies=[Depends(require_admin)])
 
 # ── Schemas ───────────────────────────────────────────────
 
+PhoneNumber = Annotated[str, StringConstraints(strip_whitespace=True, max_length=40)]
+
+
 class UserCreate(BaseModel):
     username: str
     display_name: Optional[str] = None
     email: Optional[str] = None
+    phone: PhoneNumber | None = None
     avatar_url: Optional[str] = None
     password: str
     is_admin: bool = False
@@ -43,6 +47,7 @@ class UserCreate(BaseModel):
 class UserUpdate(BaseModel):
     display_name: Optional[str] = None
     email: Optional[str] = None
+    phone: PhoneNumber | None = None
     avatar_url: Optional[str] = None
     is_active: Optional[bool] = None
     is_admin: Optional[bool] = None
@@ -325,7 +330,7 @@ async def list_users(user_ctx: dict = Depends(require_admin)):
             )
             out.append({
                 "id": u.id, "username": u.username, "display_name": u.display_name,
-                "email": u.email, "avatar_url": getattr(u, "avatar_url", None),
+                "email": u.email, "phone": u.phone, "avatar_url": getattr(u, "avatar_url", None),
                 "is_active": u.is_active, "is_admin": u.is_admin,
                 "login_failed_count": getattr(u, "login_failed_count", 0),
                 "locked_until": u.locked_until.isoformat() if getattr(u, "locked_until", None) else None,
@@ -372,6 +377,7 @@ async def create_user(body: UserCreate, user_ctx: dict = Depends(require_admin))
             tenant_id=tenant_id,
             username=body.username, display_name=body.display_name,
             email=body.email.lower() if body.email else None,
+            phone=body.phone or None,
             avatar_url=body.avatar_url,
             hashed_password=_hash_password(body.password),
             is_admin=body.is_admin,
@@ -426,6 +432,8 @@ async def update_user(user_id: int, body: UserUpdate, user_ctx: dict = Depends(r
             user.display_name = body.display_name
         if body.email is not None:
             user.email = body.email
+        if "phone" in body.model_fields_set:
+            user.phone = body.phone or None
         if body.avatar_url is not None:
             user.avatar_url = body.avatar_url
         if body.is_active is not None and body.is_active != user.is_active:
@@ -1112,7 +1120,7 @@ def _audit_form_reference(event: AuditLog) -> tuple[int | None, str | None]:
             return None, None
     elif event.resource_type in {"form", "platform_form"}:
         form_id = _audit_positive_form_id(event.resource_id)
-    elif event.resource_type in {"physical_record", "dynamic_record"}:
+    elif event.resource_type in {"physical_record", "dynamic_record", "workflow_def", "workflow_binding", "workflow_instance"}:
         form_id = None
     else:
         return None, None
@@ -1156,6 +1164,9 @@ def _audit_payload(event: AuditLog, form_context: dict[int, tuple[int | None, st
         "id": event.id,
         "tenant_id": event.tenant_id,
         "user_id": event.user_id,
+        "ip_address": event.ip_address,
+        "operation_source": event.operation_source,
+        "ai_run_id": event.ai_run_id,
         "action": event.action,
         "resource_type": event.resource_type,
         "resource_id": event.resource_id,
@@ -1177,6 +1188,7 @@ async def list_audit_logs(
     end_time: Optional[datetime] = None,
     category: Literal["auth", "access", "configuration", "business", "data", "ai", "other"] | None = None,
     risk: Literal["normal", "high"] | None = None,
+    operation_source: Literal["human", "ai", "system", "import", "sync", "unrecorded"] | None = None,
     group_batches: bool = False,
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
@@ -1199,6 +1211,10 @@ async def list_audit_logs(
             filters.append(event_category == category)
         if risk:
             filters.append(event_risk == risk)
+        if operation_source == "unrecorded":
+            filters.append(AuditLog.operation_source.is_(None))
+        elif operation_source:
+            filters.append(AuditLog.operation_source == operation_source)
         if resource_type:
             filters.append(AuditLog.resource_type == resource_type)
         if action:
@@ -1214,6 +1230,7 @@ async def list_audit_logs(
             matches = [
                 AuditLog.action.ilike(pattern),
                 AuditLog.resource_type.ilike(pattern),
+                AuditLog.ai_run_id.ilike(pattern),
                 AuditLog.old_values.ilike(pattern),
                 AuditLog.new_values.ilike(pattern),
             ]

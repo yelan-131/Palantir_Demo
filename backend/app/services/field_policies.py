@@ -40,6 +40,23 @@ def _dependencies(fields, cache):
     return cache[key]
 
 
+def audit_sensitive_fields(fields):
+    """Exclude restricted fields and their derivatives from durable audit values for every actor."""
+    sensitive = {
+        field.field_name
+        for field in fields
+        if config(field).get('sensitive') or ((config(field).get('rules') or {}).get('masked') or {}).get('enabled')
+    }
+    if not sensitive:
+        return sensitive
+    dependencies = _dependencies(fields, {})
+    while True:
+        derived = {name for name, sources in dependencies.items() if sources & sensitive}
+        if derived <= sensitive:
+            return sensitive
+        sensitive.update(derived)
+
+
 async def presentation(db,user,fields,data,*,cache=None):
     """Return safe display values and executable copy policy, including for admins."""
     cache=cache if cache is not None else {};masked={};result={};out=dict(data)

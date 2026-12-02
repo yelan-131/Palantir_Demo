@@ -8,7 +8,7 @@ from sqlalchemy import select
 from app.api import admin
 from app.api.deps import get_current_user
 from app.core import db as core_db
-from app.models.relational import AuditLog, FormPermission, Role, User
+from app.models.relational import AuditLog, FormPermission, Role, User, WorkflowDef
 from tests.test_record_service import environment, seed
 
 
@@ -68,6 +68,38 @@ async def test_form_permission_crud_audits_changes_only(environment):
         assert json.loads(events[0].new_values) == json.loads(events[1].old_values) == initial
         assert json.loads(events[1].new_values) == json.loads(events[2].old_values) == updated
         assert await check.get(FormPermission, initial["id"]) is None
+
+
+@pytest.mark.asyncio
+async def test_form_workflow_binding_audits_form_and_workflow_changes(environment):
+    db, factory, form, user, client = environment
+    definition = WorkflowDef(tenant_id=1, name="Approval", status="draft")
+    db.add(definition)
+    await db.commit()
+    user["is_admin"] = True
+
+    url = f"/forms/{form.id}/workflow-bindings"
+    response = await client.post(url, json={"workflow_id": definition.id, "trigger_action": "submit"})
+    assert response.status_code == 200, response.text
+    binding_id = response.json()["data"]["id"]
+    url = f"{url}/{binding_id}"
+    update = {"enabled": False, "config": {"private": "not included in the audit"}}
+    assert (await client.put(url, json=update)).status_code == 200
+    assert (await client.put(url, json=update)).status_code == 200
+    assert (await client.delete(url)).status_code == 200
+
+    async with factory() as check:
+        events = (await check.scalars(select(AuditLog).where(
+            AuditLog.resource_type == "workflow_binding",
+        ).order_by(AuditLog.id))).all()
+        assert [(item.action, item.resource_id) for item in events] == [
+            ("create", binding_id), ("update", binding_id), ("delete", binding_id),
+        ]
+        initial = {"form_id": form.id, "workflow_id": definition.id, "trigger_action": "submit", "enabled": True}
+        current = {**initial, "enabled": False}
+        assert json.loads(events[0].new_values) == json.loads(events[1].old_values) == initial
+        assert json.loads(events[1].new_values) == {**current, "config_changed": True}
+        assert json.loads(events[2].old_values) == current
 
 
 @pytest.mark.asyncio

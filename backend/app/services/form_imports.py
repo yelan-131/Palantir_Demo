@@ -13,6 +13,7 @@ from xml.etree.ElementTree import ParseError
 
 from fastapi import HTTPException
 from sqlalchemy import select
+from app.core.audit_context import bind_audit_origin
 from app.core.principal import current_tenant_id, current_user_id
 from app.models.relational import Form, SystemSetting
 from app.services import records
@@ -138,7 +139,9 @@ async def preview(db, user, form_id, filename, content):
 
 async def execute(db,user,form_id,filename,content,mapping,request_key,schema_version):
     from app.services.form_option_sources import read_snapshot
-    async with read_snapshot():return await _execute(db,user,form_id,filename,content,mapping,request_key,schema_version)
+    with bind_audit_origin('import'):
+        async with read_snapshot():
+            return await _execute(db,user,form_id,filename,content,mapping,request_key,schema_version)
 
 
 async def _execute(db, user, form_id, filename, content, mapping, request_key, schema_version):

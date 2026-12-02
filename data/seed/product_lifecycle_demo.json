@@ -1,0 +1,1694 @@
+{
+  "name": "产品全生命周期关系图",
+  "description": "虚构的 EM40 电动执行器试用场景，从商机到退役关闭。主链包含一次已完成的业务流转，工程、供应链及售后记录从相关节点分支。",
+  "main_path": [
+    "plm_lifecycle_opportunity",
+    "plm_lifecycle_quotation",
+    "plm_lifecycle_sales_order",
+    "plm_lifecycle_project",
+    "plm_lifecycle_requirement",
+    "plm_lifecycle_product",
+    "plm_lifecycle_product_revision",
+    "plm_lifecycle_prototype_validation",
+    "plm_lifecycle_process_route",
+    "plm_lifecycle_production_order",
+    "plm_lifecycle_production_batch",
+    "plm_lifecycle_inspection",
+    "plm_lifecycle_delivery",
+    "plm_lifecycle_product_instance",
+    "plm_lifecycle_retirement",
+    "plm_lifecycle_closure"
+  ],
+  "phases": [
+    {
+      "name": "商机与立项",
+      "object_codes": [
+        "plm_lifecycle_opportunity",
+        "plm_lifecycle_quotation",
+        "plm_lifecycle_sales_order",
+        "plm_lifecycle_project"
+      ]
+    },
+    {
+      "name": "需求、研发与验证",
+      "object_codes": [
+        "plm_lifecycle_requirement",
+        "plm_lifecycle_product",
+        "plm_lifecycle_product_revision",
+        "plm_lifecycle_design_change",
+        "plm_lifecycle_bom_line",
+        "plm_lifecycle_prototype_validation"
+      ]
+    },
+    {
+      "name": "采购与生产",
+      "object_codes": [
+        "plm_lifecycle_process_route",
+        "plm_lifecycle_material",
+        "plm_lifecycle_purchase_order",
+        "plm_lifecycle_material_lot",
+        "plm_lifecycle_production_order",
+        "plm_lifecycle_production_batch",
+        "plm_lifecycle_material_issue",
+        "plm_lifecycle_inspection"
+      ]
+    },
+    {
+      "name": "交付与在役",
+      "object_codes": [
+        "plm_lifecycle_delivery",
+        "plm_lifecycle_product_instance",
+        "plm_lifecycle_service_order"
+      ]
+    },
+    {
+      "name": "退役与关闭",
+      "object_codes": [
+        "plm_lifecycle_retirement",
+        "plm_lifecycle_closure"
+      ]
+    }
+  ],
+  "objects": [
+    {
+      "code": "plm_lifecycle_opportunity",
+      "name": "商机",
+      "description": "产品全生命周期示例 · 商机与立项。记录客户场景、预计用量与成交结论，保留最终选用的报价。",
+      "fields": [
+        {
+          "code": "record_no",
+          "label": "商机编号",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "name",
+          "label": "商机名称",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "customer_name",
+          "label": "客户名称",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "opened_on",
+          "label": "登记日期",
+          "type": "date",
+          "required": false
+        },
+        {
+          "code": "stage",
+          "label": "商机阶段",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "estimated_qty",
+          "label": "预计试用数量",
+          "type": "integer",
+          "required": false
+        },
+        {
+          "code": "application",
+          "label": "应用场景",
+          "type": "string",
+          "required": false
+        },
+        {
+          "code": "quotation_no",
+          "label": "选定报价编号",
+          "type": "string",
+          "required": false
+        }
+      ],
+      "records": [
+        {
+          "record_no": "PLM-OPP-01",
+          "name": "EM40 风阀执行器试用商机",
+          "customer_name": "澄湾暖通示范企业",
+          "opened_on": "2021-02-08",
+          "stage": "已赢单",
+          "estimated_qty": 1,
+          "application": "工业风阀自动开闭试用，重点验证限位反馈和人工应急操作。",
+          "quotation_no": "PLM-QT-01"
+        }
+      ]
+    },
+    {
+      "code": "plm_lifecycle_quotation",
+      "name": "报价",
+      "description": "产品全生命周期示例 · 商机与立项。记录批准的商业报价及试用交付范围。",
+      "fields": [
+        {
+          "code": "record_no",
+          "label": "报价编号",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "name",
+          "label": "报价名称",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "quoted_on",
+          "label": "报价日期",
+          "type": "date",
+          "required": false
+        },
+        {
+          "code": "total_yuan",
+          "label": "报价金额（元）",
+          "type": "integer",
+          "required": false
+        },
+        {
+          "code": "scope",
+          "label": "纳入范围",
+          "type": "string",
+          "required": false
+        },
+        {
+          "code": "status",
+          "label": "报价状态",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "sales_order_no",
+          "label": "成交订单编号",
+          "type": "string",
+          "required": false
+        }
+      ],
+      "records": [
+        {
+          "record_no": "PLM-QT-01",
+          "name": "EM40 试用与现场支持报价",
+          "quoted_on": "2021-02-22",
+          "total_yuan": 36800,
+          "scope": "含一台试用设备、安装调试和首年维护支持。",
+          "status": "客户接受",
+          "sales_order_no": "PLM-SO-01"
+        }
+      ]
+    },
+    {
+      "code": "plm_lifecycle_sales_order",
+      "name": "销售订单",
+      "description": "产品全生命周期示例 · 商机与立项。记录客户承诺、交付数量与所启动的产品项目。",
+      "fields": [
+        {
+          "code": "record_no",
+          "label": "销售订单编号",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "name",
+          "label": "销售订单名称",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "ordered_on",
+          "label": "确认日期",
+          "type": "date",
+          "required": false
+        },
+        {
+          "code": "ordered_qty",
+          "label": "订购数量",
+          "type": "integer",
+          "required": false
+        },
+        {
+          "code": "confirmed_total_yuan",
+          "label": "订单金额（元）",
+          "type": "integer",
+          "required": false
+        },
+        {
+          "code": "customer_po",
+          "label": "客户订单号",
+          "type": "string",
+          "required": false,
+          "searchable": true
+        },
+        {
+          "code": "project_no",
+          "label": "立项编号",
+          "type": "string",
+          "required": false
+        }
+      ],
+      "records": [
+        {
+          "record_no": "PLM-SO-01",
+          "name": "EM40 单台试用订单",
+          "ordered_on": "2021-03-15",
+          "ordered_qty": 1,
+          "confirmed_total_yuan": 34600,
+          "customer_po": "CUST-TRIAL-2021-0315",
+          "project_no": "PLM-PROJ-01"
+        }
+      ]
+    },
+    {
+      "code": "plm_lifecycle_project",
+      "name": "产品项目",
+      "description": "产品全生命周期示例 · 商机与立项。承接商机交付目标，管理研发、制造导入和阶段评审。",
+      "fields": [
+        {
+          "code": "record_no",
+          "label": "产品项目编号",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "name",
+          "label": "产品项目名称",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "started_on",
+          "label": "立项日期",
+          "type": "date",
+          "required": false
+        },
+        {
+          "code": "objective",
+          "label": "项目目标",
+          "type": "string",
+          "required": false
+        },
+        {
+          "code": "owner_team",
+          "label": "责任团队",
+          "type": "string",
+          "required": false
+        },
+        {
+          "code": "status",
+          "label": "项目状态",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "requirement_no",
+          "label": "需求基线编号",
+          "type": "string",
+          "required": false
+        }
+      ],
+      "records": [
+        {
+          "record_no": "PLM-PROJ-01",
+          "name": "EM40 紧凑型执行器试用项目",
+          "started_on": "2021-03-25",
+          "objective": "形成可交付产品与可追溯制造记录，完成现场试用。",
+          "owner_team": "机电产品开发组",
+          "status": "已结项",
+          "requirement_no": "PLM-REQ-01"
+        }
+      ]
+    },
+    {
+      "code": "plm_lifecycle_requirement",
+      "name": "产品需求",
+      "description": "产品全生命周期示例 · 需求、研发与验证。把客户场景转为可测试的功能和性能要求，保留验收口径。",
+      "fields": [
+        {
+          "code": "record_no",
+          "label": "产品需求编号",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "name",
+          "label": "产品需求名称",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "approved_on",
+          "label": "批准日期",
+          "type": "date",
+          "required": false
+        },
+        {
+          "code": "baseline",
+          "label": "基线版本",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "rated_torque_nm",
+          "label": "最低额定扭矩（N·m）",
+          "type": "integer",
+          "required": false
+        },
+        {
+          "code": "supply_voltage_v",
+          "label": "供电电压（V）",
+          "type": "integer",
+          "required": false
+        },
+        {
+          "code": "acceptance",
+          "label": "验收准则",
+          "type": "string",
+          "required": false
+        },
+        {
+          "code": "product_no",
+          "label": "承载产品编号",
+          "type": "string",
+          "required": false
+        }
+      ],
+      "records": [
+        {
+          "record_no": "PLM-REQ-01",
+          "name": "EM40 功能与验收需求基线",
+          "approved_on": "2021-04-16",
+          "baseline": "REQ-1.0",
+          "rated_torque_nm": 40,
+          "supply_voltage_v": 24,
+          "acceptance": "额定扭矩达到 40 N·m，开闭限位反馈稳定，具备手动应急操作能力。",
+          "product_no": "PLM-PROD-EM40"
+        }
+      ]
+    },
+    {
+      "code": "plm_lifecycle_product",
+      "name": "产品",
+      "description": "产品全生命周期示例 · 需求、研发与验证。用于识别产品型号及其生命周期状态，版本与单件产品实例各有独立编号。",
+      "fields": [
+        {
+          "code": "record_no",
+          "label": "产品编号",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "name",
+          "label": "产品名称",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "model",
+          "label": "产品型号",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "assigned_on",
+          "label": "产品编码建立日期",
+          "type": "date",
+          "required": false
+        },
+        {
+          "code": "series",
+          "label": "产品系列",
+          "type": "string",
+          "required": false
+        },
+        {
+          "code": "lifecycle_status",
+          "label": "生命周期状态",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "revision_no",
+          "label": "交付版本编号",
+          "type": "string",
+          "required": false
+        }
+      ],
+      "records": [
+        {
+          "record_no": "PLM-PROD-EM40",
+          "name": "EM40 紧凑型电动执行器",
+          "model": "EM40",
+          "assigned_on": "2021-04-28",
+          "series": "紧凑型风阀执行器",
+          "lifecycle_status": "退役归档",
+          "revision_no": "PLM-REV-EM40-B"
+        }
+      ]
+    },
+    {
+      "code": "plm_lifecycle_product_revision",
+      "name": "产品版本",
+      "description": "产品全生命周期示例 · 需求、研发与验证。记录生效的设计版本和发布日，可关联工程BOM、变更和样机验证。",
+      "fields": [
+        {
+          "code": "record_no",
+          "label": "产品版本编号",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "name",
+          "label": "产品版本名称",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "revision",
+          "label": "版本号",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "released_on",
+          "label": "设计发布日",
+          "type": "date",
+          "required": false
+        },
+        {
+          "code": "release_note",
+          "label": "版本说明",
+          "type": "string",
+          "required": false
+        },
+        {
+          "code": "validation_no",
+          "label": "样机验证编号",
+          "type": "string",
+          "required": false
+        },
+        {
+          "code": "change_no",
+          "label": "已纳入设计变更编号",
+          "type": "string",
+          "required": false
+        }
+      ],
+      "records": [
+        {
+          "record_no": "PLM-REV-EM40-B",
+          "name": "EM40 B 版设计",
+          "revision": "B",
+          "released_on": "2021-06-08",
+          "release_note": "限位支架改为双定位结构，沿用 24 V 驱动方案。",
+          "validation_no": "PLM-VAL-01",
+          "change_no": "PLM-ECN-01"
+        }
+      ]
+    },
+    {
+      "code": "plm_lifecycle_design_change",
+      "name": "设计变更",
+      "description": "产品全生命周期示例 · 需求、研发与验证。保存问题来源、变更影响和批准记录，供产品版本追溯。",
+      "fields": [
+        {
+          "code": "record_no",
+          "label": "设计变更编号",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "name",
+          "label": "设计变更名称",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "approved_on",
+          "label": "批准日期",
+          "type": "date",
+          "required": false
+        },
+        {
+          "code": "change_reason",
+          "label": "变更原因",
+          "type": "string",
+          "required": false
+        },
+        {
+          "code": "impact",
+          "label": "影响范围",
+          "type": "string",
+          "required": false
+        },
+        {
+          "code": "decision",
+          "label": "处理结论",
+          "type": "string",
+          "searchable": true
+        }
+      ],
+      "records": [
+        {
+          "record_no": "PLM-ECN-01",
+          "name": "EM40 限位支架定位变更",
+          "approved_on": "2021-05-27",
+          "change_reason": "原样试装时发现限位支架位置重复性不足。",
+          "impact": "调整壳体支架定位结构和装配检验项目，驱动电机不变。",
+          "decision": "批准纳入 B 版"
+        }
+      ]
+    },
+    {
+      "code": "plm_lifecycle_bom_line",
+      "name": "工程BOM明细",
+      "description": "产品全生命周期示例 · 需求、研发与验证。关联产品版本与物料，记录单件产品所需物料用量。",
+      "fields": [
+        {
+          "code": "record_no",
+          "label": "工程BOM明细编号",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "name",
+          "label": "工程BOM明细名称",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "revision_no",
+          "label": "所属产品版本编号",
+          "type": "string"
+        },
+        {
+          "code": "material_no",
+          "label": "物料编号",
+          "type": "string"
+        },
+        {
+          "code": "position",
+          "label": "BOM 行号",
+          "type": "integer"
+        },
+        {
+          "code": "quantity_per_unit",
+          "label": "单件用量",
+          "type": "integer"
+        },
+        {
+          "code": "unit",
+          "label": "单位",
+          "type": "string"
+        }
+      ],
+      "records": [
+        {
+          "record_no": "PLM-BOM-B-010",
+          "name": "EM40 B 版壳体组件用量",
+          "revision_no": "PLM-REV-EM40-B",
+          "material_no": "PLM-MAT-HOUSING",
+          "position": 10,
+          "quantity_per_unit": 1,
+          "unit": "套"
+        },
+        {
+          "record_no": "PLM-BOM-B-020",
+          "name": "EM40 B 版驱动电机用量",
+          "revision_no": "PLM-REV-EM40-B",
+          "material_no": "PLM-MAT-MOTOR",
+          "position": 20,
+          "quantity_per_unit": 1,
+          "unit": "台"
+        }
+      ]
+    },
+    {
+      "code": "plm_lifecycle_prototype_validation",
+      "name": "样机验证",
+      "description": "产品全生命周期示例 · 需求、研发与验证。保留样机试验项目、实测结果和制造导入结论。",
+      "fields": [
+        {
+          "code": "record_no",
+          "label": "样机验证编号",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "name",
+          "label": "样机验证名称",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "verified_on",
+          "label": "验证完成日",
+          "type": "date",
+          "required": false
+        },
+        {
+          "code": "test_scope",
+          "label": "验证内容",
+          "type": "string",
+          "required": false
+        },
+        {
+          "code": "measured_torque_nm",
+          "label": "实测输出扭矩（N·m）",
+          "type": "integer",
+          "required": false
+        },
+        {
+          "code": "decision",
+          "label": "验证结论",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "process_route_no",
+          "label": "导入工艺路线编号",
+          "type": "string",
+          "required": false
+        }
+      ],
+      "records": [
+        {
+          "record_no": "PLM-VAL-01",
+          "name": "EM40 B 版样机验收",
+          "verified_on": "2021-06-25",
+          "test_scope": "扭矩、限位反馈、断电手动操作",
+          "measured_torque_nm": 42,
+          "decision": "通过",
+          "process_route_no": "PLM-ROUTE-01"
+        }
+      ]
+    },
+    {
+      "code": "plm_lifecycle_process_route",
+      "name": "工艺路线",
+      "description": "产品全生命周期示例 · 采购与生产。规定产品的制造工序、过程检验与工装要求。",
+      "fields": [
+        {
+          "code": "record_no",
+          "label": "工艺路线编号",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "name",
+          "label": "工艺路线名称",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "released_on",
+          "label": "工艺发布日期",
+          "type": "date",
+          "required": false
+        },
+        {
+          "code": "process_version",
+          "label": "工艺版本",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "steps",
+          "label": "工序顺序",
+          "type": "string",
+          "required": false
+        },
+        {
+          "code": "control_point",
+          "label": "关键控制点",
+          "type": "string",
+          "required": false
+        },
+        {
+          "code": "production_order_no",
+          "label": "首件工单编号",
+          "type": "string",
+          "required": false
+        }
+      ],
+      "records": [
+        {
+          "record_no": "PLM-ROUTE-01",
+          "name": "EM40 B 版装配和校验工艺",
+          "released_on": "2021-07-02",
+          "process_version": "R1",
+          "steps": "来料核对、组件装配、限位校验、负载检查、标识与包装。",
+          "control_point": "装配后复核限位反馈与序列号。",
+          "production_order_no": "PLM-WO-01"
+        }
+      ]
+    },
+    {
+      "code": "plm_lifecycle_material",
+      "name": "物料",
+      "description": "产品全生命周期示例 · 采购与生产。以独立物料编码管理规格、单位和实际来料批次所对应的采购项。",
+      "fields": [
+        {
+          "code": "record_no",
+          "label": "物料编号",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "name",
+          "label": "物料名称",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "specification",
+          "label": "规格描述",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "unit",
+          "label": "库存单位",
+          "type": "string"
+        },
+        {
+          "code": "material_kind",
+          "label": "物料类别",
+          "type": "string",
+          "searchable": true
+        }
+      ],
+      "records": [
+        {
+          "record_no": "PLM-MAT-HOUSING",
+          "name": "EM40 壳体和支架组件",
+          "specification": "B 版双定位壳体组件",
+          "unit": "套",
+          "material_kind": "结构件"
+        },
+        {
+          "record_no": "PLM-MAT-MOTOR",
+          "name": "EM40 直流驱动电机",
+          "specification": "24 V 驱动组件",
+          "unit": "台",
+          "material_kind": "电气件"
+        }
+      ]
+    },
+    {
+      "code": "plm_lifecycle_purchase_order",
+      "name": "采购订单",
+      "description": "产品全生命周期示例 · 采购与生产。记录单物料采购订单、供应商、数量和约定交期。",
+      "fields": [
+        {
+          "code": "record_no",
+          "label": "采购订单编号",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "name",
+          "label": "采购订单名称",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "material_no",
+          "label": "采购物料编号",
+          "type": "string"
+        },
+        {
+          "code": "supplier_name",
+          "label": "供应商",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "ordered_on",
+          "label": "下单日期",
+          "type": "date",
+          "required": false
+        },
+        {
+          "code": "ordered_qty",
+          "label": "采购数量",
+          "type": "integer",
+          "required": false
+        },
+        {
+          "code": "expected_on",
+          "label": "约定交期",
+          "type": "date",
+          "required": false
+        }
+      ],
+      "records": [
+        {
+          "record_no": "PLM-PO-01",
+          "name": "EM40 壳体组件采购",
+          "material_no": "PLM-MAT-HOUSING",
+          "supplier_name": "示范结构件供应商",
+          "ordered_on": "2021-07-03",
+          "ordered_qty": 2,
+          "expected_on": "2021-07-10"
+        },
+        {
+          "record_no": "PLM-PO-02",
+          "name": "EM40 驱动电机采购",
+          "material_no": "PLM-MAT-MOTOR",
+          "supplier_name": "示范电气件供应商",
+          "ordered_on": "2021-07-03",
+          "ordered_qty": 2,
+          "expected_on": "2021-07-11"
+        }
+      ]
+    },
+    {
+      "code": "plm_lifecycle_material_lot",
+      "name": "来料批次",
+      "description": "产品全生命周期示例 · 采购与生产。给特定来料记录采购来源、供应商批次和来料检验结论。",
+      "fields": [
+        {
+          "code": "record_no",
+          "label": "来料批次编号",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "name",
+          "label": "来料批次名称",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "purchase_order_no",
+          "label": "采购订单编号",
+          "type": "string"
+        },
+        {
+          "code": "material_no",
+          "label": "物料编号",
+          "type": "string"
+        },
+        {
+          "code": "supplier_lot",
+          "label": "供应商批次号",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "received_on",
+          "label": "到货日期",
+          "type": "date",
+          "required": false
+        },
+        {
+          "code": "received_qty",
+          "label": "到货数量",
+          "type": "integer",
+          "required": false
+        },
+        {
+          "code": "incoming_result",
+          "label": "来料检验结论",
+          "type": "string",
+          "required": false,
+          "searchable": true
+        }
+      ],
+      "records": [
+        {
+          "record_no": "PLM-IN-01",
+          "name": "EM40 壳体组件首批来料",
+          "purchase_order_no": "PLM-PO-01",
+          "material_no": "PLM-MAT-HOUSING",
+          "supplier_lot": "HS-B-210709",
+          "received_on": "2021-07-09",
+          "received_qty": 2,
+          "incoming_result": "合格"
+        },
+        {
+          "record_no": "PLM-IN-02",
+          "name": "EM40 电机首批来料",
+          "purchase_order_no": "PLM-PO-02",
+          "material_no": "PLM-MAT-MOTOR",
+          "supplier_lot": "MO-24-210710",
+          "received_on": "2021-07-10",
+          "received_qty": 2,
+          "incoming_result": "合格"
+        }
+      ]
+    },
+    {
+      "code": "plm_lifecycle_production_order",
+      "name": "生产工单",
+      "description": "产品全生命周期示例 · 采购与生产。将已发布工艺落实为工单，记录计划数量与实际生产批次。",
+      "fields": [
+        {
+          "code": "record_no",
+          "label": "生产工单编号",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "name",
+          "label": "生产工单名称",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "issued_on",
+          "label": "工单下达日",
+          "type": "date",
+          "required": false
+        },
+        {
+          "code": "planned_qty",
+          "label": "计划产量",
+          "type": "integer",
+          "required": false
+        },
+        {
+          "code": "line",
+          "label": "产线或工作区",
+          "type": "string",
+          "required": false,
+          "searchable": true
+        },
+        {
+          "code": "status",
+          "label": "工单状态",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "batch_no",
+          "label": "首件批次编号",
+          "type": "string",
+          "required": false
+        }
+      ],
+      "records": [
+        {
+          "record_no": "PLM-WO-01",
+          "name": "EM40 B 版试用件工单",
+          "issued_on": "2021-07-12",
+          "planned_qty": 1,
+          "line": "样机装配工作区",
+          "status": "生产完结",
+          "batch_no": "PLM-LOT-01"
+        }
+      ]
+    },
+    {
+      "code": "plm_lifecycle_production_batch",
+      "name": "生产批次",
+      "description": "产品全生命周期示例 · 采购与生产。保留实际生产批次、数量与放行状态，通过投料记录上溯来料。",
+      "fields": [
+        {
+          "code": "record_no",
+          "label": "生产批次编号",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "name",
+          "label": "生产批次名称",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "produced_on",
+          "label": "生产完成日",
+          "type": "date",
+          "required": false
+        },
+        {
+          "code": "produced_qty",
+          "label": "实产数量",
+          "type": "integer",
+          "required": false
+        },
+        {
+          "code": "serial_no",
+          "label": "产品序列号",
+          "type": "string",
+          "required": false,
+          "searchable": true
+        },
+        {
+          "code": "release_state",
+          "label": "批次放行状态",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "inspection_no",
+          "label": "放行检验编号",
+          "type": "string",
+          "required": false
+        }
+      ],
+      "records": [
+        {
+          "record_no": "PLM-LOT-01",
+          "name": "EM40 首台试用件生产批次",
+          "produced_on": "2021-07-20",
+          "produced_qty": 1,
+          "serial_no": "PLM-SN-EM40-0001",
+          "release_state": "检验合格放行",
+          "inspection_no": "PLM-QC-01"
+        }
+      ]
+    },
+    {
+      "code": "plm_lifecycle_material_issue",
+      "name": "投料记录",
+      "description": "产品全生命周期示例 · 采购与生产。作为关联对象保存每次领料的生产批次、来料批次与数量，支持批次和来料之间多对多追溯。",
+      "fields": [
+        {
+          "code": "record_no",
+          "label": "投料记录编号",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "name",
+          "label": "投料记录名称",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "production_batch_no",
+          "label": "生产批次编号",
+          "type": "string"
+        },
+        {
+          "code": "material_lot_no",
+          "label": "来料批次编号",
+          "type": "string"
+        },
+        {
+          "code": "issued_on",
+          "label": "投料日期",
+          "type": "date",
+          "required": false
+        },
+        {
+          "code": "used_qty",
+          "label": "实际用量",
+          "type": "integer"
+        },
+        {
+          "code": "unit",
+          "label": "单位",
+          "type": "string"
+        }
+      ],
+      "records": [
+        {
+          "record_no": "PLM-ISSUE-01",
+          "name": "EM40 试用批投入壳体组件",
+          "production_batch_no": "PLM-LOT-01",
+          "material_lot_no": "PLM-IN-01",
+          "issued_on": "2021-07-19",
+          "used_qty": 1,
+          "unit": "套"
+        },
+        {
+          "record_no": "PLM-ISSUE-02",
+          "name": "EM40 试用批投入驱动电机",
+          "production_batch_no": "PLM-LOT-01",
+          "material_lot_no": "PLM-IN-02",
+          "issued_on": "2021-07-19",
+          "used_qty": 1,
+          "unit": "台"
+        }
+      ]
+    },
+    {
+      "code": "plm_lifecycle_inspection",
+      "name": "出厂检验",
+      "description": "产品全生命周期示例 · 采购与生产。记录放行批次的关键检验结论和相应交付凭据。",
+      "fields": [
+        {
+          "code": "record_no",
+          "label": "出厂检验编号",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "name",
+          "label": "出厂检验名称",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "inspected_on",
+          "label": "检验日期",
+          "type": "date",
+          "required": false
+        },
+        {
+          "code": "inspected_qty",
+          "label": "检验数量",
+          "type": "integer",
+          "required": false
+        },
+        {
+          "code": "passed_qty",
+          "label": "合格数量",
+          "type": "integer",
+          "required": false
+        },
+        {
+          "code": "disposition",
+          "label": "放行结论",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "delivery_no",
+          "label": "检验所放行交付单编号",
+          "type": "string",
+          "required": false
+        }
+      ],
+      "records": [
+        {
+          "record_no": "PLM-QC-01",
+          "name": "EM40 单台试用产品出厂验收",
+          "inspected_on": "2021-07-21",
+          "inspected_qty": 1,
+          "passed_qty": 1,
+          "disposition": "合格放行",
+          "delivery_no": "PLM-DN-01"
+        }
+      ]
+    },
+    {
+      "code": "plm_lifecycle_delivery",
+      "name": "交付单",
+      "description": "产品全生命周期示例 · 交付与在役。记录交付对象、交付数量、签收以及交付的序列号。",
+      "fields": [
+        {
+          "code": "record_no",
+          "label": "交付单编号",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "name",
+          "label": "交付单名称",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "customer_name",
+          "label": "收货客户",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "delivered_on",
+          "label": "交付日期",
+          "type": "date",
+          "required": false
+        },
+        {
+          "code": "delivered_qty",
+          "label": "交付数量",
+          "type": "integer",
+          "required": false
+        },
+        {
+          "code": "receipt_status",
+          "label": "签收状态",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "product_instance_no",
+          "label": "交付产品实例编号",
+          "type": "string",
+          "required": false
+        }
+      ],
+      "records": [
+        {
+          "record_no": "PLM-DN-01",
+          "name": "EM40 试用设备交付",
+          "customer_name": "澄湾暖通示范企业",
+          "delivered_on": "2021-07-27",
+          "delivered_qty": 1,
+          "receipt_status": "已签收",
+          "product_instance_no": "PLM-SN-EM40-0001"
+        }
+      ]
+    },
+    {
+      "code": "plm_lifecycle_product_instance",
+      "name": "产品实例",
+      "description": "产品全生命周期示例 · 交付与在役。以独立序列号标识一台已交付产品，承载安装、售后和退役履历。",
+      "fields": [
+        {
+          "code": "record_no",
+          "label": "产品实例编号",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "name",
+          "label": "产品实例名称",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "site",
+          "label": "安装位置",
+          "type": "string",
+          "required": false,
+          "searchable": true
+        },
+        {
+          "code": "commissioned_on",
+          "label": "投运日期",
+          "type": "date",
+          "required": false
+        },
+        {
+          "code": "operational_status",
+          "label": "使用状态",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "retirement_no",
+          "label": "退役处置编号",
+          "type": "string",
+          "required": false
+        }
+      ],
+      "records": [
+        {
+          "record_no": "PLM-SN-EM40-0001",
+          "name": "EM40 试用执行器 SN 0001",
+          "site": "示范风阀试用台架",
+          "commissioned_on": "2021-08-05",
+          "operational_status": "已退役",
+          "retirement_no": "PLM-EOL-01"
+        }
+      ]
+    },
+    {
+      "code": "plm_lifecycle_service_order",
+      "name": "售后工单",
+      "description": "产品全生命周期示例 · 交付与在役。用序列号关联已交付产品，保存事件内容和结单日期。",
+      "fields": [
+        {
+          "code": "record_no",
+          "label": "售后工单编号",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "name",
+          "label": "售后工单名称",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "serial_no",
+          "label": "服务产品实例编号",
+          "type": "string"
+        },
+        {
+          "code": "opened_on",
+          "label": "受理日期",
+          "type": "date",
+          "required": false
+        },
+        {
+          "code": "closed_on",
+          "label": "结单日期",
+          "type": "date",
+          "required": false
+        },
+        {
+          "code": "request_type",
+          "label": "服务类别",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "resolution",
+          "label": "处理结果",
+          "type": "string",
+          "required": false
+        }
+      ],
+      "records": [
+        {
+          "record_no": "PLM-SVC-01",
+          "name": "EM40 试用件定期检查",
+          "serial_no": "PLM-SN-EM40-0001",
+          "opened_on": "2023-08-15",
+          "closed_on": "2023-08-17",
+          "request_type": "定期保养",
+          "resolution": "完成外观、限位反馈与手动操作检查，状态正常。"
+        },
+        {
+          "record_no": "PLM-SVC-02",
+          "name": "EM40 开位反馈排查",
+          "serial_no": "PLM-SN-EM40-0001",
+          "opened_on": "2025-04-08",
+          "closed_on": "2025-04-10",
+          "request_type": "故障处理",
+          "resolution": "恢复开位信号并完成开闭复验。"
+        }
+      ]
+    },
+    {
+      "code": "plm_lifecycle_retirement",
+      "name": "退役处置",
+      "description": "产品全生命周期示例 · 退役与关闭。记录停用、回收和处置凭证，并交由生命周期关闭记录核验。",
+      "fields": [
+        {
+          "code": "record_no",
+          "label": "退役处置编号",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "name",
+          "label": "退役处置名称",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "retired_on",
+          "label": "停用日期",
+          "type": "date",
+          "required": false
+        },
+        {
+          "code": "reason",
+          "label": "退役原因",
+          "type": "string",
+          "required": false
+        },
+        {
+          "code": "disposal",
+          "label": "处置方式",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "disposal_receipt",
+          "label": "处置凭证编号",
+          "type": "string",
+          "required": false,
+          "searchable": true
+        },
+        {
+          "code": "recovered_qty",
+          "label": "回收台数",
+          "type": "integer",
+          "required": false
+        },
+        {
+          "code": "closure_no",
+          "label": "生命周期关闭编号",
+          "type": "string",
+          "required": false
+        }
+      ],
+      "records": [
+        {
+          "record_no": "PLM-EOL-01",
+          "name": "EM40 试用执行器退出与回收",
+          "retired_on": "2026-07-15",
+          "reason": "试用项目结束，客户以量产方案替换试用设备。",
+          "disposal": "回收交接，拆解分类并归档凭证",
+          "disposal_receipt": "PLM-CIRC-01",
+          "recovered_qty": 1,
+          "closure_no": "PLM-CLOSE-01"
+        }
+      ]
+    },
+    {
+      "code": "plm_lifecycle_closure",
+      "name": "生命周期关闭",
+      "description": "产品全生命周期示例 · 退役与关闭。记录整条产品链路的最终关闭结论、归档编号和关闭范围。",
+      "fields": [
+        {
+          "code": "record_no",
+          "label": "生命周期关闭编号",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "name",
+          "label": "生命周期关闭名称",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "closed_on",
+          "label": "关闭日期",
+          "type": "date",
+          "required": false
+        },
+        {
+          "code": "closure_status",
+          "label": "关闭状态",
+          "type": "string",
+          "searchable": true
+        },
+        {
+          "code": "scope",
+          "label": "关闭范围",
+          "type": "string",
+          "required": false
+        },
+        {
+          "code": "verified_items",
+          "label": "核验内容",
+          "type": "string",
+          "required": false
+        },
+        {
+          "code": "archive_no",
+          "label": "归档编号",
+          "type": "string",
+          "required": false,
+          "searchable": true
+        }
+      ],
+      "records": [
+        {
+          "record_no": "PLM-CLOSE-01",
+          "name": "EM40 试用型号生命周期关闭",
+          "closed_on": "2026-08-05",
+          "closure_status": "已关闭",
+          "scope": "EM40 B 版试用型号与交付的 1 台执行器。",
+          "verified_items": "交付签收、两张售后工单、单台退役回收以及凭证均已核对。",
+          "archive_no": "PLM-ARC-EM40-01"
+        }
+      ]
+    }
+  ],
+  "relations": [
+    {
+      "code": "plm_lifecycle_opportunity_quotation",
+      "name": "商机选定报价",
+      "source_object_code": "plm_lifecycle_opportunity",
+      "target_object_code": "plm_lifecycle_quotation",
+      "source_field": "quotation_no",
+      "description": "关联本商机最终选用的商业报价。"
+    },
+    {
+      "code": "plm_lifecycle_quotation_sales_order",
+      "name": "报价转为销售订单",
+      "source_object_code": "plm_lifecycle_quotation",
+      "target_object_code": "plm_lifecycle_sales_order",
+      "source_field": "sales_order_no",
+      "description": "追溯该版本报价形成的试用订单。"
+    },
+    {
+      "code": "plm_lifecycle_sales_order_project",
+      "name": "销售订单启动产品项目",
+      "source_object_code": "plm_lifecycle_sales_order",
+      "target_object_code": "plm_lifecycle_project",
+      "source_field": "project_no",
+      "description": "将订单中的交付承诺关联到负责落实的项目。"
+    },
+    {
+      "code": "plm_lifecycle_project_requirement",
+      "name": "项目确认产品需求",
+      "source_object_code": "plm_lifecycle_project",
+      "target_object_code": "plm_lifecycle_requirement",
+      "source_field": "requirement_no",
+      "description": "定位项目采用的产品需求基线。"
+    },
+    {
+      "code": "plm_lifecycle_requirement_product",
+      "name": "需求由产品承载",
+      "source_object_code": "plm_lifecycle_requirement",
+      "target_object_code": "plm_lifecycle_product",
+      "source_field": "product_no",
+      "description": "把需求基线关联到对应产品型号。"
+    },
+    {
+      "code": "plm_lifecycle_product_revision",
+      "name": "产品采用交付版本",
+      "source_object_code": "plm_lifecycle_product",
+      "target_object_code": "plm_lifecycle_product_revision",
+      "source_field": "revision_no",
+      "description": "锁定本生命周期示例的生效交付版本。"
+    },
+    {
+      "code": "plm_lifecycle_revision_validation",
+      "name": "产品版本完成样机验证",
+      "source_object_code": "plm_lifecycle_product_revision",
+      "target_object_code": "plm_lifecycle_prototype_validation",
+      "source_field": "validation_no",
+      "description": "定位该设计版本的样机验证证据。"
+    },
+    {
+      "code": "plm_lifecycle_validation_route",
+      "name": "验证通过导入工艺路线",
+      "source_object_code": "plm_lifecycle_prototype_validation",
+      "target_object_code": "plm_lifecycle_process_route",
+      "source_field": "process_route_no",
+      "description": "关联样机验证通过后发布的生产工艺路线。"
+    },
+    {
+      "code": "plm_lifecycle_route_production_order",
+      "name": "工艺路线下达生产工单",
+      "source_object_code": "plm_lifecycle_process_route",
+      "target_object_code": "plm_lifecycle_production_order",
+      "source_field": "production_order_no",
+      "description": "追溯按该路线启动的首件生产工单。"
+    },
+    {
+      "code": "plm_lifecycle_production_order_batch",
+      "name": "生产工单形成生产批次",
+      "source_object_code": "plm_lifecycle_production_order",
+      "target_object_code": "plm_lifecycle_production_batch",
+      "source_field": "batch_no",
+      "description": "记录首件工单对应的实物生产批次。"
+    },
+    {
+      "code": "plm_lifecycle_batch_inspection",
+      "name": "生产批次接受出厂检验",
+      "source_object_code": "plm_lifecycle_production_batch",
+      "target_object_code": "plm_lifecycle_inspection",
+      "source_field": "inspection_no",
+      "description": "关联批次出厂放行的检验记录。"
+    },
+    {
+      "code": "plm_lifecycle_inspection_delivery",
+      "name": "出厂检验放行交付单",
+      "source_object_code": "plm_lifecycle_inspection",
+      "target_object_code": "plm_lifecycle_delivery",
+      "source_field": "delivery_no",
+      "description": "将合格的放行检验关联到对应交付单。"
+    },
+    {
+      "code": "plm_lifecycle_delivery_instance",
+      "name": "交付单发运产品实例",
+      "source_object_code": "plm_lifecycle_delivery",
+      "target_object_code": "plm_lifecycle_product_instance",
+      "source_field": "product_instance_no",
+      "description": "记录交付单上的序列化产品。"
+    },
+    {
+      "code": "plm_lifecycle_instance_retirement",
+      "name": "产品实例进入退役处置",
+      "source_object_code": "plm_lifecycle_product_instance",
+      "target_object_code": "plm_lifecycle_retirement",
+      "source_field": "retirement_no",
+      "description": "按单件序列号追溯退役、回收与处置。"
+    },
+    {
+      "code": "plm_lifecycle_retirement_closure",
+      "name": "退役处置完成生命周期关闭",
+      "source_object_code": "plm_lifecycle_retirement",
+      "target_object_code": "plm_lifecycle_closure",
+      "source_field": "closure_no",
+      "description": "处置凭证核验完成后，关联正式关闭记录。"
+    },
+    {
+      "code": "plm_lifecycle_revision_design_change",
+      "name": "产品版本纳入设计变更",
+      "source_object_code": "plm_lifecycle_product_revision",
+      "target_object_code": "plm_lifecycle_design_change",
+      "source_field": "change_no",
+      "description": "保留本版本采用的设计变更及审批轨迹。"
+    },
+    {
+      "code": "plm_lifecycle_bom_line_revision",
+      "name": "工程BOM明细归属产品版本",
+      "source_object_code": "plm_lifecycle_bom_line",
+      "target_object_code": "plm_lifecycle_product_revision",
+      "source_field": "revision_no",
+      "description": "同一版本可查询多条已明确用量的工程BOM明细。"
+    },
+    {
+      "code": "plm_lifecycle_bom_line_material",
+      "name": "工程BOM明细指定物料",
+      "source_object_code": "plm_lifecycle_bom_line",
+      "target_object_code": "plm_lifecycle_material",
+      "source_field": "material_no",
+      "description": "从工程BOM明细追到可采购的物料编码。"
+    },
+    {
+      "code": "plm_lifecycle_purchase_order_material",
+      "name": "采购订单采购物料",
+      "source_object_code": "plm_lifecycle_purchase_order",
+      "target_object_code": "plm_lifecycle_material",
+      "source_field": "material_no",
+      "description": "定位采购订单确认的物料，支持回看同一物料的多个订单。"
+    },
+    {
+      "code": "plm_lifecycle_material_lot_purchase_order",
+      "name": "来料批次对应采购订单",
+      "source_object_code": "plm_lifecycle_material_lot",
+      "target_object_code": "plm_lifecycle_purchase_order",
+      "source_field": "purchase_order_no",
+      "description": "核对到货批次的采购订单和供应商来源。"
+    },
+    {
+      "code": "plm_lifecycle_material_lot_material",
+      "name": "来料批次对应物料",
+      "source_object_code": "plm_lifecycle_material_lot",
+      "target_object_code": "plm_lifecycle_material",
+      "source_field": "material_no",
+      "description": "从所收实物批次定位通用物料编码。"
+    },
+    {
+      "code": "plm_lifecycle_material_issue_batch",
+      "name": "投料记录归属生产批次",
+      "source_object_code": "plm_lifecycle_material_issue",
+      "target_object_code": "plm_lifecycle_production_batch",
+      "source_field": "production_batch_no",
+      "description": "反向查询一个生产批次的全部投料记录。"
+    },
+    {
+      "code": "plm_lifecycle_material_issue_lot",
+      "name": "投料记录消耗来料批次",
+      "source_object_code": "plm_lifecycle_material_issue",
+      "target_object_code": "plm_lifecycle_material_lot",
+      "source_field": "material_lot_no",
+      "description": "按实际用量将生产批次追溯到供应商来料批次。"
+    },
+    {
+      "code": "plm_lifecycle_service_order_instance",
+      "name": "售后工单服务产品实例",
+      "source_object_code": "plm_lifecycle_service_order",
+      "target_object_code": "plm_lifecycle_product_instance",
+      "source_field": "serial_no",
+      "description": "从单件序列号反向查询售后受理和处理记录。"
+    }
+  ]
+}

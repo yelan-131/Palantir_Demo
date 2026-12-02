@@ -131,7 +131,7 @@ Neo4j 中同时存在两套互不连通的节点，它们的主键不同。
 
 | 入口 | 组件 | 使用的接口 |
 | --- | --- | --- |
-| 数据中心「对象与关系 → 关系探索」（`/data-center/objects?view=graph`） | `pages/DataCenterWorkspace/RelationshipExplorer` | 从 `/semantic-assets/ontology-objects` 读取模型目录，通过 `/{id}/records` 和 `/{id}/record` 读取关系库中的记录与关系 |
+| 数据中心「对象与关系 → 关系探索」（`/data-center/objects?view=graph`） | `RelationshipTypeExplorer`、`RelationshipExplorer` | 读取已发布对象与关系，调用 `/semantic-assets/ontology-objects/{id}/records/search` 查起点，并用 `/semantic-assets/ontology-records/batch` 展开记录与关系 |
 | 后台“质量影响与时间线”（`/admin/quality-impact`，标注为实验功能） | `pages/QualityImpact` | 先调 `impact-analysis-by-object`，失败时对质量事件再调 `/quality/events/{id}/impact`；选中节点时读取关联知识卡片 |
 | 后台“图谱分析与追溯”（`/admin/graph-tools`） | `pages/BackendSettings` | 影响分析、追溯链、中心度 |
 | 后台“实体时间旅行”（`/admin/entity-timeline`） | `pages/BackendSettings` | `/ontology/timeline/{id}`，图谱不可用时显示错误 |
@@ -141,7 +141,7 @@ Neo4j 中同时存在两套互不连通的节点，它们的主键不同。
 
 空间图使用已发布并绑定业务表单的对象类型。后端按当前租户、表单查看权限、记录范围和字段权限读取数据。连线的匹配值和对象卡片附件也受这些权限约束。这个入口可在 Neo4j 不可用时使用。
 
-默认的「全部」全览有读取上限，最多展示 150 个对象和 320 条记录关系。以单条记录为起点查看一层或两层时，最多展示 60 个对象和 120 条记录关系。达到上限或部分读取失败时，界面会提示当前结果不完整。节点距离反映当前可比较属性的相似度，记录关系以实线展示，候选关系以虚线展示。查看和编辑步骤见[演示走查](../../guides/demo-walkthrough.md#51-查看和核对对象关系)。
+条件查询以最多 30 条匹配记录为起点，最多读取 150 条记录、320 条记录关系，并按对象类型汇总。记录图也默认按类型汇总，可从侧栏选择实际记录或切换到逐条记录视图。「全部」有相同的记录和连线上限，单条记录起点模式最多展示 60 条记录和 120 条连线。达到上限或部分读取失败时，界面会提示结果不完整。管理员可在记录图建立或删除显式关联，系统按双方记录身份存储关联，同一对记录的手工关联和字段匹配会合并展示。查看和编辑步骤见[演示走查](../../guides/demo-walkthrough.md#51-查看和核对对象关系)。
 
 ## 9. 边界与未实现
 

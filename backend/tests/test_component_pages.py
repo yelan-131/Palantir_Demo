@@ -1,5 +1,6 @@
 """Independent page publication must preserve record, tenant and approval boundaries."""
 import copy
+import json
 
 import pytest
 import pytest_asyncio
@@ -9,7 +10,7 @@ from sqlalchemy import select
 from tests.test_record_service import environment, seed
 from app.api import component_pages
 from app.core.request_diagnostics import install_request_diagnostics
-from app.models.relational import ComponentPageVersion, FormPermission, RolePermission
+from app.models.relational import AuditLog, ComponentPageVersion, FormPermission, RolePermission
 from app.services.component_page_definitions import ListSettings
 
 
@@ -146,6 +147,37 @@ async def test_page_drafts_do_not_publish_business_or_page_changes(pages_environ
 
 
 @pytest.mark.asyncio
+async def test_page_draft_and_publication_report_their_own_widget_changes(pages_environment):
+    db, _, user, client = pages_environment
+    page = await create_publish(client, user)
+    code = page['code']
+    updated = copy.deepcopy(page['definition'])
+    widget = updated['widgets'][0]
+    widget['title'] = '已修改的计数'
+    revised = await client.put(
+        f'/pages/{code}/draft', json={'definition': updated, 'expectedRevision': page['revision']},
+    )
+    assert revised.status_code == 200, revised.text
+    same = await client.put(
+        f'/pages/{code}/draft', json={'definition': updated, 'expectedRevision': revised.json()['revision']},
+    )
+    assert same.status_code == 200, same.text
+    release = await client.post(
+        f'/pages/{code}/publish', json={'definition': updated, 'expectedRevision': same.json()['revision']},
+    )
+    assert release.status_code == 200, release.text
+    events = (await db.scalars(select(AuditLog).where(
+        AuditLog.resource_type == 'component_page', AuditLog.action.in_(['save_draft', 'publish']),
+    ).order_by(AuditLog.id))).all()
+    assert [event.action for event in events] == ['publish', 'save_draft', 'publish']
+    draft, release = (json.loads(event.new_values) for event in events[1:])
+    change = {'kind': 'component', 'action': 'update', 'label': '已修改的计数', 'key': 'total', 'properties': ['title']}
+    assert draft['changes'] == release['changes'] == [change]
+    assert draft['version'] == release['previous_version'] == page['publishedVersion']
+    assert release['version'] == page['publishedVersion'] + 1
+
+
+@pytest.mark.asyncio
 async def test_filters_aggregate_all_authorized_records_and_reflect_writes(pages_environment):
     db, _, user, client = pages_environment
     await seed(db, 'A'); await seed(db, 'B')
@@ -275,7 +307,6 @@ async def test_page_record_create_edit_submit_and_approval_share_the_existing_fl
     db, _, user, client = pages_environment
     monkeypatch.setattr(forms, 'write_audit_log', AsyncMock())
     monkeypatch.setattr(form_admin, 'write_audit_log', AsyncMock())
-    monkeypatch.setattr(workflow, 'write_audit_log', AsyncMock())
     await save_approval_settings(db, 1, 1, 1, {'enabled': True,
         'stages': [{'name': 'Review', 'approver_ids': [2], 'approval_mode': 'single'}]})
     await db.commit()

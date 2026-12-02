@@ -51,7 +51,6 @@ async def isolated_flow(tmp_path, monkeypatch, storage='dynamic', stages=None):
             app.dependency_overrides[get_db] = database
             monkeypatch.setattr(forms, 'write_audit_log', AsyncMock())
             monkeypatch.setattr(form_admin, 'write_audit_log', AsyncMock())
-            monkeypatch.setattr(workflow, 'write_audit_log', AsyncMock())
             monkeypatch.setattr(notifications, '_try_db', execute_in_fixture)
             async with AsyncClient(transport=ASGITransport(app=app), base_url='http://test') as client:
                 yield db, actor, client

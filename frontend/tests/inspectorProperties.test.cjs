@@ -3,13 +3,18 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');const path=require('node:path');const vm=require('node:vm');const ts=require('typescript');
 const React=require('react');const {renderToStaticMarkup}=require('react-dom/server');
 function load(relative,resolve=require){const exports={};vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname,relative),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX,esModuleInterop:true}}).outputText,{exports,require:resolve});return exports;}
-const {inspectorTabs}=load('../src/pages/ComponentPages/inspectorCapabilities.ts');
-const keys=(type,business,open)=>Array.from(inspectorTabs(type,business,open),tab=>tab.key);
+const {inspectorTabs,defaultInspectorTab}=load('../src/pages/ComponentPages/inspectorCapabilities.ts');
+const keys=(type,sourceAvailable,open)=>Array.from(inspectorTabs(type,sourceAvailable,open),tab=>tab.key);
 test('component tabs expose editing capabilities rather than irrelevant disabled entries',()=>{
  for(const type of ['metric','chart','record-filter'])assert.deepEqual(keys(type,true),['basic','data']);
  assert.deepEqual(keys('record-list',true),['basic','data','form','flow']);
+ assert.deepEqual(Array.from(inspectorTabs('record-list',true),tab=>tab.label),['基本','列表','录入','流程']);
  assert.deepEqual(keys('record-list',true,true),['basic','data','form','flow']);
  assert.deepEqual(keys('record-list',false),['basic','data']);
+ assert.equal(defaultInspectorTab('record-list'),'data');
+ assert.equal(inspectorTabs('record-list',false)[1].label,'列表');
+ assert.equal(defaultInspectorTab('metric'),'basic');
+ assert.equal(inspectorTabs('metric',false)[1].label,'数据');
  assert.deepEqual(keys('workspace',true),['basic']);
 });
 test('context-menu source editing retains source tabs so users can switch and exit',()=>{
@@ -131,7 +136,7 @@ test('the add panel offers registered components in order and applies workspace 
  const added = [];
  const buttons = workspace => collect(Inspector({
   panel:'add', tab:'basic', workspace, definition:{filterFields:[],roleIds:[],widgets:[]},
-  fields:[], forms:[], roles:[], disabled:false, sourceOpen:false, sourceIsBusiness:false,
+  fields:[], forms:[], roles:[], disabled:false, sourceOpen:false, sourceAvailable:false,
   onAdd:type=>added.push(type),
  })).filter(node=>node.type==='button'&&node.props['aria-label']?.startsWith('添加'));
  assert.deepEqual(buttons(false).map(node=>node.props['aria-label']), ['添加业务列表','添加指标卡','添加分组图表','添加联动筛选']);
@@ -141,10 +146,10 @@ test('the add panel offers registered components in order and applies workspace 
  assert.deepEqual(added, ['workspace']);
 });
 
-function widgetProperties(widget, {tab='basic', neighbors=[], sourceFormId=1, publishedSource, forms=[], onChange, metricTrial}={}) {
+function widgetProperties(widget, {tab='basic', neighbors=[], sourceFormId=1, filterFields=[], publishedSource, forms=[], onChange, metricTrial, onPanel, onConfigureListFilter}={}) {
  const tree = Inspector({
-  panel:'widget', tab, selected:widget.id, definition:{sourceFormId,filterFields:[],roleIds:[],widgets:[widget,...neighbors]},
-  fields:[], forms, roles:[], disabled:false, sourceOpen:false, sourceIsBusiness:false, publishedSource, onChange, metricTrial,
+  panel:'widget', tab, selected:widget.id, definition:{sourceFormId,filterFields,roleIds:[],widgets:[widget,...neighbors]},
+  fields:[], forms, roles:[], disabled:false, sourceOpen:false, sourceAvailable:false, publishedSource, onChange, metricTrial, onPanel, onConfigureListFilter,
  });
  const properties = collect(tree);
  const editor = properties.find(node=>node.type===metricEditor);
@@ -154,12 +159,27 @@ function widgetProperties(widget, {tab='basic', neighbors=[], sourceFormId=1, pu
 function pageProperties(definition, overrides={}) {
  return collect(Inspector({
   panel:'style', tab:'basic', definition,
-  fields:[], forms:[], roles:[], disabled:false, sourceOpen:false, sourceIsBusiness:false,
+  fields:[], forms:[], roles:[], disabled:false, sourceOpen:false, sourceAvailable:false,
   ...overrides,
  }));
 }
 
 const pageTabs = properties => properties.find(node => node.props['aria-label'] === '页面设置分类').props;
+
+test('list properties link to same-source canvas filters independently of the inline filter toggle', () => {
+ const list = {id:'list',type:'record-list',showFilters:false};
+ const filter = {id:'filter',type:'record-filter',title:'班次筛选',targetWidgetIds:['list']};
+ const otherSource = {...filter,id:'other',title:'其他来源',dataBinding:{formId:2}};
+ const drilldown = {id:'chart',type:'chart',title:'查看明细',dimension:'shift',interaction:'drilldown',targetWidgetIds:['list']};
+ const calls = [];
+ const properties = widgetProperties(list,{tab:'data',neighbors:[filter,otherSource,drilldown],filterFields:['shift'],
+  onPanel:panel=>calls.push(panel),onConfigureListFilter:item=>calls.push(item.id)});
+ const links = collect(properties.find(node=>node.props.label==='筛选联动'))
+  .filter(node=>node.props.type==='link');
+ assert.deepEqual(links.map(node=>node.props.children),['全局筛选','班次筛选']);
+ links.forEach(node=>node.props.onClick());
+ assert.deepEqual(calls,['filters','filter']);
+});
 
 test('a shared filter edits its fields and only offers same-source query targets', () => {
  const updates = [];

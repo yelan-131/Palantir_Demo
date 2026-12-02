@@ -6,6 +6,7 @@ from typing import AsyncIterator, Optional
 
 from fastapi import Cookie, Depends, Header, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
 
 from app.core.db import db_session
 from app.core.logging import get_logger
@@ -61,7 +62,8 @@ async def get_current_user(
     # legacy bearer tokens too, including tokens without a session id.
     from app.models.relational import User, Tenant
     async with db_session() as db:
-        account = await db.get(User, payload.get("uid")) if type(payload.get("uid")) is int else None
+        user_id = payload.get("uid")
+        account = await db.get(User, user_id, options=(defer(User.avatar_url),)) if type(user_id) is int else None
         if not account or not account.is_active or account.tenant_id != payload.get("tenant_id"):
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Account disabled or unavailable")
         tenant = await db.get(Tenant, account.tenant_id)

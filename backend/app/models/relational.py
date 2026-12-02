@@ -19,6 +19,8 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
+from app.core.audit_context import current_audit_ip_address, current_audit_run_id, current_audit_source
+
 
 class Base(DeclarativeBase):
     pass
@@ -1019,7 +1021,8 @@ class User(TimestampMixin, Base):
     username: Mapped[str] = mapped_column(String(100))
     display_name: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
     email: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
-    avatar_url: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
+    phone: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    avatar_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     hashed_password: Mapped[str] = mapped_column(String(500))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -1286,11 +1289,17 @@ class Rule(Base):
 
 class AuditLog(Base):
     __tablename__ = "audit_logs"
-    __table_args__ = (Index("ix_audit_logs_tenant_parent", "tenant_id", "parent_event_id"),)
+    __table_args__ = (
+        Index("ix_audit_logs_tenant_parent", "tenant_id", "parent_event_id"),
+        Index("ix_audit_logs_tenant_source", "tenant_id", "operation_source"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     tenant_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, index=True)
     user_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    ip_address: Mapped[Optional[str]] = mapped_column(String(45), nullable=True, default=current_audit_ip_address)
+    operation_source: Mapped[Optional[str]] = mapped_column(String(16), nullable=True, default=current_audit_source)
+    ai_run_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True, default=current_audit_run_id)
     action: Mapped[str] = mapped_column(String(50))
     resource_type: Mapped[str] = mapped_column(String(100))
     resource_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
@@ -1558,6 +1567,34 @@ class OntologyRelationRule(TimestampMixin, Base):
     relation: Mapped["OntologyRelation"] = relationship(back_populates="rules")
     source_field: Mapped[Optional["OntologyField"]] = relationship(foreign_keys=[source_field_id], lazy="selectin")
     target_field: Mapped[Optional["OntologyField"]] = relationship(foreign_keys=[target_field_id], lazy="selectin")
+
+
+class OntologyRecordLink(TimestampMixin, Base):
+    """An explicit link between two records of a published relation."""
+
+    __tablename__ = "ontology_links"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id", "relation_id",
+            "source_form_id", "source_record_id", "source_created_at",
+            "target_form_id", "target_record_id", "target_created_at",
+            name="uq_ontology_links_endpoints",
+        ),
+        Index("ix_ontology_links_tenant_source", "tenant_id", "source_form_id", "source_record_id"),
+        Index("ix_ontology_links_tenant_target", "tenant_id", "target_form_id", "target_record_id"),
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"))
+    relation_id: Mapped[int] = mapped_column(ForeignKey("ontology_relations.id", ondelete="CASCADE"))
+    source_form_id: Mapped[int] = mapped_column(ForeignKey("forms.id", ondelete="CASCADE"))
+    source_record_id: Mapped[int] = mapped_column(Integer)
+    source_created_at: Mapped[str] = mapped_column(String(64))
+    target_form_id: Mapped[int] = mapped_column(ForeignKey("forms.id", ondelete="CASCADE"))
+    target_record_id: Mapped[int] = mapped_column(Integer)
+    target_created_at: Mapped[str] = mapped_column(String(64))
+    created_by: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
 
 
 class OntologyMapping(TimestampMixin, Base):

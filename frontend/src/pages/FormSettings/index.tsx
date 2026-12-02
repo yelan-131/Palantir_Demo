@@ -97,6 +97,7 @@ export interface FormSettingsPageProps {
   requestExitRef?:React.MutableRefObject<(()=>void)|null>;
   embeddedDraftGuard?: EmbeddedDraftGuard;
   formId: string;
+  editSourceForm?: boolean;
   initialTab?: DesignerTab;
   requestedTab?: SourceDesignerTab;
   onTabChange?: (tab: SourceDesignerTab) => void;
@@ -104,7 +105,7 @@ export interface FormSettingsPageProps {
   onPublished?: () => void;
 }
 
-export default function FormSettingsPage({ formId, initialTab = 'form', requestedTab, onTabChange, onExit, onPublished, workspaceTargets, requestExitRef, embeddedDraftGuard }: FormSettingsPageProps) {
+export default function FormSettingsPage({ formId, editSourceForm = false, initialTab = 'form', requestedTab, onTabChange, onExit, onPublished, workspaceTargets, requestExitRef, embeddedDraftGuard }: FormSettingsPageProps) {
   const navigate = useNavigate();
   const location = useLocation();
   const permissionOnly = initialTab === 'permission';
@@ -139,21 +140,24 @@ export default function FormSettingsPage({ formId, initialTab = 'form', requeste
     name?: string;
     code?: string;
   }>>({});
+  const sourceKind = databaseMetaByForm[staticBaseConfig.id]?.kind || staticBaseConfig.kind;
+  const editsAnalysisSourceForm = editSourceForm && sourceKind === 'analysis';
   const baseConfig = useMemo<DesignerConfig>(() => {
     const databaseFields = databaseFieldsByForm[staticBaseConfig.id];
     const databaseMeta = databaseMetaByForm[staticBaseConfig.id];
-    if (!databaseFields && !databaseMeta) return staticBaseConfig;
+    if (!databaseFields && !databaseMeta && !editsAnalysisSourceForm) return staticBaseConfig;
     return {
       ...staticBaseConfig,
       id: databaseMeta?.code || staticBaseConfig.id,
       name: databaseMeta?.name || staticBaseConfig.name,
       createTitle: databaseMeta?.name ? `新增${databaseMeta.name}` : staticBaseConfig.createTitle,
-      kind: databaseMeta?.kind || staticBaseConfig.kind,
+      kind: editsAnalysisSourceForm ? 'business' : sourceKind,
       fields: databaseFields ?? staticBaseConfig.fields,
       dataSource: databaseMeta?.dataSource || staticBaseConfig.dataSource,
       description: databaseMeta?.description || staticBaseConfig.description,
     };
-  }, [databaseFieldsByForm, databaseMetaByForm, staticBaseConfig]);
+  }, [databaseFieldsByForm, databaseMetaByForm, editsAnalysisSourceForm, sourceKind, staticBaseConfig]);
+  const isAnalysisDesigner = baseConfig.kind === 'analysis';
   useShellPageTitle(permissionOnly ? `${baseConfig.name} · 权限管理` : `${baseConfig.name}配置`, Boolean(aiFormDraft) || permissionOnly);
   const [activeTab, setActiveTab] = useState<DesignerTab>(initialTab);
   const [componentPanel, setComponentPanel] = useState<ComponentPanel>('fieldTypes');
@@ -213,9 +217,10 @@ export default function FormSettingsPage({ formId, initialTab = 'form', requeste
     draft: EncodingSegment;
   }>(() => ({ open: false, draft: makeEncodingSegment('fixed', baseConfig.fields) }));
   const [professionalFlowConfig, setProfessionalFlowConfig] = useState<FlowDesignerConfig>(() => makeProfessionalFlowConfig(baseConfig));
+  const workflowEdit = useRef<FlowDesignerConfig>();
   const [platformForm, setPlatformForm] = useState<PlatformForm | null>(null);
   const viewConfigMeta = getViewConfigMeta(platformForm);
-  useEffect(()=>{if(!previewOpen||baseConfig.kind==='analysis'||!platformForm?.id)return;const epoch=++previewEpoch.current;let active=true;const timer=setTimeout(()=>{previewDesignerRules(platformForm.id,layoutControls,previewValues).then(response=>{if(!active||epoch!==previewEpoch.current)return;const result=response.data?.data;setPreviewStates(result?.states||{});previewForm.setFieldsValue(result?.data||{});setPreviewRuleError('');}).catch((error)=>{if(active)setPreviewRuleError(error?.response?.data?.detail || '规则预览失败，请检查条件配置或网络连接。');});},250);return()=>{active=false;clearTimeout(timer);};},[previewOpen,platformForm?.id,layoutControls,previewValues,previewForm]);
+  useEffect(()=>{if(!previewOpen||isAnalysisDesigner||!platformForm?.id)return;const epoch=++previewEpoch.current;let active=true;const timer=setTimeout(()=>{previewDesignerRules(platformForm.id,layoutControls,previewValues).then(response=>{if(!active||epoch!==previewEpoch.current)return;const result=response.data?.data;setPreviewStates(result?.states||{});previewForm.setFieldsValue(result?.data||{});setPreviewRuleError('');}).catch((error)=>{if(active)setPreviewRuleError(error?.response?.data?.detail || '规则预览失败，请检查条件配置或网络连接。');});},250);return()=>{active=false;clearTimeout(timer);};},[previewOpen,isAnalysisDesigner,platformForm?.id,layoutControls,previewValues,previewForm]);
 
   const [formPermissionRows, setFormPermissionRows] = useState<FormPermissionRow[]>([]);
   const [isResolvingPlatformConfig, setResolvingPlatformConfig] = useState(Boolean(formId));
@@ -340,7 +345,6 @@ export default function FormSettingsPage({ formId, initialTab = 'form', requeste
     scaleX: number;
     scaleY: number;
   } | null>(null);
-  const isAnalysisDesigner = baseConfig.kind === 'analysis';
   const isNoLeftTab = activeTab !== 'form';
 
   // External tab navigation changes only the visible panel, never reinitializes drafts.
@@ -413,6 +417,7 @@ export default function FormSettingsPage({ formId, initialTab = 'form', requeste
     setCanvasDragActive(false);
     setFieldDefaultValueDrafts({});
     setRuleModal(null);
+    workflowEdit.current = undefined;
     setProfessionalFlowConfig(makeProfessionalFlowConfig(baseConfig));
     setPlatformForm((current) => {
       if (!current) return null;
@@ -1117,6 +1122,7 @@ export default function FormSettingsPage({ formId, initialTab = 'form', requeste
   };
 
   const persistDesignerDraft = async () => {
+    const stagedWorkflow = workflowEdit.current;
     if (aiFormDraft && !platformForm) {
       const response = await createPlatformForm({
         name: baseConfig.name,
@@ -1152,16 +1158,17 @@ export default function FormSettingsPage({ formId, initialTab = 'form', requeste
     const form = await ensurePlatformForm();
     await syncFieldDefaultValues(form);
     const formWithView = await updateFormViewConfig(form, storedViewConfig, 'draft');
-    let updatedForm: PlatformForm;
+    let updatedForm = formWithView;
     if (isAnalysisDesigner) {
       updatedForm = await updateFormAnalyticsDesign(formWithView, analyticsDesign, 'draft');
-    } else {
+    } else if (!editsAnalysisSourceForm || stagedWorkflow) {
       const meta = getWorkflowDesignerMeta(formWithView);
       const saved = await saveWorkflowDefinition('draft', formWithView, meta.draftWorkflowId === meta.publishedWorkflowId ? undefined : meta.draftWorkflowId);
       updatedForm = await updateFormWorkflowMeta(formWithView, { ...meta, draftWorkflowId: saved.id });
     }
     lastSavedForm.current = updatedForm;
-    setHasUnsavedChanges(false);
+    if (workflowEdit.current === stagedWorkflow) workflowEdit.current = undefined;
+    setHasUnsavedChanges(Boolean(workflowEdit.current));
     return updatedForm;
   };
 
@@ -1238,8 +1245,10 @@ export default function FormSettingsPage({ formId, initialTab = 'form', requeste
     setPersistingFlow(true);
     try {
       const draft = await persistDesignerDraft();
-      const workflowDraftId = isAnalysisDesigner ? undefined : getWorkflowDesignerMeta(draft).draftWorkflowId;
-      const response = await publishPlatformForm(draft.id, workflowDraftId);
+      const workflow = getWorkflowDesignerMeta(draft);
+      const shouldPublishWorkflow = !isAnalysisDesigner && (!editsAnalysisSourceForm || workflow.draftWorkflowId !== workflow.publishedWorkflowId);
+      const workflowDraftId = shouldPublishWorkflow ? workflow.draftWorkflowId : undefined;
+      const response = await publishPlatformForm(draft.id, workflowDraftId, {sourceFormOnly: editsAnalysisSourceForm});
       const published = response.data.data;
       const config = (published.snapshot?.form as { config?: PlatformForm['config'] } | undefined)?.config;
       const refreshed = await getPlatformForm(draft.id, { schema: 'draft', scope: 'designer' }).catch(error => {
@@ -2465,8 +2474,10 @@ export default function FormSettingsPage({ formId, initialTab = 'form', requeste
               roles={permissionRoles}
               roleOptions={identityRoleRecords.map((role) => ({ value: role.name, label: role.label }))}
               users={identityUsers.map((user) => ({ value: String(user.id), label: user.label }))}
-              onChange={(nextConfig) => {
+              onChange={(nextConfig, change) => {
                 setProfessionalFlowConfig(nextConfig);
+                if (editSourceForm && change?.automatic) return;
+                workflowEdit.current = nextConfig;
                 setHasAssociatedFlow(true);
                 markUnsaved();
               }}

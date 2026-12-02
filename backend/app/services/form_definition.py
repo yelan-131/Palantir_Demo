@@ -425,7 +425,32 @@ async def _form_snapshot(db: AsyncSession, tenant_id: int, form) -> dict:
     }
 
 
-def _promote_snapshot_config(snapshot: dict, published_at: str, version: int) -> dict:
+_ANALYTICS_CONFIG_KEYS = ('analyticsDesign', 'analyticsDesignDraft', 'analyticsDesignMeta')
+
+
+def _replace_analytics_config(config: dict, source: dict) -> None:
+    for key in _ANALYTICS_CONFIG_KEYS:
+        if key in source:
+            config[key] = copy.deepcopy(source[key])
+        else:
+            config.pop(key, None)
+
+
+def _published_analytics_config(form, latest) -> dict:
+    if latest is not None:
+        return ((latest.snapshot or {}).get('form') or {}).get('config') or {}
+
+    config = form.config or {}
+    published = {key: config[key] for key in ('analyticsDesign', 'analyticsDesignMeta') if key in config}
+    if isinstance(published.get('analyticsDesignMeta'), dict):
+        meta = {key: value for key, value in published['analyticsDesignMeta'].items() if not key.startswith('draft')}
+        if meta.get('status') == 'draft':
+            meta.pop('status')
+        published['analyticsDesignMeta'] = meta
+    return published
+
+
+def _promote_snapshot_config(snapshot: dict, published_at: str, version: int, *, published_analytics: dict | None = None) -> dict:
     promoted = {**snapshot}
     form_payload = {**(promoted.get("form") or {})}
     config = {**(form_payload.get("config") or {})}
@@ -434,7 +459,9 @@ def _promote_snapshot_config(snapshot: dict, published_at: str, version: int) ->
         config["viewConfig"] = draft_view
     if isinstance(config.get('permissionDesignDraft'),dict):config['permissionDesign']=copy.deepcopy(config['permissionDesignDraft'])
     draft_analytics = config.get("analyticsDesignDraft")
-    if draft_analytics is not None:
+    if published_analytics is not None:
+        _replace_analytics_config(config, published_analytics)
+    elif draft_analytics is not None:
         config["analyticsDesign"] = draft_analytics
         analytics_meta = {**(config.get("analyticsDesignMeta") or {})}
         analytics_meta.update(publishedVersion=version, publishedAt=published_at, status="published")
@@ -541,7 +568,7 @@ def _publish_impact_report(latest_version, next_version: int, draft_snapshot: di
     }
 
 
-async def _build_publish_preview(db:AsyncSession,tenant_id:int,form)->tuple[dict,dict]:
+async def _build_publish_preview(db:AsyncSession,tenant_id:int,form,*,source_form_only:bool=False)->tuple[dict,dict]:
     from app.services.form_option_sources import read_snapshot
     # ALTER TABLE on another pooled connection invalidates asyncpg's cached
     # SELECT * result shape. A savepoint lets us retry that read-only preview
@@ -554,13 +581,13 @@ async def _build_publish_preview(db:AsyncSession,tenant_id:int,form)->tuple[dict
                 # snapshot serialization instead of triggering async lazy IO.
                 await db.refresh(form)
                 async with read_snapshot():
-                    return await _build_publish_preview_inner(db, tenant_id, form)
+                    return await _build_publish_preview_inner(db, tenant_id, form, source_form_only=source_form_only)
         except DBAPIError as exc:
             if attempt or getattr(exc.orig, 'sqlstate', None) != '0A000' or 'cached' not in str(exc.orig).lower():
                 raise
 
 
-async def _build_publish_preview_inner(db: AsyncSession, tenant_id: int, form) -> tuple[dict, dict]:
+async def _build_publish_preview_inner(db: AsyncSession, tenant_id: int, form, *, source_form_only: bool = False) -> tuple[dict, dict]:
     from app.models.relational import DynamicRecord, FormField
 
     latest = await _latest_form_version(db, tenant_id, form.id)
@@ -572,7 +599,16 @@ async def _build_publish_preview_inner(db: AsyncSession, tenant_id: int, form) -
     from app.services.form_control_validation import design_errors
     errors=design_errors(form.config or {},snapshot['fields'])
     analytics_design = (form.config or {}).get('analyticsDesignDraft', (form.config or {}).get('analyticsDesign'))
-    if analytics_design is not None:
+    if source_form_only:
+        # Protect existing self-source field references without validating an unrelated board draft.
+        live_analytics = _published_analytics_config(form, latest).get('analyticsDesign')
+        if isinstance(live_analytics, dict):
+            from app.services.analytics_runtime import source_errors as analytics_source_errors
+            self_datasets = [dataset for dataset in (live_analytics.get('datasets') or [])
+                             if isinstance(dataset, dict) and str(dataset.get('source')) in {form.code, str(form.id)}]
+            if self_datasets:
+                errors += await analytics_source_errors(db, tenant_id, form, {'datasets': self_datasets}, snapshot['fields'])
+    elif analytics_design is not None:
         from app.services.analytics_metric_library import hydrate_design
         analytics_design, shared_errors = await hydrate_design(db, tenant_id, analytics_design, require_current=True)
         errors += shared_errors

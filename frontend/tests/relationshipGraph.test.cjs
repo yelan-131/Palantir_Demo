@@ -10,7 +10,7 @@ const code = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText;
 
-function runtime(readObjectRecord, listObjectRecords, readObjectRecords) {
+function runtime(readObjectRecord, listObjectRecords, readObjectRecords, searchObjectRecords) {
   const exports = { detailBatches: [] };
   const readEach = async (items, signal) => {
     const results = [];
@@ -34,6 +34,7 @@ function runtime(readObjectRecord, listObjectRecords, readObjectRecords) {
         return (readObjectRecords ?? readEach)(items, signal);
       },
       listObjectRecords,
+      searchObjectRecords,
       objectTypeId: model => model.db_id ?? Number(model.id),
     },
   };
@@ -54,6 +55,21 @@ function relation(id, direction, relatedType, typeName, records, extra = {}) {
 
 const wrap = data => ({ data: { data } });
 const model = typeId => ({ id: String(typeId), name: `对象类型 ${typeId}` });
+
+test('a lifecycle path follows confirmed forward links through branches and cycles', () => {
+  const { traceRelationshipPath } = runtime();
+  const edges = [
+    { source: 'opportunity', target: 'closed', kind: 'candidate' },
+    { source: 'closed', target: 'opportunity' },
+    { source: 'opportunity', target: 'design' },
+    { source: 'design', target: 'opportunity' },
+    { source: 'design', target: 'material' },
+    { source: 'design', target: 'delivered' },
+    { source: 'delivered', target: 'closed' },
+  ];
+  assert.deepEqual(traceRelationshipPath(edges, 'opportunity', 'closed'), ['opportunity', 'design', 'delivered', 'closed']);
+  assert.deepEqual(traceRelationshipPath(edges, 'material', 'closed'), []);
+});
 
 function denyAccess() {
   throw Object.assign(new Error('Forbidden'), { isAxiosError: true, response: { status: 403 } });
@@ -149,6 +165,46 @@ test('the expansion budget and stage errors report partial results without hidin
     name: 'AbortError',
   });
   assert.equal(calls.length, 13);
+});
+
+test('a type scope keeps lifecycle neighbors without reading or counting unrelated types', async () => {
+  const opportunity = record(1, 'opportunity');
+  const order = record(2, 'order');
+  const closure = record(3, 'closure');
+  const unrelated = record(4, 'unrelated');
+  const records = new Map([[1, opportunity], [2, order], [3, closure], [4, unrelated]]);
+  const links = new Map([
+    [1, [relation(8, 'outgoing', 4, '其他对象', [unrelated], { total: 12 }),
+      relation(9, 'outgoing', 2, '订单', [order])]],
+    [2, [relation(10, 'outgoing', 3, '关闭', [closure]),
+      relation(11, 'outgoing', 4, '其他对象', [], { state: 'unmatched' })]],
+  ]);
+  const detailCalls = [];
+  const listCalls = [];
+  const { loadRelationshipGraph, loadRelationshipOverview } = runtime(async type => {
+    detailCalls.push(type);
+    return wrap({ ...records.get(type), relations: links.get(type) ?? [] });
+  }, async type => {
+    listCalls.push(type);
+    return wrap({ items: [records.get(type)], total: 1 });
+  });
+  const scope = new Set([1, 2, 3]);
+
+  const twoLayers = await loadRelationshipGraph({ typeId: 1, typeName: '商机', key: 'opportunity' }, 2, undefined, scope);
+  assert.deepEqual(twoLayers.nodes.map(node => node.key), ['opportunity', 'order', 'closure']);
+  assert.deepEqual(detailCalls, [1, 2]);
+  assert.deepEqual(twoLayers.edges.map(edge => edge.relationId), [9, 10]);
+  assert.equal(twoLayers.truncated, false);
+  assert.equal(twoLayers.unresolvedRelations, 0);
+
+  detailCalls.length = 0;
+  const overview = await loadRelationshipOverview([1, 2, 3, 4].map(model), undefined, scope);
+  assert.deepEqual(overview.nodes.map(node => node.key), ['opportunity', 'order', 'closure']);
+  assert.deepEqual(listCalls, [1, 2, 3]);
+  assert.deepEqual(detailCalls, [1, 2, 3]);
+  assert.deepEqual(overview.edges.map(edge => edge.relationId), [9, 10]);
+  assert.equal(overview.truncated, false);
+  assert.equal(overview.unresolvedRelations, 0);
 });
 
 test('overview includes disconnected and isolated records and deduplicates typed links from both ends', async () => {
@@ -310,4 +366,72 @@ test('aborting an overview stops later requests', async () => {
   });
   await assert.rejects(loadRelationshipOverview([1, 2, 3, 4, 5].map(model), controller.signal), { name: 'AbortError' });
   assert.deepEqual(calls, [1, 2, 3, 4]);
+});
+
+test('type query expands multiple roots across selected relations and preserves actual edge evidence', async () => {
+  const roots = [record(1, '批次一'), record(1, '批次二')];
+  const equipment = record(2, '设备一');
+  const material = record(3, '材料一');
+  const explicitMaterial = { ...record(3, '材料二'), origin: 'manual', link_id: 91 };
+  const evidence = { source_field: 'material_ref', source_value: '材料一', target_field: 'key', target_value: '材料一' };
+  const details = new Map([
+    [roots[0].key, { ...roots[0], relations: [
+      relation(6, 'outgoing', 1, '批次', [roots[1]]),
+      relation(7, 'outgoing', 2, '设备', [equipment]),
+      relation(8, 'outgoing', 3, '材料', [material, explicitMaterial], { evidence }),
+      relation(9, 'outgoing', 4, '产线', [record(4, '产线一')]),
+    ] }],
+    [roots[1].key, { ...roots[1], relations: [
+      relation('6', 'incoming', 1, '批次', [roots[0]]),
+      relation('7', 'outgoing', 2, '设备', [equipment]),
+    ] }],
+    [equipment.key, { ...equipment, relations: [
+      relation('7', 'incoming', 1, '批次', roots),
+      relation(10, 'outgoing', 3, '材料', [record(3, '材料三')]),
+    ] }],
+    [material.key, material], [explicitMaterial.key, explicitMaterial],
+  ]);
+  const filters = [{ field: 'status', operator: 'eq', value: '已完成' }, { field: 'quantity', operator: 'gte', value: '100' }];
+  const controller = new AbortController();
+  const { loadTypeRelationshipQuery, detailBatches } = runtime(async (_type, key) => wrap(details.get(key)), undefined,
+    undefined, async (type, params, signal) => {
+      assert.equal(type, 1);
+      assert.deepEqual(params, { filters, page: 1, page_size: 30 });
+      assert.equal(signal, controller.signal);
+      return wrap({ items: roots, total: 2 });
+    });
+  const graph = await loadTypeRelationshipQuery({ typeId: 1, typeName: '批次', filters, relationIds: [6, 7, 8, 10], depth: 2 }, controller.signal);
+  assert.deepEqual(detailBatches, [2, 3]);
+  assert.equal(graph.rootTotal, 2);
+  assert.deepEqual(graph.nodes.map(({ key, level }) => [key, level]), [
+    ['批次一', 0], ['批次二', 0], ['设备一', 1], ['材料一', 1], ['材料二', 1], ['材料三', 2],
+  ]);
+  assert.deepEqual(graph.edges.map(edge => Number(edge.relationId)), [6, 7, 8, 8, 7, 10]);
+  assert.equal(graph.edges[2].evidence.sourceValue, '材料一');
+  assert.equal(graph.edges[3].origin, 'manual');
+  assert.equal(graph.edges[3].linkId, 91);
+  assert.equal(graph.edges[3].evidence, undefined);
+  assert.equal(graph.truncated, false);
+});
+
+test('type query removes records denied in the detail read together with their preview edges', async () => {
+  const root = record(1, '根一');
+  const deniedRoot = record(1, '根二');
+  const restricted = record(2, '隐藏设备');
+  const allowed = record(2, '可见设备');
+  const { loadTypeRelationshipQuery, detailBatches, relationshipNodeId } = runtime(async (_type, key) => {
+    if (key === deniedRoot.key || key === restricted.key) denyAccess();
+    if (key === root.key) return wrap(record(1, key, [
+      relation(5, 'outgoing', 1, '批次', [deniedRoot]),
+      relation(6, 'outgoing', 2, '设备', [restricted, allowed]),
+    ]));
+    return wrap(record(2, key, [relation(7, 'outgoing', 2, '设备', [restricted])]));
+  }, undefined, undefined, async () => wrap({ items: [root, deniedRoot], total: 40 }));
+
+  const graph = await loadTypeRelationshipQuery({ typeId: 1, typeName: '批次', filters: [], relationIds: [], depth: 2 });
+  assert.equal(graph.rootTotal, 40);
+  assert.deepEqual(detailBatches, [2, 2]);
+  assert.deepEqual(graph.nodes.map(node => node.key), [root.key, allowed.key]);
+  assert.deepEqual(graph.edges.map(({ relationId, target }) => [relationId, target]), [[6, relationshipNodeId(2, allowed.key)]]);
+  assert.equal(graph.truncated, true);
 });

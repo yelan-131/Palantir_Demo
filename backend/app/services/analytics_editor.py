@@ -16,7 +16,7 @@ from app.services.analytics_dataset_range import validate_range
 from app.services.analytics_data import load_data
 from app.services.analytics_runtime import design_errors, source_errors
 from app.services.field_uniqueness import lock
-from app.services.form_runtime import _latest_form_version
+from app.services.form_runtime import _latest_form_version, analytics_publication
 from app.services.records import change_audit
 
 
@@ -85,6 +85,7 @@ def editor_payload(form, version):
     config = form.config or {}
     published_config = (((version.snapshot or {}).get('form') or {}).get('config') or {}) if version else config
     published = published_config.get('analyticsDesign')
+    published_version, published_at = analytics_publication(version, published_config)
     design = config.get('analyticsDesignDraft')
     if not isinstance(design, dict):
         design = published if isinstance(published, dict) else {'datasets': [], 'metrics': [], 'widgets': [], 'interactions': [], 'globalFilters': []}
@@ -93,9 +94,8 @@ def editor_payload(form, version):
              'versionId': version.id if version else None, 'publishedSnapshot': published}
     revision = hashlib.sha256(json.dumps(state, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
     return {'formId': form.id, 'design': copy.deepcopy(design), 'publishedDesign': copy.deepcopy(published),
-            'revision': revision, 'publishedVersion': version.version if version else None,
-            'publishedAt': version.published_at.isoformat() if version and version.published_at else
-                (published_config.get('analyticsDesignMeta') or {}).get('publishedAt') or published_config.get('publishedAt'),
+            'revision': revision, 'publishedVersion': published_version if isinstance(published, dict) else version.version if version else None,
+            'publishedAt': published_at,
             'draftSavedAt': (config.get('analyticsDesignMeta') or {}).get('draftSavedAt')}
 
 
@@ -109,8 +109,7 @@ def _history_selection(db, form):
     # action and permission configuration unrelated to this editor.
     design = FormVersion.snapshot['form']['config']['analyticsDesign']
     json_type = func.json_typeof(design) if db.get_bind().dialect.name == 'postgresql' else func.json_type(design)
-    conditions = (FormVersion.tenant_id == form.tenant_id, FormVersion.form_id == form.id,
-                  FormVersion.status.in_(['published', 'active']), json_type == 'object')
+    conditions = (*_publication_conditions(form), json_type == 'object')
     query = select(FormVersion.version, FormVersion.published_at, FormVersion.published_by,
                    FormVersion.impact_report, design.label('design'), User.display_name, User.username).select_from(FormVersion)
     query = query.outerjoin(User, and_(User.id == FormVersion.published_by, User.tenant_id == form.tenant_id))
@@ -132,10 +131,14 @@ def _history_payload(row, current_version, *, include_design=False):
     return payload
 
 
+def _publication_conditions(form):
+    return (FormVersion.tenant_id == form.tenant_id, FormVersion.form_id == form.id,
+            FormVersion.status.in_(['published', 'active']),
+            func.coalesce(FormVersion.impact_report['scope'].as_string(), '') != 'source_form')
+
+
 async def _current_version_number(db, form):
-    return await db.scalar(select(func.max(FormVersion.version)).where(
-        FormVersion.tenant_id == form.tenant_id, FormVersion.form_id == form.id,
-        FormVersion.status.in_(['published', 'active'])))
+    return await db.scalar(select(func.max(FormVersion.version)).where(*_publication_conditions(form)))
 
 
 async def list_versions(db, user, program_id, *, limit=20, offset=0):

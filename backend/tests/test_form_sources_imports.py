@@ -107,12 +107,14 @@ async def test_atomic_import_mapping_idempotency_and_reload(environment, monkeyp
         event = summaries[0]
         assert (event.tenant_id, event.user_id) == (1, 1)
         assert (event.resource_type, event.resource_id, event.parent_event_id) == ('form', 1, None)
+        assert (event.operation_source, event.ai_run_id) == ('import', None)
         assert json.loads(event.new_values) == {
             'form_id': 1, 'form_name': form.name, 'count': 2, 'source': 'bulk-import',
         }
         details = (await fresh.scalars(select(AuditLog).where(AuditLog.parent_event_id == event.id))).all()
         assert len(details) == (4 if approval_enabled else 2)
         assert {(item.tenant_id, item.user_id) for item in details} == {(1, 1)}
+        assert {(item.operation_source, item.ai_run_id) for item in details} == {('import', None)}
         resource_type = 'physical_record' if form.storage_mode == 'physical_table' else 'dynamic_record'
         expected = {(record_id, 'create', resource_type) for record_id in result['record_ids']}
         if approval_enabled:

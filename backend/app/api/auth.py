@@ -1,14 +1,18 @@
 """Auth API: local login, OIDC login, MFA, password changes, and sessions."""
 from __future__ import annotations
 
+import base64
+import binascii
 import secrets
 from datetime import datetime, timedelta, timezone
+from io import BytesIO
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
 from app.api.deps import allow_password_change_pending, current_tenant_id, current_user_id, get_current_user, get_db
 from app.config import settings
@@ -40,6 +44,14 @@ from app.services.tenant_onboarding import (
 
 logger = get_logger(__name__)
 router = APIRouter()
+_MAX_AVATAR_BYTES = 256 * 1024
+_MAX_AVATAR_DIMENSION = 1024
+_AVATAR_FORMATS = {
+    "data:image/png;base64": "PNG",
+    "data:image/jpeg;base64": "JPEG",
+    "data:image/webp;base64": "WEBP",
+}
+_MAX_AVATAR_URL_LENGTH = max(map(len, _AVATAR_FORMATS)) + 1 + 4 * ((_MAX_AVATAR_BYTES + 2) // 3)
 
 
 class LoginRequest(BaseModel):
@@ -72,6 +84,12 @@ class PasswordResetConfirmRequest(BaseModel):
 class ChangePasswordRequest(BaseModel):
     old_password: str
     new_password: str
+
+
+class AvatarUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    avatar_url: str | None
 
 
 class MfaVerifyRequest(BaseModel):
@@ -144,6 +162,7 @@ def _user_payload(user, roles: list[dict]) -> dict:
         "username": user.username,
         "display_name": user.display_name,
         "email": user.email,
+        "avatar_url": user.avatar_url,
         "is_admin": user.is_admin,
         "roles": roles,
         "is_active": user.is_active,
@@ -366,6 +385,62 @@ async def get_me(user: dict = Depends(get_current_user), db: AsyncSession = Depe
         raise database_unavailable("Authentication database unavailable") from exc
 
     raise HTTPException(401, "User not found")
+
+
+def _validate_avatar_url(avatar_url: str) -> None:
+    if len(avatar_url) > _MAX_AVATAR_URL_LENGTH:
+        raise HTTPException(413, "头像不能超过 256 KB")
+
+    prefix, _, encoded = avatar_url.partition(",")
+    image_format = _AVATAR_FORMATS.get(prefix)
+    if image_format is None or not encoded:
+        raise HTTPException(422, "请选择 PNG、JPEG 或 WebP 格式的头像")
+    try:
+        data = base64.b64decode(encoded, validate=True)
+    except (ValueError, binascii.Error) as exc:
+        raise HTTPException(422, "头像图片无效") from exc
+    if len(data) > _MAX_AVATAR_BYTES:
+        raise HTTPException(413, "头像不能超过 256 KB")
+
+    from PIL import Image
+
+    try:
+        with Image.open(BytesIO(data), formats=[image_format]) as image:
+            if max(image.size) > _MAX_AVATAR_DIMENSION:
+                raise HTTPException(422, "头像的宽度和高度不能超过 1024 像素")
+            if getattr(image, "is_animated", False):
+                raise HTTPException(422, "请选择静态图片作为头像")
+            image.load()
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:
+        raise HTTPException(422, "头像图片无效") from exc
+
+
+@router.put("/me/avatar")
+async def update_my_avatar(
+    body: AvatarUpdateRequest,
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    from app.models.relational import User
+
+    if body.avatar_url is not None:
+        await run_in_threadpool(_validate_avatar_url, body.avatar_url)
+
+    row = await db.scalar(
+        select(User).where(
+            User.id == current_user_id(user),
+            User.tenant_id == current_tenant_id(user),
+            User.is_active.is_(True),
+        ).with_for_update()
+    )
+    if row is None:
+        raise HTTPException(401, "User not found")
+    if row.force_password_change:
+        raise coded_error(403, "AUTH_PASSWORD_CHANGE_REQUIRED", "请先修改密码，再访问工作区")
+
+    row.avatar_url = body.avatar_url
+    await db.commit()
+    return {"avatar_url": body.avatar_url}
 
 
 @router.post("/change-password")

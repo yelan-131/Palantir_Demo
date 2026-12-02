@@ -90,6 +90,9 @@ async def test_query_success_and_pre_model_denial_persist_in_tenant_audit(audit_
     assert success["user_id"] == ADMIN["uid"]
     assert blocked["user_id"] == VIEWER["uid"]
     assert all(entry["tenant_id"] == 1 for entry in audit_entries.values())
+    assert all(entry["operation_source"] == "ai" for entry in audit_entries.values())
+    assert success["ai_run_id"] == "run-0123456789ab"
+    assert blocked["ai_run_id"] is None
     success_details = json.loads(success["new_values"])
     blocked_details = json.loads(blocked["new_values"])
     assert success_details["tool"] == QUERY_TOOL

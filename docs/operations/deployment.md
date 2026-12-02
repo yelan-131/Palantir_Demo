@@ -52,6 +52,7 @@ docker compose --env-file .env -f docker/docker-compose.yml -f docker/docker-com
 | `neo4j` | `manufoundry-neo4j` | `neo4j:5-community`（带 APOC） | `7474`、`7687` | 仅绑定 `127.0.0.1` |
 
 - 生产覆盖层对外发布前端的 80 端口。前端 nginx 把 `/api/` 转发到 `http://backend:8000/api/`，把 `/health` 转发到 `http://backend:8000/health`。页面路径在静态文件不存在时回退到 `index.html`。预构建镜像的宿主端口见[私有化部署](private-deployment.md#1-部署形态)。
+- 审计日志的操作 IP 取自后端收到的当次请求。前端代理以实际连接地址覆盖 `X-Forwarded-For`。需要在容器部署中记录客户端地址时，在部署环境的 `FORWARDED_ALLOW_IPS` 中填入后端直接连接的可信代理地址，多个地址用逗号分隔。其默认值只信任 `127.0.0.1`。未受信的转发头会被忽略，此时记录直接连接的地址。外层还有负载均衡或 CDN 时，由入口按明确的代理地址名单恢复客户端地址。
 - 后端镜像构建时会检查 `deepseek-harness-sdk` 与 `deepseek-harness-runtime-bin` 都是 `0.2.1rc2`，版本不符则构建失败。
 - 表单附件保存在 `form_files` 卷并挂载到 `/data/form_files`。PostgreSQL 和 Neo4j 分别使用 `postgres_data` 和 `neo4j_data`。知识库原始文件默认保存在后端容器内的 `/app/storage/knowledge_assets`，生产覆盖层没有挂载此目录。使用知识库上传的环境应在重建前备份文件，并为该路径配置持久化存储。
 - 生产覆盖层沿用 `docker-compose.yml` 中定义的 PostgreSQL 和 Neo4j 凭据。release 文件从部署环境读取 `POSTGRES_PASSWORD` 和 `NEO4J_PASSWORD`。

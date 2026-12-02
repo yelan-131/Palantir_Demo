@@ -11,7 +11,7 @@ AUDIT_RISK_LEVELS = ("normal", "high")
 _RECORD_RESOURCES = ("physical_record", "dynamic_record", "ontology_record_metadata")
 _CONFIGURATION_RESOURCES = (
     "application", "application_binding", "application_template", "platform_menu_node",
-    "form", "platform_form", "workflow", "workflow_def", "component_page", "form_analytics",
+    "form", "platform_form", "workflow", "workflow_def", "workflow_binding", "component_page", "form_analytics",
     "analytics_shared_metric", "ontology_object", "ontology_relation", "ontology_version",
     "report", "ai_settings",
 )

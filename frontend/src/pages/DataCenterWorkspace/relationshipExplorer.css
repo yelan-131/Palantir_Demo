@@ -69,6 +69,8 @@
 }
 
 .relationship-explorer-caption { justify-content: flex-start; }
+.relationship-explorer-view { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-inline-start: auto; min-width: 0; }
+.relationship-explorer-find { width: 168px; max-width: 100%; }
 .relationship-explorer-panel-title {
   margin: 0;
   font-size: 14px;
@@ -95,6 +97,11 @@
 .relationship-query-summary ul { margin: 0; padding-inline-start: 16px; }
 .relationship-query-summary .ant-btn { max-width: 100%; height: auto; padding: 2px 0; text-align: start; white-space: normal; }
 .relationship-explorer-help { margin-inline-start: auto; }
+.relationship-explorer-legend .relationship-explorer-help--touch { display: none; }
+@media (pointer: coarse) {
+  .relationship-explorer-legend .relationship-explorer-help--mouse { display: none; }
+  .relationship-explorer-legend .relationship-explorer-help--touch { display: inline-flex; }
+}
 
 .relationship-explorer-inspector-actions {
   display: flex;
@@ -111,6 +118,28 @@
   overscroll-behavior: contain;
   padding: 12px;
 }
+
+.relationship-lifecycle-path {
+  margin: 0;
+  padding-inline-start: 24px;
+  color: var(--mf-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.relationship-lifecycle-path li + li { border-top: 1px solid var(--mf-border); }
+.relationship-lifecycle-path .ant-btn {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  height: auto;
+  min-height: 36px;
+  padding: 6px 8px;
+  white-space: normal;
+  text-align: start;
+}
+
+.relationship-lifecycle-path small { color: var(--mf-muted); font-size: var(--ui-text-caption-size); }
 
 .relationship-explorer-selected-edge { margin-bottom: 14px; padding: 10px; border: 1px solid var(--mf-border); border-radius: 6px; background: var(--mf-panel-soft); overflow-wrap: anywhere; }
 .relationship-explorer-selected-edge header,

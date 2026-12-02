@@ -64,12 +64,20 @@ export interface ObjectRecordPage {
   binding_forms?: ObjectBindingForm[];
 }
 
+export interface RelationshipFilter {
+  field: string;
+  operator: 'eq' | 'contains' | 'gte' | 'lte';
+  value: string;
+}
+
 export interface ObjectPropertySource {
   source_id?: number;
   source_name?: string;
   source_entity?: string;
   source_field?: string;
 }
+
+export type ObjectMatchEvidence = ObjectRecordLink & { source_value: string; target_value: string };
 
 export interface ObjectRelationRecords {
   id: number | string;
@@ -80,8 +88,8 @@ export interface ObjectRelationRecords {
   related_object_name: string;
   state: 'matched' | 'missing' | 'ambiguous' | 'unbound' | 'restricted';
   total: number;
-  records: ObjectRecord[];
-  evidence?: ObjectRecordLink & { source_value: string; target_value: string };
+  records: (ObjectRecord & { link_id?: number; origin?: 'manual' | 'property_match'; evidence?: ObjectMatchEvidence })[];
+  evidence?: ObjectMatchEvidence;
 }
 
 export interface ObjectRecordDetail extends ObjectRecord {
@@ -111,7 +119,8 @@ export const objectTypeId = (entry: { id: string; db_id?: number }) => entry.db_
 export const loadObjectTypes = (signal?: AbortSignal) =>
   api.get<{ data: RuntimeObjectType[] }>('/semantic-assets/ontology-objects', { signal });
 
-export const loadRelationTypes = () => api.get<{ data: RuntimeRelationType[] }>('/semantic-assets/ontology-relations');
+export const loadRelationTypes = (signal?: AbortSignal) =>
+  api.get<{ data: RuntimeRelationType[] }>('/semantic-assets/ontology-relations', { signal });
 
 export const bindObjectRecords = (id: number, binding: ObjectRecordBinding) =>
   api.put<{ data: RuntimeObjectType }>(`/semantic-assets/ontology-objects/${id}/record-binding`, binding);
@@ -130,6 +139,14 @@ export const bindRelationRecords = (id: number, link: ObjectRecordLink) =>
 
 export const listObjectRecords = (id: number, params: { q?: string; page: number; page_size: number }, signal?: AbortSignal) =>
   api.get<{ data: ObjectRecordPage }>(`/semantic-assets/ontology-objects/${id}/records`, { params, signal });
+
+export const searchObjectRecords = (id: number, body: { filters: RelationshipFilter[]; page: number; page_size: number }, signal?: AbortSignal) =>
+  api.post<{ data: ObjectRecordPage }>(`/semantic-assets/ontology-objects/${id}/records/search`, body, { signal });
+
+export const addObjectRecordLink = (body: { relation_id: number; source_key: string; target_key: string }) =>
+  api.post<{ data: { id: number } }>('/semantic-assets/ontology-links', body);
+
+export const deleteObjectRecordLink = (id: number) => api.delete(`/semantic-assets/ontology-links/${id}`);
 
 export const readObjectRecord = (id: number, key: string, signal?: AbortSignal) =>
   api.get<{ data: ObjectRecordDetail }>(`/semantic-assets/ontology-objects/${id}/record`, { params: { key }, signal });

@@ -206,6 +206,112 @@ async def test_bound_records_preview_links_in_both_directions(object_client):
 
 
 @pytest.mark.asyncio
+async def test_explicit_links_are_many_to_many_and_share_edges_with_rule_matches(object_client):
+    client, sessions, _ = object_client
+    await configure(client)
+    second_order = "WO-HAND-LINK"
+    async with sessions.begin() as db:
+        db.add(DynamicRecord(tenant_id=1, form_id=1, status="active", data={"order_no": second_order}))
+
+    endpoint = f"{ROOT}/ontology-links"
+
+    async def add(source, target):
+        response = await client.post(endpoint, json={"relation_id": 1, "source_key": source, "target_key": target})
+        assert response.status_code == 200, response.text
+        return response.json()["data"]["id"]
+
+    rule_link = await add(DEFECTS[0], ORDER)
+    assert await add(DEFECTS[0], ORDER) == rule_link
+    second_link = await add(DEFECTS[0], second_order)
+    third_link = await add(DEFECTS[1], second_order)
+
+    forward = (await instance(client, 2, DEFECTS[0]))["relations"][0]
+    assert (forward["direction"], forward["state"], forward["total"]) == ("outgoing", "matched", 2)
+    related = {row["key"]: row for row in forward["records"]}
+    assert related[ORDER]["link_id"] == rule_link
+    assert related[ORDER]["evidence"]["target_value"] == ORDER
+    assert related[second_order]["link_id"] == second_link
+    assert related[second_order]["origin"] == "manual"
+    assert "evidence" not in related[second_order] and "evidence" not in forward
+
+    reverse = (await instance(client, 1, second_order))["relations"][0]
+    assert (reverse["direction"], reverse["state"], reverse["total"]) == ("incoming", "matched", 2)
+    assert {row["key"]: row["link_id"] for row in reverse["records"]} == {
+        DEFECTS[0]: second_link, DEFECTS[1]: third_link,
+    }
+
+    assert (await client.delete(f"{endpoint}/{second_link}")).status_code == 200
+    assert (await client.delete(f"{endpoint}/{second_link}")).status_code == 404
+    assert (await client.delete(f"{endpoint}/{rule_link}")).status_code == 200
+    forward = (await instance(client, 2, DEFECTS[0]))["relations"][0]
+    assert forward["total"] == 1 and forward["records"][0]["key"] == ORDER
+    assert "link_id" not in forward["records"][0] and forward["evidence"]["target_value"] == ORDER
+    reverse = (await instance(client, 1, second_order))["relations"][0]
+    assert reverse["total"] == 1 and reverse["records"][0]["link_id"] == third_link
+
+    relation_endpoint = f"{ROOT}/ontology-relations/1"
+    changed = await client.put(relation_endpoint, json={
+        "name": "缺陷关联", "relation_type": "RELATED_TO",
+        "source_object_code": "QualityDefect", "target_object_code": "QualityDefect",
+    })
+    assert changed.status_code == 409
+    assert (await client.delete(relation_endpoint)).status_code == 200
+    assert not (await instance(client, 1, second_order))["relations"]
+    assert (await client.delete(f"{endpoint}/{third_link}")).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_explicit_links_follow_record_identity_and_permissions_without_a_match_rule(object_client):
+    client, sessions, user = object_client
+    await configure(client)
+    async with sessions.begin() as db:
+        db.add(OntologyRelation(id=2, tenant_id=1, code="MANUAL_DEFECT_OF", name="人工关联工单", status="published",
+                                 source_object_code="QualityDefect", target_object_code="WorkOrder"))
+
+    endpoint = f"{ROOT}/ontology-links"
+    body = {"relation_id": 2, "source_key": DEFECTS[0], "target_key": ORDER}
+    response = await client.post(endpoint, json=body)
+    assert response.status_code == 200, response.text
+    link_id = response.json()["data"]["id"]
+    assert (await client.post(endpoint, json={**body, "target_key": "DRAFT"})).status_code == 404
+
+    user["is_admin"] = False
+    assert (await client.post(endpoint, json=body)).status_code == 403
+    assert (await client.delete(f"{endpoint}/{link_id}")).status_code == 403
+    restricted = (await instance(client, 2, DEFECTS[0]))["relations"]
+    assert restricted[0]["state"] == "restricted"
+    assert restricted[1]["records"][0]["link_id"] == link_id
+    assert "evidence" not in restricted[1] and "planned" not in restricted[1]["records"][0]["values"]
+    async with sessions.begin() as db:
+        db.add(FormPermission(tenant_id=1, form_id=1, role_id=1, action="view", field_name="order_no", effect="deny"))
+    assert all(section["id"] != 2 for section in (await instance(client, 2, DEFECTS[0]))["relations"])
+
+    user.update(is_admin=True, tenant_id=2)
+    assert (await client.post(endpoint, json=body)).status_code == 404
+    assert (await client.delete(f"{endpoint}/{link_id}")).status_code == 404
+    user["tenant_id"] = 1
+
+    renamed = "WO-HAND-LINK-RENAMED"
+    async with sessions.begin() as db:
+        order = await db.get(DynamicRecord, 1)
+        order.data = {**order.data, "order_no": renamed}
+        order.status = "archived"
+    assert all(section["id"] != 2 for section in (await instance(client, 2, DEFECTS[0]))["relations"])
+    async with sessions.begin() as db:
+        (await db.get(DynamicRecord, 1)).status = "active"
+    relations = (await instance(client, 2, DEFECTS[0]))["relations"]
+    explicit = next(section for section in relations if section["id"] == 2)
+    assert (explicit["records"][0]["key"], explicit["records"][0]["link_id"]) == (renamed, link_id)
+
+    async with sessions.begin() as db:
+        order = await db.get(DynamicRecord, 1)
+        order.created_at += timedelta(seconds=1)
+    assert all(section["id"] != 2 for section in (await instance(client, 2, DEFECTS[0]))["relations"])
+    response = await client.post(endpoint, json={**body, "target_key": renamed})
+    assert response.status_code == 200 and response.json()["data"]["id"] != link_id
+
+
+@pytest.mark.asyncio
 async def test_object_records_union_several_source_forms(object_client):
     client, sessions, user = object_client
     await configure(client)

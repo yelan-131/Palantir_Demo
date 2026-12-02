@@ -4,7 +4,8 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.identifiers import assert_safe_identifier
-from app.core.principal import current_tenant_id, ensure_admin
+from app.core.principal import current_tenant_id, current_user_id, ensure_admin
+from app.services.design_audit import layout_changes, object_dict
 from app.services.form_schemas import (
     FormLayoutUpsert,
 )
@@ -32,15 +33,39 @@ async def upsert_form_layout(form_id: int, layout_type: str, body: FormLayoutUps
     assert_safe_identifier(layout_type)
     if body.layout_type != layout_type:
         raise HTTPException(400, 'layout_type path and body must match')
-    form = await db.get(Form, form_id)
-    if not form or form.tenant_id != tenant_id:
+    from app.services.field_uniqueness import lock
+
+    await lock(db, tenant_id)
+    form = await db.scalar(select(Form).where(
+        Form.id == form_id, Form.tenant_id == tenant_id,
+    ).with_for_update().execution_options(populate_existing=True))
+    if not form:
         raise HTTPException(404, 'Form not found')
     layout = await db.scalar(select(FormLayout).where(FormLayout.form_id == form_id, FormLayout.tenant_id == tenant_id, FormLayout.layout_type == layout_type))
+    previous = object_dict(layout.config) if layout is not None else {}
     if layout is None:
         layout = FormLayout(tenant_id=tenant_id, form_id=form_id, layout_type=layout_type, config=body.config)
         db.add(layout)
     else:
         layout.config = body.config
+    config = object_dict(form.config)
+    synchronized = {
+        'form': config.get('formLayout'),
+        'view': {
+            'draft': config.get('viewConfigDraft'),
+            'published': config.get('viewConfig'),
+            'meta': config.get('viewConfigMeta'),
+        },
+    }
+    if previous != body.config and synchronized.get(layout_type) != body.config:
+        from app.services.records import change_audit
+
+        await change_audit(
+            db, tenant_id=tenant_id, user_id=current_user_id(user),
+            action='save_draft', resource_type='form', resource_id=form_id,
+            new_values={'form_name': form.name, 'layout_type': layout_type,
+                        'changes': layout_changes(previous, body.config)},
+        )
     await db.commit()
     await db.refresh(layout)
     return {'data': _layout_payload(layout)}

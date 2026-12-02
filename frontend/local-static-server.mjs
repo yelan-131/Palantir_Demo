@@ -41,7 +41,11 @@ function proxyApi(req, res) {
       port: 8000,
       path: req.url,
       method: req.method,
-      headers: req.headers,
+      headers: {
+        ...req.headers,
+        'x-forwarded-for': req.socket.remoteAddress ?? '',
+        'x-forwarded-proto': 'http',
+      },
     },
     upstreamRes => {
       res.writeHead(upstreamRes.statusCode || 502, upstreamRes.headers);

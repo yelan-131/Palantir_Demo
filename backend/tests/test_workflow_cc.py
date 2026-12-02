@@ -62,11 +62,7 @@ async def test_standalone_cc_follows_executed_stages_and_never_stalls_approval(e
     async def query(callback):
         return await callback(db)
 
-    async def audit(**_):
-        pass
-
     monkeypatch.setattr(workflow, "_try_db", query)
-    monkeypatch.setattr(workflow, "write_audit_log", audit)
     result = await workflow.start_instance(definition.id, workflow.WorkflowStartRequest(title="Private record title"), user)
     instance = await db.get(WorkflowInstance, result["instance_id"])
     notifications = await cc_messages(db, instance.id)

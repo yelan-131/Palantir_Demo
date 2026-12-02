@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.identifiers import assert_safe_identifier
 from app.core.principal import current_tenant_id, current_user_id
 from app.core.audit import write_audit_log
+from app.services.design_audit import DESIGN_SETTINGS, form_draft_changes, object_dict, property_changes
 from app.services.form_engine import _ensure_physical_form_table, _physical_table_name_for_form, _validate_physical_table_name
 from app.services.form_runtime import _latest_form_version
 from app.services.form_schemas import FormUpdate, FormCopy, FormActionCreate, FormActionUpdate, FormPermissionCreate, FormPermissionUpdate, WorkflowBindingCreate, WorkflowBindingUpdate
@@ -94,22 +95,39 @@ async def update_form(*, form_id: int, body: FormUpdate, db: AsyncSession, user:
             if any(incoming_config.get(key) != current_config.get(key)
                    for key in ('analyticsDesign', 'analyticsDesignDraft', 'analyticsDesignMeta')):
                 raise HTTPException(409, '看板配置已由看板编辑器管理，请重新加载表单设置；修改看板请从看板编辑器操作')
-    old_values = _form_payload(form)
     if updates.get("table_name"):
         _validate_physical_table_name(tenant_id, updates["table_name"])
+    before_config = object_dict(form.config)
+    after_config = object_dict(updates.get("config", form.config))
+    config_changes = property_changes(before_config, after_config, DESIGN_SETTINGS)
+    property_updates = {key: value for key, value in updates.items() if key != "config" and getattr(form, key) != value}
+    old_values = {key: getattr(form, key) for key in property_updates}
+    other_config_changed = any(
+        key not in {"viewConfigMeta", *DESIGN_SETTINGS}
+        for key in property_changes(before_config, after_config)
+    )
     for key, value in updates.items():
         setattr(form, key, value)
+    if config_changes or property_updates or other_config_changed:
+        from app.services.records import change_audit
+
+        audit_values = {**property_updates, "form_name": form.name}
+        if other_config_changed:
+            audit_values["config_changed"] = True
+        if config_changes:
+            audit_values.update(
+                changes=form_draft_changes(before_config, after_config),
+                settings=config_changes,
+                previous_version=object_dict(before_config.get("viewConfigMeta")).get("draftVersion"),
+                version=object_dict(after_config.get("viewConfigMeta")).get("draftVersion"),
+            )
+        await change_audit(
+            db, tenant_id=tenant_id, user_id=current_user_id(user),
+            action="save_draft" if config_changes else "update", resource_type="form", resource_id=form.id,
+            old_values=old_values, new_values=audit_values,
+        )
     await db.commit()
     await db.refresh(form)
-    await write_audit_log(
-        tenant_id=tenant_id,
-        user_id=current_user_id(user),
-        action="update",
-        resource_type="form",
-        resource_id=form.id,
-        old_values=old_values,
-        new_values=updates,
-    )
     return {"data": _form_payload(form)}
 
 
@@ -324,6 +342,8 @@ async def list_workflow_bindings(*, form_id: int, db: AsyncSession, user: dict):
 
 async def create_workflow_binding(*, form_id: int, body: WorkflowBindingCreate, db: AsyncSession, user: dict):
     from app.models.relational import Form, WorkflowBinding, WorkflowDef
+    from app.services.records import change_audit
+    from app.services.workflow_audit import binding_audit_values
 
     tenant_id = current_tenant_id(user)
     assert_safe_identifier(body.trigger_action)
@@ -335,6 +355,11 @@ async def create_workflow_binding(*, form_id: int, body: WorkflowBindingCreate, 
         raise HTTPException(404, "Workflow definition not found")
     binding = WorkflowBinding(tenant_id=tenant_id, form_id=form_id, **body.dict())
     db.add(binding)
+    await db.flush()
+    await change_audit(
+        db, tenant_id=tenant_id, user_id=current_user_id(user), action="create",
+        resource_type="workflow_binding", resource_id=binding.id, new_values=binding_audit_values(binding),
+    )
     await db.commit()
     await db.refresh(binding)
     return {"data": _workflow_binding_payload(binding)}
@@ -342,10 +367,14 @@ async def create_workflow_binding(*, form_id: int, body: WorkflowBindingCreate, 
 
 async def update_workflow_binding(*, form_id: int, binding_id: int, body: WorkflowBindingUpdate, db: AsyncSession, user: dict):
     from app.models.relational import WorkflowBinding, WorkflowDef
+    from app.services.records import change_audit
+    from app.services.workflow_audit import binding_audit_values
 
     tenant_id = current_tenant_id(user)
-    binding = await db.get(WorkflowBinding, binding_id)
-    if not binding or binding.form_id != form_id or binding.tenant_id != tenant_id:
+    binding = await db.scalar(select(WorkflowBinding).where(
+        WorkflowBinding.id == binding_id, WorkflowBinding.form_id == form_id, WorkflowBinding.tenant_id == tenant_id,
+    ).with_for_update())
+    if binding is None:
         raise HTTPException(404, "Workflow binding not found")
     updates = body.dict(exclude_unset=True)
     if updates.get("workflow_id") is not None:
@@ -354,8 +383,18 @@ async def update_workflow_binding(*, form_id: int, binding_id: int, body: Workfl
             raise HTTPException(404, "Workflow definition not found")
     if updates.get("trigger_action"):
         assert_safe_identifier(updates["trigger_action"])
+    previous = binding_audit_values(binding)
+    previous_config = binding.config
     for key, value in updates.items():
         setattr(binding, key, value)
+    current = binding_audit_values(binding)
+    config_changed = previous_config != binding.config
+    if previous != current or config_changed:
+        await change_audit(
+            db, tenant_id=tenant_id, user_id=current_user_id(user), action="update",
+            resource_type="workflow_binding", resource_id=binding.id, old_values=previous,
+            new_values={**current, "config_changed": config_changed},
+        )
     await db.commit()
     await db.refresh(binding)
     return {"data": _workflow_binding_payload(binding)}
@@ -363,11 +402,19 @@ async def update_workflow_binding(*, form_id: int, binding_id: int, body: Workfl
 
 async def delete_workflow_binding(*, form_id: int, binding_id: int, db: AsyncSession, user: dict):
     from app.models.relational import WorkflowBinding
+    from app.services.records import change_audit
+    from app.services.workflow_audit import binding_audit_values
 
     tenant_id = current_tenant_id(user)
-    binding = await db.get(WorkflowBinding, binding_id)
-    if not binding or binding.form_id != form_id or binding.tenant_id != tenant_id:
+    binding = await db.scalar(select(WorkflowBinding).where(
+        WorkflowBinding.id == binding_id, WorkflowBinding.form_id == form_id, WorkflowBinding.tenant_id == tenant_id,
+    ).with_for_update())
+    if binding is None:
         raise HTTPException(404, "Workflow binding not found")
     await db.delete(binding)
+    await change_audit(
+        db, tenant_id=tenant_id, user_id=current_user_id(user), action="delete",
+        resource_type="workflow_binding", resource_id=binding.id, old_values=binding_audit_values(binding),
+    )
     await db.commit()
     return {"ok": True}

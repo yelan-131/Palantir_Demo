@@ -23,6 +23,13 @@ export default defineConfig(({ mode }) => {
         '/api': {
           target: proxyTarget,
           changeOrigin: true,
+          configure: (proxy) => {
+            proxy.on('proxyReq', (proxyRequest, request) => {
+              const isSecure = 'encrypted' in request.socket && request.socket.encrypted;
+              proxyRequest.setHeader('X-Forwarded-For', request.socket.remoteAddress ?? '');
+              proxyRequest.setHeader('X-Forwarded-Proto', isSecure ? 'https' : 'http');
+            });
+          },
         },
       },
     },

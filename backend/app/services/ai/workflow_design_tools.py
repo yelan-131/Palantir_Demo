@@ -7,11 +7,13 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, StringConstraints, ValidationError
 from sqlalchemy import select
 
-from app.core.principal import current_tenant_id, ensure_admin
+from app.core.principal import current_tenant_id, current_user_id, ensure_admin
 from app.models.relational import Form, FormField, WorkflowBinding, WorkflowDef
 from app.services.field_uniqueness import lock
 from app.services.form_versions import preview_form_publish, publish_form
+from app.services.records import change_audit
 from app.services.workflow_approvals import _resolve_step_approver_ids
+from app.services.workflow_audit import changed_workflow_sections, definition_audit_values
 from app.services.workflow_definitions import WorkflowDefCreate, stage_workflow_definition, update_workflow_definition
 from app.services.workflow_routing import _condition, validate_graph
 from app.services.workflow_views import STARTABLE_DEFINITION_STATUSES, _definition_config, _workflow_config_steps
@@ -337,13 +339,24 @@ async def _save(db, form, meta, definition, config, user):
              "sortOrder": field.sort_order} for field in fields if not field.archived
         ]},
     )
+    previous = None
+    previous_config = {}
     if (definition is not None and definition.status == "draft" and meta.get("draftWorkflowId") == definition.id
             and _definition_config(definition).get("formId") == form.id):
+        previous = definition_audit_values(definition)
+        previous_config = _definition_config(definition)
         update_workflow_definition(db, definition, body, user)
     else:
         definition = await stage_workflow_definition(db, body, user)
     form.config = {**(form.config or {}), "workflowDesigner": {**meta, "draftWorkflowId": definition.id}}
     result = {"form_id": form.id, "status": "draft", "revision": _revision(definition)}
+    current = definition_audit_values(definition)
+    current["changed_configuration"] = changed_workflow_sections(previous_config, _definition_config(definition))
+    await change_audit(
+        db, tenant_id=form.tenant_id, user_id=current_user_id(user), action="save_draft",
+        resource_type="workflow_def", resource_id=definition.id, old_values=previous,
+        new_values=current,
+    )
     await db.commit()
     return {"data": result}
 

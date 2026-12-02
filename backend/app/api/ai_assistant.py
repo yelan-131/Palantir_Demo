@@ -21,6 +21,7 @@ from app.api.deps import (
     require_admin,
     require_platform_admin,
 )
+from app.core.audit_context import bind_audit_ip_address, bind_audit_origin, current_audit_ip_address
 from app.core.db import db_session
 from app.core.production_errors import coded_error, database_unavailable, seed_data_required
 from app.models.relational import AIAgentRun, AIConversation, AIDraft, AIMessage, AIToolCall
@@ -335,15 +336,16 @@ async def _execute_confirmed_agent_run(
 ) -> dict[str, Any]:
     """Execute supported confirmed Agent actions through registered backend tools."""
 
-    return await agent_tool_executor.execute_confirmed_run(
-        run,
-        current_user=current_user,
-        persist_ai_draft=_persist_ai_draft,
-        update_ai_draft_status=_update_ai_draft_status,
-        audit_ai_event=_audit_ai_event if record_tool_calls_enabled(AI_SYSTEM_SETTINGS) else None,
-        event_sink=event_sink,
-        settings=AI_SYSTEM_SETTINGS,
-    )
+    with bind_audit_origin("ai", run_id=run.get("run_id")):
+        return await agent_tool_executor.execute_confirmed_run(
+            run,
+            current_user=current_user,
+            persist_ai_draft=_persist_ai_draft,
+            update_ai_draft_status=_update_ai_draft_status,
+            audit_ai_event=_audit_ai_event if record_tool_calls_enabled(AI_SYSTEM_SETTINGS) else None,
+            event_sink=event_sink,
+            settings=AI_SYSTEM_SETTINGS,
+        )
 
 
 async def _persist_ai_draft(
@@ -1639,13 +1641,20 @@ async def confirm_ai_agent_run_stream(run_id: str, body: AgentRunConfirmRequest,
         if executed and body.continue_conversation_id:
             await _run_confirmation_follow_up(stream, body, current_user, run)
 
-    return _start_confirmation_stream(stream, key, execute())
+    return _start_confirmation_stream(stream, key, execute)
 
 
-def _start_confirmation_stream(stream, key, coroutine):
+def _start_confirmation_stream(stream, key, execute):
     if key is not None:
         _ACTIVE_CONFIRMATIONS[key] = stream
-    task = asyncio.create_task(coroutine)
+    operation_ip = current_audit_ip_address()
+
+    async def run():
+        # A confirmed operation can finish after the initiating HTTP connection closes.
+        with bind_audit_ip_address(operation_ip):
+            await execute()
+
+    task = asyncio.create_task(run())
     _CONFIRMATION_TASKS.add(task)
 
     def finished(completed):
@@ -1717,7 +1726,7 @@ async def continue_saved_ai_confirmation(conversation_id: str, run_id: str, user
             body = AgentRunConfirmRequest(continue_conversation_id=conversation_id)
             await _run_confirmation_follow_up(stream, body, current_user, current)
 
-    return _start_confirmation_stream(stream, key, execute())
+    return _start_confirmation_stream(stream, key, execute)
 
 
 @router.post("/agent/conversations/{conversation_id}/confirmations/{run_id}/stop")

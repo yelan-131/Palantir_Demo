@@ -1,4 +1,4 @@
-"""Import the fictional relationship explorer fixture into an existing tenant.
+"""Import a fictional relationship explorer fixture into an existing tenant.
 
 Run from backend: python -m scripts.import_relationship_demo FIXTURE --tenant default
 Add --apply to commit the import, or --verify to inspect an existing import.
@@ -124,12 +124,24 @@ async def import_fixture(db, user, fixture):
         })
 
 
-async def run(args):
-    fixture = json.loads(args.fixture.read_text(encoding='utf-8'))
+def validate_fixture(fixture):
+    code_pattern = re.compile(r'(?:demo_relation_[a-z_]+|plm_lifecycle_[a-z][a-z0-9_]*)')
     for kind in ('objects', 'relations'):
         codes = [item['code'] for item in fixture[kind]]
-        if not codes or len(codes) != len(set(codes)) or not all(re.fullmatch(r'demo_relation_[a-z_]+', code) for code in codes):
+        if not codes or len(codes) != len(set(codes)) or not all(code_pattern.fullmatch(code) for code in codes):
             raise ValueError(f'Invalid demo {kind} codes')
+    if 'main_path' in fixture:
+        path = fixture['main_path']
+        object_codes = {item['code'] for item in fixture['objects']}
+        edges = {(item['source_object_code'], item['target_object_code']) for item in fixture['relations']}
+        if (len(path) < 2 or len(path) != len(set(path)) or not set(path).issubset(object_codes)
+                or any(edge not in edges for edge in zip(path, path[1:]))):
+            raise ValueError('The fixture main path must follow declared relationships from start to finish')
+
+
+async def run(args):
+    fixture = json.loads(args.fixture.read_text(encoding='utf-8'))
+    validate_fixture(fixture)
     async with AsyncSessionLocal() as db, db.begin() as transaction:
         tenant_id = await db.scalar(select(Tenant.id).where(Tenant.slug == args.tenant))
         admin_id = await db.scalar(select(func.min(User.id)).where(

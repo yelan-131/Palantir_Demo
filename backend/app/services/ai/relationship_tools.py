@@ -129,7 +129,7 @@ def _related_evidence(record: dict, object_type_id: int, related_type_id: int | 
             edges[edge_id] = edge
             detail = {
                 **reference.model_dump(), **edge.model_dump(exclude={"label"}), "relation": edge.label,
-                "direction": relation["direction"], "basis": relation.get("evidence"),
+                "direction": relation["direction"], "basis": related.get("evidence", relation.get("evidence")),
             }
             if related_type_id is not None:
                 detail["measurements"] = {

@@ -225,11 +225,41 @@ def test_definition_update_bumps_version_and_snapshots(client):
                 AuditLog.resource_id == created["id"],
                 AuditLog.action == "update",
             ))
-            return sorted(rows), json.loads(audit.new_values)
+            return sorted(rows), json.loads(audit.old_values), json.loads(audit.new_values)
 
-    versions, audit = asyncio.run(_versions_and_audit())
+    versions, previous, current = asyncio.run(_versions_and_audit())
     assert versions == [1, 2]
-    assert audit == {"version": 2, "status": "published"}
+    assert (previous["version"], current["version"]) == (1, 2)
+    assert previous["status"] == current["status"] == "published"
+    assert previous["nodes"] == current["nodes"]
+    assert current["changed_configuration"] == []
+
+
+def test_definition_publish_and_delete_record_reviewable_snapshots(client):
+    admin = _uid()
+    _seed_users([admin], admin_uid=admin)
+    headers = _headers(admin, is_admin=True)
+    payload = _definition_payload(f"wf-audit-{admin}", [[admin]], status="draft")
+    created = _ok(client.post("/api/v1/workflow/definitions", headers=headers, json=payload), "create")
+    url = f"/api/v1/workflow/definitions/{created['id']}"
+    payload["status"] = "published"
+    payload["steps"][1]["name"] = "质量审批"
+    _ok(client.put(url, headers=headers, json=payload), "publish")
+    _ok(client.delete(url, headers=headers), "delete")
+
+    rows = _ok(client.get("/api/v1/admin/audit-logs", headers=headers, params={
+        "user_id": admin, "resource_type": "workflow_def",
+    }), "audit")["data"]
+    assert [row["action"] for row in rows] == ["delete", "publish", "create"]
+    previous = json.loads(rows[1]["old_values"])
+    current = json.loads(rows[1]["new_values"])
+    assert previous["status"] == "draft"
+    assert current["status"] == "published"
+    assert previous["nodes"][1]["name"] == "审批1"
+    assert current["nodes"][1]["name"] == "质量审批"
+    assert current["changed_configuration"] == ["steps"]
+    assert "assignee_rules" not in rows[1]["new_values"]
+    assert json.loads(rows[0]["old_values"])["name"] == payload["name"]
 
 
 def test_get_definition_not_found_is_404(client):
@@ -329,6 +359,17 @@ def test_only_assigned_approver_can_act(client):
         json={"comment": "ok"},
     ), "approve")
     assert approved["status"] == "approved"
+    events = _ok(client.get("/api/v1/admin/audit-logs", headers=_headers(admin, is_admin=True), params={
+        "user_id": approver, "resource_type": "workflow_instance",
+    }), "audit")["data"]
+    assert [(row["action"], row["resource_id"]) for row in events] == [("approve", started["instance_id"])]
+    previous = json.loads(events[0]["old_values"])
+    current = json.loads(events[0]["new_values"])
+    assert (previous["node_id"], current["node_id"]) == ("approval-1", "end")
+    assert (previous["status"], current["status"]) == ("pending", "approved")
+    assert current["title"] == "auth-test"
+    assert current["workflow_version"] == 1
+    assert current["outcome"] == "approved"
 
 
 def test_act_on_finalized_instance_is_409(client):

@@ -7,6 +7,7 @@ import pytest
 import pytest_asyncio
 from fastapi import FastAPI, Header
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import null
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.api import admin
@@ -34,18 +35,21 @@ async def audit_client(monkeypatch):
             Form(id=43, tenant_id=2, code="private", name="其他租户表单"),
             Form(id=44, tenant_id=3, code="purchases", name="采购单"),
             Form(id=45, tenant_id=3, code="inventory", name="库存台账"),
-            AuditLog(id=1, **batch, new_values=json.dumps({"count": 2, "form_id": 42, "form_name": "原批次表单"})),
-            AuditLog(id=7, **{**batch, "tenant_id": 2, "user_id": 20}),
+            AuditLog(id=1, **batch, ip_address="2001:db8::10", operation_source="import",
+                new_values=json.dumps({"count": 2, "form_id": 42, "form_name": "原批次表单"})),
+            AuditLog(id=7, **{**batch, "tenant_id": 2, "user_id": 20},
+                operation_source="ai", ai_run_id="example-run"),
         ])
         await session.flush()
         session.add_all([
-            AuditLog(id=2, **record, resource_id=201, parent_event_id=1,
+            AuditLog(id=2, **record, resource_id=201, parent_event_id=1, ip_address="2001:db8::10",
                 new_values='{"code": "batch-value-A", "form_id": 42}'),
             AuditLog(id=3, **record, resource_id=202, parent_event_id=1,
                 old_values='{"code": "batch-value-B", "form_id": "42"}'),
-            AuditLog(id=4, **record, resource_id=203, new_values=old_data),
-            AuditLog(id=5, **record, resource_id=204, new_values=old_data),
-            AuditLog(id=6, tenant_id=1, user_id=10, action="login_success", resource_type="auth", timestamp=timestamp),
+            AuditLog(id=4, **record, resource_id=203, new_values=old_data, operation_source=null()),
+            AuditLog(id=5, **record, resource_id=204, new_values=old_data, operation_source="ai", ai_run_id="example-run"),
+            AuditLog(id=6, tenant_id=1, user_id=10, action="login_success", resource_type="auth",
+                timestamp=timestamp, ip_address="192.0.2.10"),
             AuditLog(id=8, **{**record, "tenant_id": 2, "user_id": 20}, resource_id=201, parent_event_id=7),
             AuditLog(id=9, **{**record, "tenant_id": 2, "user_id": 20}, resource_id=205,
                 parent_event_id=1, new_values='{"code": "other-tenant-value"}'),
@@ -84,6 +88,25 @@ async def audit_client(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_audit_source_and_ai_run_filter_never_assume_legacy_source(audit_client):
+    response = await audit_client.get("/admin/audit-logs", params={
+        "group_batches": True, "operation_source": "ai", "keyword": "example-run",
+    })
+    assert response.status_code == 200, response.text
+    events = response.json()["data"]
+    assert [(event["id"], event["operation_source"], event["ai_run_id"]) for event in events] == [
+        (5, "ai", "example-run"),
+    ]
+
+    response = await audit_client.get("/admin/audit-logs", params={"operation_source": "unrecorded"})
+    assert response.status_code == 200, response.text
+    events = response.json()["data"]
+    assert [(event["id"], event["operation_source"], event["ai_run_id"]) for event in events] == [
+        (4, None, None),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_grouped_list_counts_batches_once_and_keeps_same_time_legacy_rows(audit_client):
     response = await audit_client.get("/admin/audit-logs")
     assert response.status_code == 200, response.text
@@ -105,6 +128,9 @@ async def test_grouped_list_counts_batches_once_and_keeps_same_time_legacy_rows(
     assert [row["id"] for row in grouped["data"]] == [6, 5, 4, 1]
     assert [row["id"] for row in grouped["data"] if row["has_details"]] == [1]
     assert grouped["data"][-1]["form_name"] == "原批次表单"
+    assert {row["id"]: row["ip_address"] for row in grouped["data"]} == {
+        6: "192.0.2.10", 5: None, 4: None, 1: "2001:db8::10",
+    }
 
 
 @pytest.mark.asyncio
@@ -132,6 +158,9 @@ async def test_batch_details_paginate_and_keep_tenants_isolated(audit_client):
         assert [row["id"] for row in payload["data"]] == expected_ids
         assert all(row["tenant_id"] == 1 for row in payload["data"])
         assert all((row["form_id"], row["form_name"]) == (42, "当前批次表单") for row in payload["data"])
+        assert [row["ip_address"] for row in payload["data"]] == {
+            1: ["2001:db8::10"], 2: [None], 3: [],
+        }[page]
 
     other_tenant = {"X-Test-Tenant": "2"}
     assert (await audit_client.get("/admin/audit-logs/1/details", headers=other_tenant)).status_code == 404

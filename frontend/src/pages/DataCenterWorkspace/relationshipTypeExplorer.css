@@ -1,0 +1,413 @@
+.relationship-type-explorer {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+  container: relationship-type-explorer / inline-size;
+}
+
+.relationship-type-query,
+.relationship-type-results,
+.relationship-type-results-loading {
+  min-width: 0;
+  border: 1px solid var(--mf-border);
+  border-radius: var(--mf-panel-radius);
+  background: var(--mf-surface);
+}
+
+.relationship-type-results-loading {
+  padding: 22px;
+}
+
+.relationship-type-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+  min-height: 48px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--mf-border);
+}
+
+.relationship-type-section-header h2 {
+  margin: 0;
+  color: var(--mf-text);
+  font: inherit;
+  font-size: var(--ui-text-section-size);
+  font-weight: 600;
+  line-height: var(--ui-text-section-line);
+}
+
+.relationship-type-record-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.relationship-type-form {
+  display: grid;
+  gap: 14px;
+  padding: 16px;
+}
+
+.relationship-type-scope {
+  display: grid;
+  grid-template-columns: minmax(150px, 1fr) minmax(120px, 0.7fr) minmax(240px, 2.1fr);
+  align-items: end;
+  gap: 12px;
+}
+
+.relationship-type-field {
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+  font-size: var(--ui-text-control-size);
+}
+
+.relationship-type-filter-heading,
+.relationship-type-field label,
+.relationship-type-inspector-header label {
+  color: var(--mf-text);
+  font-weight: 600;
+}
+
+.relationship-type-filters {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px 12px;
+  border: 1px solid var(--mf-border);
+  border-radius: var(--mf-panel-radius);
+  background: var(--mf-panel-soft);
+}
+
+.relationship-type-filter-heading {
+  margin-bottom: 1px;
+  font-size: var(--ui-text-control-size);
+}
+
+.relationship-type-filter {
+  display: grid;
+  grid-template-columns: minmax(130px, 1.1fr) minmax(96px, 0.6fr) minmax(160px, 2fr) auto;
+  gap: 8px;
+  align-items: start;
+}
+
+.relationship-type-field .ant-select,
+.relationship-type-filter > .ant-select,
+.relationship-type-filter > .ant-input,
+.relationship-type-inspector-header .ant-select {
+  width: 100%;
+  min-width: 0;
+}
+
+.relationship-type-form-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.relationship-type-form-actions > .ant-btn-primary {
+  margin-inline-start: auto;
+}
+
+.relationship-type-form-actions > span,
+.relationship-type-result-count,
+.relationship-type-detail-meta,
+.relationship-type-evidence-note {
+  color: var(--mf-muted);
+  font-size: var(--ui-text-control-size);
+}
+
+.relationship-type-query > .ant-alert,
+.relationship-type-query > [role="status"],
+.relationship-type-result-notice {
+  margin: 14px 16px;
+}
+
+.relationship-type-board {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(284px, 28%, 360px);
+  min-height: 400px;
+  height: clamp(400px, 49vh, 720px);
+}
+
+.relationship-type-result-count {
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.relationship-type-canvas {
+  min-width: 0;
+  min-height: 0;
+  color: var(--mf-text);
+  background: var(--mf-panel-soft);
+  border-end-start-radius: var(--mf-panel-radius);
+  overflow: hidden;
+}
+
+.relationship-type-flow-node {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  box-sizing: border-box;
+  width: 162px;
+  min-height: 58px;
+  padding: 8px 11px;
+  color: var(--mf-text);
+  border: 1px solid var(--mf-border-strong);
+  border-radius: var(--mf-panel-radius);
+  background: var(--mf-surface);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.relationship-type-flow-node .ui-icon {
+  color: var(--mf-muted);
+}
+
+.relationship-type-flow-node strong,
+.relationship-type-flow-node small {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.relationship-type-flow-node strong {
+  font-size: var(--ui-text-body-size);
+  font-weight: 600;
+}
+
+.relationship-type-flow-node small {
+  color: var(--mf-muted);
+  font-size: var(--ui-text-caption-size);
+  font-variant-numeric: tabular-nums;
+}
+
+.relationship-type-canvas .react-flow__handle {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.relationship-type-flow-node:hover,
+.relationship-type-flow-label:hover,
+.relationship-type-flow-label.is-highlighted {
+  border-color: var(--mf-primary);
+}
+
+.relationship-type-flow-node.is-selected,
+.relationship-type-flow-label.is-selected {
+  border-color: var(--mf-primary);
+  outline: 1px solid var(--mf-primary);
+}
+
+.relationship-type-flow-node.is-selected .ui-icon {
+  color: var(--mf-primary);
+}
+
+.relationship-type-flow-label {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 168px;
+  min-height: 24px;
+  padding: 1px 5px 1px 7px;
+  border: 1px solid var(--mf-border);
+  border-radius: var(--ui-radius-control, 6px);
+  background: var(--mf-surface);
+  color: var(--mf-text);
+  font: inherit;
+  font-size: var(--ui-text-caption-size);
+  white-space: nowrap;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.relationship-type-flow-label span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.relationship-type-count {
+  padding: 0 4px;
+  background: var(--mf-panel-soft);
+  border-radius: var(--ui-radius-tag, 4px);
+  color: var(--mf-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.relationship-type-canvas .react-flow__controls {
+  border: 1px solid var(--mf-border-strong);
+  border-radius: var(--ui-radius-control, 6px);
+  overflow: hidden;
+  box-shadow: none;
+}
+
+.relationship-type-canvas .react-flow__controls-button {
+  background: var(--mf-surface);
+  border-color: var(--mf-border);
+  color: var(--mf-text);
+  fill: currentColor;
+}
+
+.relationship-type-canvas .react-flow__controls-button:hover {
+  background: var(--mf-hover);
+}
+
+.relationship-type-flow-label:focus-visible,
+.relationship-type-flow-node:focus-visible,
+.relationship-type-canvas .react-flow__controls-button:focus-visible,
+.relationship-type-record-link:focus-visible,
+.relationship-type-records a:focus-visible {
+  outline: 2px solid var(--mf-primary);
+  outline-offset: 2px;
+}
+
+.relationship-type-inspector {
+  display: grid;
+  min-width: 0;
+  min-height: 0;
+  grid-template-rows: auto minmax(0, 1fr);
+  border-inline-start: 1px solid var(--mf-border);
+}
+
+.relationship-type-inspector-header {
+  display: grid;
+  gap: 6px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--mf-border);
+}
+
+.relationship-type-inspector-content {
+  padding: 12px 14px;
+  min-width: 0;
+  overflow: auto;
+  scrollbar-gutter: stable;
+}
+
+.relationship-type-detail-meta,
+.relationship-type-record-pair {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  overflow-wrap: anywhere;
+}
+
+.relationship-type-records {
+  padding: 0;
+  margin: 4px 0 8px;
+  list-style: none;
+}
+
+.relationship-type-records li {
+  padding: 9px 0;
+  border-bottom: 1px solid var(--mf-border);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.relationship-type-records a {
+  font-weight: 600;
+}
+
+.relationship-type-records dl {
+  margin: 2px 0 0;
+  font-size: var(--ui-text-caption-size);
+}
+
+.relationship-type-records dl > div {
+  display: grid;
+  grid-template-columns: minmax(0, 0.95fr) minmax(0, 1fr);
+  gap: 8px;
+  align-items: baseline;
+  margin-top: 2px;
+}
+
+.relationship-type-records dt {
+  color: var(--mf-muted);
+}
+
+.relationship-type-records dd {
+  margin: 0;
+  color: var(--mf-text);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+@container relationship-type-explorer (max-width: 760px) {
+  .relationship-type-board {
+    height: auto;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(320px, 44vh) minmax(140px, auto);
+  }
+
+  .relationship-type-canvas {
+    border-radius: 0;
+  }
+
+  .relationship-type-inspector {
+    border-inline-start: none;
+    border-top: 1px solid var(--mf-border);
+  }
+
+  .relationship-type-inspector-content {
+    max-height: 340px;
+  }
+
+  .relationship-type-scope {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+
+  .relationship-type-scope > :last-child {
+    grid-column: 1 / -1;
+  }
+}
+
+@container relationship-type-explorer (max-width: 460px) {
+  .relationship-type-section-header,
+  .relationship-type-form {
+    padding-inline: 12px;
+  }
+
+  .relationship-type-filter {
+    grid-template-columns: minmax(0, 1fr) minmax(102px, 1fr) auto;
+  }
+
+  .relationship-type-filter > .ant-btn {
+    grid-column: 3;
+    grid-row: 1;
+  }
+
+  .relationship-type-filter > :nth-child(3) {
+    grid-column: 1 / -1;
+  }
+
+  .relationship-type-form-actions > span {
+    order: 1;
+    flex-basis: 100%;
+  }
+}
+
+@container relationship-type-explorer (max-width: 255px) {
+  .relationship-type-filter {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .relationship-type-filter > :nth-child(2) {
+    grid-column: 1 / -1;
+  }
+
+  .relationship-type-filter > .ant-btn {
+    grid-column: 2;
+  }
+}

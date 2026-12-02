@@ -1,7 +1,7 @@
 import { PropertyGroup, PropertyInspectorHeader } from '@/components/PropertyInspector';
 import InspectorTabs from '@/components/PropertyInspector/InspectorTabs';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Key, ReactNode } from 'react';
+import type { Key } from 'react';
 import {
   CloseOutlined,
   DeleteOutlined,
@@ -41,6 +41,8 @@ import {
   adminUpdateUser,
 } from '@/services/api';
 import { formatServerDateTime } from '@/utils/dateTime';
+import { IdentityDirectory, IdentityDirectoryName } from './IdentityDirectory';
+import type { IdentityDirectoryColumn } from './IdentityDirectory';
 import { IdentityInspectorValues } from './IdentityInspectorValues';
 import { useVisibleElementWidth } from './useVisibleElementWidth';
 
@@ -51,6 +53,7 @@ interface UserItem {
   username: string;
   display_name?: string;
   email?: string;
+  phone?: string | null;
   avatar_url?: string | null;
   is_active: boolean;
   is_admin: boolean;
@@ -68,14 +71,16 @@ interface UserItem {
 
 type ImportRow = Record<string, string>;
 type UserDetailMode = 'view' | 'edit' | 'saving';
+type UserEditValues = Pick<UserItem, 'display_name' | 'email' | 'phone' | 'is_active' | 'is_admin'>;
 
-const csvHeaders = 'username,display_name,email,avatar_url,password,role_names,org_names,is_active';
+const csvHeaders = 'username,display_name,email,phone,password,role_names,org_names,is_active';
+const phoneMaxLength = 40;
 const visibleTagCount = 2;
 
 function renderCompactTags<T>(
   items: T[] | undefined,
   getKey: (item: T) => Key,
-  getLabel: (item: T) => ReactNode,
+  getLabel: (item: T) => string,
   getColor: (item: T) => string,
   emptyText = '未分配',
 ) {
@@ -83,10 +88,11 @@ function renderCompactTags<T>(
   if (!safeItems.length) return <Typography.Text type="secondary">{emptyText}</Typography.Text>;
   return (
     <span className="management-tag-line">
-      {safeItems.slice(0, visibleTagCount).map((item) => (
-        <Tag key={getKey(item)} color={getColor(item)}>{getLabel(item)}</Tag>
-      ))}
-      {safeItems.length > visibleTagCount && <Tag>+{safeItems.length - visibleTagCount}</Tag>}
+      {safeItems.slice(0, visibleTagCount).map((item) => {
+        const label = getLabel(item);
+        return <Tag key={getKey(item)} color={getColor(item)} title={label}>{label}</Tag>;
+      })}
+      {safeItems.length > visibleTagCount && <Tag className="identity-record-more">+{safeItems.length - visibleTagCount}</Tag>}
     </span>
   );
 }
@@ -95,6 +101,59 @@ function getUserAvatarText(user: UserItem) {
   const source = user.display_name || user.username || '?';
   return source.trim().slice(0, 1).toUpperCase();
 }
+
+const userColumns: IdentityDirectoryColumn<UserItem>[] = [
+  {
+    key: 'user',
+    label: '用户',
+    render: (user) => (
+      <IdentityDirectoryName
+        name={user.display_name || user.username}
+        code={user.username}
+        icon={<Avatar shape="square" src={user.avatar_url || undefined}>{getUserAvatarText(user)}</Avatar>}
+      />
+    ),
+  },
+  {
+    key: 'email',
+    label: '邮箱',
+    render: (user) => <span className="identity-record-truncate" title={user.email}>{user.email || '—'}</span>,
+  },
+  {
+    key: 'roles',
+    label: '角色',
+    render: (user) => renderCompactTags(user.roles, (role) => role.id, (role) => role.label, () => 'blue'),
+  },
+  {
+    key: 'organization',
+    label: '组织',
+    render: (user) => renderCompactTags(user.org_units, (org) => org.id, (org) => org.name, (org) => org.is_primary ? 'green' : 'default'),
+  },
+  {
+    key: 'status',
+    label: '安全状态',
+    render: (user) => (
+      <span className="identity-record-statuses">
+        <span className="identity-record-status" data-active={user.is_active || undefined}>{user.is_active ? '启用' : '停用'}</span>
+        {user.is_admin && <Tag color="red">管理员</Tag>}
+        {user.locked_until && <Tag color="red">锁定</Tag>}
+        {user.force_password_change && <Tag color="orange">强制改密</Tag>}
+        {user.mfa_enabled && <Tag color="blue">MFA</Tag>}
+        {user.sso_subject && <Tag color="purple">SSO</Tag>}
+      </span>
+    ),
+  },
+  {
+    key: 'last-login',
+    label: '最近登录',
+    render: (user) => {
+      const lastLogin = formatServerDateTime(user.last_login_at);
+      return <span className="identity-record-truncate ui-num" title={lastLogin}>{lastLogin}</span>;
+    },
+  },
+];
+
+const compactUserColumns = userColumns.filter(({ key }) => key !== 'email' && key !== 'last-login');
 
 function normalizeUserPayload(values: any) {
   return {
@@ -105,19 +164,17 @@ function normalizeUserPayload(values: any) {
   };
 }
 
-function getUserFormValues(user: UserItem) {
-  const primary = user.org_units?.find((org) => org.is_primary) || user.org_units?.[0];
+function isBuiltInAdmin(user: UserItem) {
+  return user.username === 'admin';
+}
+
+function getUserEditValues(user: UserEditValues): UserEditValues {
   return {
-    username: user.username,
     display_name: user.display_name,
     email: user.email,
-    avatar_url: user.avatar_url,
+    phone: user.phone,
     is_active: user.is_active,
     is_admin: user.is_admin,
-    role_ids: user.roles?.map((role) => role.id) || [],
-    org_unit_ids: user.org_units?.map((org) => org.id) || [],
-    primary_org_unit_id: primary?.id,
-    position_title: primary?.position_title,
   };
 }
 
@@ -137,6 +194,7 @@ export default function UserManagement({ active }: { active: boolean }) {
   const [userPageSize, setUserPageSize] = useState(100);
   const latestRequest = useRef(0);
   const listPanel = useRef<HTMLElement>(null);
+  const listScroll = useRef<HTMLDivElement>(null);
   const showExtraColumns = useVisibleElementWidth(listPanel) >= 840;
   const [form] = Form.useForm();
 
@@ -183,13 +241,10 @@ export default function UserManagement({ active }: { active: boolean }) {
     }
   };
 
-  const saveUserInline = async (record: UserItem, values: any) => {
-    const payload = normalizeUserPayload(values);
-    const { username, password, ...updates } = payload;
-    void username;
-    void password;
+  const saveUserInline = async (record: UserItem, values: UserEditValues) => {
+    if (isBuiltInAdmin(record)) return false;
     try {
-      await adminUpdateUser(record.id, updates);
+      await adminUpdateUser(record.id, getUserEditValues(values));
       message.success('用户已更新');
       await fetchData();
       return true;
@@ -231,7 +286,7 @@ export default function UserManagement({ active }: { active: boolean }) {
           username: row.username,
           display_name: row.display_name || row.username,
           email: row.email,
-          avatar_url: row.avatar_url,
+          phone: row.phone,
           password: row.password || 'ChangeMe123!',
           role_ids: roleIds,
           org_unit_ids: orgIds,
@@ -253,7 +308,7 @@ export default function UserManagement({ active }: { active: boolean }) {
 
   const filteredUsers = useMemo(() => {
     const term = query.trim().toLowerCase();
-    return users.filter(user => [user.username, user.display_name, user.email, ...(user.roles || []).map(role => role.label), ...(user.org_units || []).map(org => org.name)].some(value => value?.toLowerCase().includes(term)));
+    return users.filter(user => [user.username, user.display_name, user.email, user.phone, ...(user.roles || []).map(role => role.label), ...(user.org_units || []).map(org => org.name)].some(value => value?.toLowerCase().includes(term)));
   }, [users, query]);
   const currentPage = Math.min(userPage, Math.max(1, Math.ceil(filteredUsers.length / userPageSize)));
   const pagedUsers = useMemo(() => {
@@ -290,7 +345,18 @@ export default function UserManagement({ active }: { active: boolean }) {
   return (
     <div className="user-management-console">
       <div className="identity-directory-toolbar user-management-toolbar">
-        <Input.Search className="identity-directory-search user-directory-search" aria-label="搜索用户" placeholder="搜索姓名、账号、邮箱、角色或组织" allowClear value={query} onChange={event => { setQuery(event.target.value); setUserPage(1); }} />
+        <Input.Search
+          className="identity-directory-search user-directory-search"
+          aria-label="搜索用户"
+          placeholder="搜索姓名、账号、邮箱、手机号、角色或组织"
+          allowClear
+          value={query}
+          onChange={(event) => {
+            setQuery(event.target.value);
+            setUserPage(1);
+            listScroll.current?.scrollTo({ top: 0 });
+          }}
+        />
         <Space>
           <Button aria-label="刷新用户列表" title="刷新用户列表" icon={<ReloadOutlined />} loading={loading} onClick={() => void fetchData()} />
           <Button icon={<UploadOutlined />} onClick={() => setImportOpen(true)}>导入</Button>
@@ -299,83 +365,36 @@ export default function UserManagement({ active }: { active: boolean }) {
       </div>
 
       <div className="user-management-workbench">
-        <section ref={listPanel} className="identity-directory-list user-list-panel" aria-label="用户列表">
-          <Table<UserItem>
-            dataSource={pagedUsers}
-            rowKey="id"
-            loading={loading}
-            size="small"
-            className="identity-directory-table user-management-table"
-            tableLayout="fixed"
-            scroll={{ x: 360, y: '100%' }}
-            pagination={false}
-            rowClassName={(record) => (record.id === selectedUser?.id ? 'user-row-selected' : '')}
-            onRow={(record) => ({ onClick: () => selectUser(record.id) })}
-            columns={[
-              {
-                title: '用户',
-                width: showExtraColumns ? '20%' : '34%',
-                render: (_value, record) => <button type="button" className="identity-directory-item user-directory-person" aria-current={record.id === selectedUser?.id || undefined}>
-                  <Avatar className="identity-directory-avatar user-table-avatar" size={32} src={record.avatar_url || undefined}>{getUserAvatarText(record)}</Avatar>
-                  <span><strong title={record.display_name || record.username}>{record.display_name || record.username}</strong><small title={record.username}>{record.username}</small></span>
-                </button>,
-              },
-              { title: '邮箱', dataIndex: 'email', width: '22%', ellipsis: true, hidden: !showExtraColumns },
-              {
-                title: '角色',
-                dataIndex: 'roles',
-                width: showExtraColumns ? '13%' : '19%',
-                render: (items: RoleItem[]) => renderCompactTags(items, (role) => role.id, (role) => role.label, () => 'blue'),
-              },
-              {
-                title: '组织',
-                dataIndex: 'org_units',
-                width: showExtraColumns ? '13%' : '19%',
-                render: (items: UserItem['org_units']) => renderCompactTags(
-                  items,
-                  (org) => org.id,
-                  (org) => org.name,
-                  (org) => (org.is_primary ? 'green' : 'default'),
-                ),
-              },
-              {
-                title: '安全状态',
-                width: showExtraColumns ? '17%' : '28%',
-                render: (_value, record) => (
-                  <Space size={4} wrap>
-                    {record.is_active ? <Tag color="green">启用</Tag> : <Tag>停用</Tag>}
-                    {record.is_admin && <Tag color="red">管理员</Tag>}
-                    {record.locked_until && <Tag color="red">锁定</Tag>}
-                    {record.force_password_change && <Tag color="orange">强制改密</Tag>}
-                    {record.mfa_enabled && <Tag color="blue">MFA</Tag>}
-                    {record.sso_subject && <Tag color="purple">SSO</Tag>}
-                  </Space>
-                ),
-              },
-              {
-                title: '最近登录',
-                hidden: !showExtraColumns,
-                width: '15%',
-                ellipsis: true,
-                render: (_value, record) => formatServerDateTime(record.last_login_at),
-              },
-            ]}
-          />
-          <div className="identity-directory-footer user-management-pagination">
-            <Pagination
-              current={currentPage}
-              pageSize={userPageSize}
-              total={filteredUsers.length}
-              showSizeChanger
-              pageSizeOptions={[20, 50, 100, 200]}
-              showTotal={(total) => `共 ${total} 个用户`}
-              onChange={(page, pageSize) => {
-                setUserPage(page);
-                setUserPageSize(pageSize);
-              }}
-            />
-          </div>
-        </section>
+        <IdentityDirectory
+          label="用户列表"
+          className={`user-list-panel${showExtraColumns ? ' has-extra-columns' : ''}`}
+          columns={showExtraColumns ? userColumns : compactUserColumns}
+          records={pagedUsers}
+          selectedId={selectedUser?.id}
+          loading={loading}
+          emptyText={query.trim() ? '未找到匹配的用户' : '暂无用户'}
+          panelRef={listPanel}
+          scrollRef={listScroll}
+          onSelect={selectUser}
+          footer={(
+            <>
+              <span aria-live="polite">共 {filteredUsers.length.toLocaleString('zh-CN')} 个用户</span>
+              <Pagination
+                current={currentPage}
+                pageSize={userPageSize}
+                total={filteredUsers.length}
+                size="small"
+                showSizeChanger
+                pageSizeOptions={[20, 50, 100, 200]}
+                onChange={(page, pageSize) => {
+                  setUserPage(page);
+                  setUserPageSize(pageSize);
+                  listScroll.current?.scrollTo({ top: 0 });
+                }}
+              />
+            </>
+          )}
+        />
 
         <UserPreviewPanel
           key={selectedUser?.id}
@@ -385,8 +404,6 @@ export default function UserManagement({ active }: { active: boolean }) {
             if (mode === 'edit' && selectedUser) setSelectedUserId(selectedUser.id);
             setDetailMode(mode);
           }}
-          roles={roles}
-          orgOptions={orgOptions}
           onSave={saveUserInline}
           onDelete={deleteUser}
         />
@@ -399,7 +416,7 @@ export default function UserManagement({ active }: { active: boolean }) {
           </Form.Item>
           <Form.Item label="姓名" name="display_name"><Input /></Form.Item>
           <Form.Item label="邮箱" name="email"><Input /></Form.Item>
-          <Form.Item label="头像地址" name="avatar_url"><Input placeholder="https://... 或 /assets/avatar.png" /></Form.Item>
+          <Form.Item label="手机号" name="phone"><Input type="tel" maxLength={phoneMaxLength} /></Form.Item>
           <Form.Item label="初始密码" name="password" rules={[{ required: true }]}>
             <Input.Password />
           </Form.Item>
@@ -435,25 +452,22 @@ function UserPreviewPanel({
   user,
   mode,
   onModeChange,
-  roles,
-  orgOptions,
   onSave,
   onDelete,
 }: {
   user: UserItem | null;
   mode: UserDetailMode;
   onModeChange: (mode: UserDetailMode) => void;
-  roles: RoleItem[];
-  orgOptions: Array<{ label: string; value: number }>;
-  onSave: (record: UserItem, values: any) => Promise<boolean>;
+  onSave: (record: UserItem, values: UserEditValues) => Promise<boolean>;
   onDelete: (record: UserItem) => Promise<void>;
 }) {
   const [activeTab, setActiveTab] = useState('overview');
-  const editing = mode !== 'view';
-  const saving = mode === 'saving';
+  const canEdit = user !== null && !isBuiltInAdmin(user);
+  const editing = canEdit && mode !== 'view';
+  const saving = editing && mode === 'saving';
   const [sessions, setSessions] = useState<any[]>([]);
   const [sessionsLoading, setSessionsLoading] = useState(false);
-  const [inlineForm] = Form.useForm();
+  const [inlineForm] = Form.useForm<UserEditValues>();
 
   const userId = user?.id;
   const loadSessions = useCallback(async () => {
@@ -483,6 +497,7 @@ function UserPreviewPanel({
   }
 
   const saveEdit = async () => {
+    if (!editing || saving) return;
     onModeChange('saving');
     try {
       const values = await inlineForm.validateFields();
@@ -494,7 +509,8 @@ function UserPreviewPanel({
   };
 
   const startEdit = () => {
-    inlineForm.setFieldsValue(getUserFormValues(user));
+    if (!canEdit) return;
+    inlineForm.setFieldsValue(getUserEditValues(user));
     if (activeTab === 'sessions') setActiveTab('overview');
     onModeChange('edit');
   };
@@ -525,56 +541,36 @@ function UserPreviewPanel({
                 <IdentityInspectorValues items={[{ label: '账号', value: user.username }]} />
                 <Form.Item label="姓名" name="display_name"><Input /></Form.Item>
                 <Form.Item label="邮箱" name="email"><Input /></Form.Item>
-                <Form.Item label="头像地址" name="avatar_url"><Input placeholder="https://... 或 /assets/avatar.png" /></Form.Item>
-                <IdentityInspectorValues items={loginValues} />
+                <Form.Item label="手机号" name="phone"><Input type="tel" maxLength={phoneMaxLength} /></Form.Item>
               </>
             ) : (
               <IdentityInspectorValues items={[
                 { label: '账号', value: user.username },
                 { label: '姓名', value: user.display_name || null },
                 { label: '邮箱', value: user.email || null },
-                { label: '头像地址', value: user.avatar_url || null },
-                ...loginValues,
+                { label: '手机号', value: user.phone },
               ]} />
             )}
           </PropertyGroup>
           <PropertyGroup title="角色">
-            {editing ? (
-              <Form.Item label="已分配角色" name="role_ids">
-                <Select mode="multiple" options={roles.map((role) => ({ label: role.label, value: role.id }))} />
-              </Form.Item>
-            ) : (
-              <IdentityInspectorValues items={[{
-                label: '已分配角色',
-                value: user.roles?.length
-                  ? <span className="identity-preview-tags">{user.roles.map((role) => <Tag key={role.id}>{role.label}</Tag>)}</span>
-                  : '未分配',
-              }]} />
-            )}
+            <IdentityInspectorValues items={[{
+              label: '已分配角色',
+              value: user.roles?.length
+                ? <span className="identity-preview-tags">{user.roles.map((role) => <Tag key={role.id}>{role.label}</Tag>)}</span>
+                : '未分配',
+            }]} />
           </PropertyGroup>
           <PropertyGroup title="组织">
-            {editing ? (
-              <>
-                <Form.Item label="所属组织" name="org_unit_ids">
-                  <Select mode="multiple" options={orgOptions} />
-                </Form.Item>
-                <Form.Item label="主组织" name="primary_org_unit_id">
-                  <Select allowClear options={orgOptions} />
-                </Form.Item>
-                <Form.Item label="岗位" name="position_title"><Input /></Form.Item>
-              </>
-            ) : (
-              <IdentityInspectorValues items={[
-                {
-                  label: '所属组织',
-                  value: user.org_units?.length
-                    ? <span className="identity-preview-tags">{user.org_units.map((org) => <Tag key={org.id}>{org.name}</Tag>)}</span>
-                    : '未分配',
-                },
-                { label: '主组织', value: primaryOrg?.name },
-                { label: '岗位', value: primaryOrg?.position_title || null },
-              ]} />
-            )}
+            <IdentityInspectorValues items={[
+              {
+                label: '所属组织',
+                value: user.org_units?.length
+                  ? <span className="identity-preview-tags">{user.org_units.map((org) => <Tag key={org.id}>{org.name}</Tag>)}</span>
+                  : '未分配',
+              },
+              { label: '主组织', value: primaryOrg?.name },
+              { label: '岗位', value: primaryOrg?.position_title || null },
+            ]} />
           </PropertyGroup>
         </>
       ),
@@ -589,7 +585,7 @@ function UserPreviewPanel({
             {editing ? (
               <>
                 <Form.Item label="启用" name="is_active" valuePropName="checked"><Switch /></Form.Item>
-                <Form.Item label="超级管理员" name="is_admin" valuePropName="checked"><Switch disabled={saving || user.username === 'admin'} /></Form.Item>
+                <Form.Item label="超级管理员" name="is_admin" valuePropName="checked"><Switch /></Form.Item>
               </>
             ) : (
               <IdentityInspectorValues items={[
@@ -680,7 +676,7 @@ function UserPreviewPanel({
             {user.is_admin && <Tag color="red">管理员</Tag>}
           </span>
         )}
-        actions={editing ? (
+        actions={!canEdit ? undefined : editing ? (
           <>
             <Button size="small" type="primary" icon={<SaveOutlined />} loading={saving} onClick={saveEdit}>保存</Button>
             <Button size="small" icon={<CloseOutlined />} disabled={saving} onClick={() => onModeChange('view')}>取消</Button>
@@ -688,11 +684,9 @@ function UserPreviewPanel({
         ) : (
           <>
             <Button size="small" icon={<EditOutlined />} onClick={startEdit}>编辑</Button>
-            {user.username !== 'admin' && (
-              <Popconfirm title="确定删除该用户？" onConfirm={() => onDelete(user)}>
-                <Button size="small" danger icon={<DeleteOutlined />}>删除</Button>
-              </Popconfirm>
-            )}
+            <Popconfirm title="确定删除该用户？" onConfirm={() => onDelete(user)}>
+              <Button size="small" danger icon={<DeleteOutlined />}>删除</Button>
+            </Popconfirm>
           </>
         )}
       />

@@ -7,12 +7,13 @@ from typing import Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy import func, select
+from app.services.records import change_audit
+from app.services.workflow_audit import changed_workflow_sections, definition_audit_values, instance_audit_values
 from app.services.workflow_definitions import WorkflowDefCreate, stage_workflow_definition, update_workflow_definition
 
 router = APIRouter()
 
 from app.api.deps import current_tenant_id, current_user_id, get_current_user, require_admin
-from app.core.audit import write_audit_log
 from app.core.permissions import evaluate_form_permission
 
 
@@ -194,16 +195,16 @@ async def create_definition(body: WorkflowDefCreate, user: dict = Depends(requir
     async def _query(db):
         tenant_id = current_tenant_id(user)
         d = await stage_workflow_definition(db, body, user)
-        await db.commit()
-        await db.refresh(d)
-        await write_audit_log(
+        await change_audit(
+            db,
             tenant_id=tenant_id,
             user_id=current_user_id(user),
             action="create",
             resource_type="workflow_def",
             resource_id=d.id,
-            new_values=body.dict(),
+            new_values=definition_audit_values(d),
         )
+        await db.commit()
         return {"id": d.id, "name": d.name, "status": d.status, "version": d.version}
 
     return await _try_db(_query)
@@ -221,16 +222,26 @@ async def update_definition(def_id: int, body: WorkflowDefCreate, user: dict = D
         d = await db.scalar(select(WorkflowDef).where(WorkflowDef.id == def_id, WorkflowDef.tenant_id == tenant_id).with_for_update())
         if d is None:
             return None
+        previous = definition_audit_values(d)
+        previous_config = _definition_config(d)
         update_workflow_definition(db, d, body, user)
-        await db.commit()
-        await write_audit_log(
+        current = definition_audit_values(d)
+        current["changed_configuration"] = changed_workflow_sections(previous_config, _definition_config(d))
+        action = "update"
+        previous_status = (previous["status"] or "").lower()
+        if previous_status not in STARTABLE_DEFINITION_STATUSES and d.status in STARTABLE_DEFINITION_STATUSES:
+            action = "publish"
+        await change_audit(
+            db,
             tenant_id=tenant_id,
             user_id=current_user_id(user),
-            action="update",
+            action=action,
             resource_type="workflow_def",
             resource_id=d.id,
-            new_values={"version": d.version, "status": d.status},
+            old_values=previous,
+            new_values=current,
         )
+        await db.commit()
         return {"id": d.id, "version": d.version, "status": d.status}
 
     result = await _try_db(_query)
@@ -245,8 +256,10 @@ async def delete_definition(def_id: int, user: dict = Depends(require_admin)):
     async def _query(db):
         from app.models.relational import WorkflowDef, WorkflowDefVersion, WorkflowInstance
         tenant_id = current_tenant_id(user)
-        d = await db.get(WorkflowDef, def_id)
-        if not d or d.tenant_id != tenant_id:
+        d = await db.scalar(select(WorkflowDef).where(
+            WorkflowDef.id == def_id, WorkflowDef.tenant_id == tenant_id,
+        ).with_for_update())
+        if d is None:
             return None
         instance_count = await db.scalar(
             select(func.count(WorkflowInstance.id)).where(WorkflowInstance.workflow_id == def_id)
@@ -259,14 +272,16 @@ async def delete_definition(def_id: int, user: dict = Depends(require_admin)):
         for row in version_rows:
             await db.delete(row)
         await db.delete(d)
-        await db.commit()
-        await write_audit_log(
+        await change_audit(
+            db,
             tenant_id=tenant_id,
             user_id=current_user_id(user),
             action="delete",
             resource_type="workflow_def",
             resource_id=def_id,
+            old_values=definition_audit_values(d),
         )
+        await db.commit()
         return {"ok": True}
 
     result = await _try_db(_query)
@@ -623,16 +638,16 @@ async def start_instance(def_id: int, body: WorkflowStartRequest, user: dict = D
                     node_id=current_step.get("node_id", current_step.get("name", "")),
                 ))
             await _add_approval_notifications(db, tenant_id, approver_ids, body.title, inst.id)
-        await db.commit()
-        await db.refresh(inst)
-        await write_audit_log(
+        await change_audit(
+            db,
             tenant_id=tenant_id,
-            user_id=current_user_id(user),
+            user_id=initiator_id,
             action="start",
             resource_type="workflow_instance",
             resource_id=inst.id,
-            new_values={"workflow_id": def_id, "title": body.title, "resource_type": body.resource_type, "resource_id": body.resource_id},
+            new_values=instance_audit_values(inst, state),
         )
+        await db.commit()
         return {
             "instance_id": inst.id,
             "status": inst.status,
@@ -779,6 +794,8 @@ async def _act_on_step(inst_id: int, body: StepApprovalRequest, action: str, use
             )
             db.add(acting_approval)
 
+        previous = instance_audit_values(inst, state)
+
         async def finalize():
             from app.services.material_workflow import sync_material_instance
             await sync_material_instance(db, inst, user=user or {}, action=action, comment=body.comment)
@@ -786,13 +803,20 @@ async def _act_on_step(inst_id: int, body: StepApprovalRequest, action: str, use
             await sync_form_application_instance(db, inst, user=user or {}, action=action, comment=body.comment)
             from app.services.approval_notifications import notify_result
             await notify_result(db, inst, action=action, comment=body.comment)
-            from app.models.relational import AuditLog
-            db.add(AuditLog(tenant_id=tenant_id, user_id=acting_user_id, action=action,
-                            resource_type='workflow_instance', resource_id=inst.id))
+            current = instance_audit_values(inst, state)
+            if action == "reject":
+                outcome = "rejected" if inst.status == "rejected" else "rerouted"
+            elif inst.status == "approved":
+                outcome = "approved"
+            else:
+                outcome = "advanced" if current["step"] != previous["step"] else "waiting"
+            await change_audit(
+                db, tenant_id=tenant_id, user_id=acting_user_id, action=action,
+                resource_type="workflow_instance", resource_id=inst.id,
+                old_values=previous, new_values={**current, "outcome": outcome},
+            )
             if shared_db is None:
                 await db.commit()
-            else:
-                await db.flush()
 
         acting_approval.action = action
         acting_approval.comment = body.comment
@@ -950,19 +974,23 @@ async def cancel_instance(inst_id: int, user: dict = Depends(get_current_user)):
         if source_form and source_form.tenant_id == tenant_id and cancel_vars.get("record_id"):
             if await events(db, source_form, cancel_vars["record_id"]):
                 raise HTTPException(409, "表单申请请通过审批或驳回结束处理")
+        state = material_state
+        previous = instance_audit_values(inst, state)
         inst.status = "cancelled"
-        state = _safe_json(inst.workflow_state, {})
         state["current_node"] = "end"
         _set_current_assignees(state, [])
         inst.workflow_state = json.dumps(state, ensure_ascii=False)
-        await db.commit()
-        await write_audit_log(
+        await change_audit(
+            db,
             tenant_id=tenant_id,
             user_id=acting_user_id,
             action="cancel",
             resource_type="workflow_instance",
             resource_id=inst.id,
+            old_values=previous,
+            new_values={**instance_audit_values(inst, state), "outcome": "cancelled"},
         )
+        await db.commit()
         return {"id": inst.id, "status": "cancelled"}
 
     result = await _try_db(_query)

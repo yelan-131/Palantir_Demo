@@ -22,6 +22,7 @@ import {
   type FilterContribution, type PageDefinition, type PageState, type PageWidget, type SubmittedFilter,
 } from './model';
 import Inspector, {pageSections, type BusinessTab, type Panel, type PropertyTarget, type WidgetTab} from './Inspector';
+import {defaultInspectorTab} from './inspectorCapabilities';
 import type {MetricTrialContext, MetricTrialScopeSource} from './MetricTrial';
 import {buildAnalyticsContextMenu} from '../AppPrograms/AnalyticsContextMenu';
 import '../AppPrograms/analytics-workspace.css';
@@ -202,7 +203,10 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
             setDraft(definition);
             setEditing(openEditor);
             setPanel(initialWidget ? 'widget' : startInEditor ? 'add' : 'style');
-            if (startInEditor) setSelected(initialWidget?.id);
+            if (startInEditor) {
+              setSelected(initialWidget?.id);
+              if (businessDataFormId === undefined) setWidgetTab(defaultInspectorTab(initialWidget?.type));
+            }
           }
         } else {
           const response = await api.get(`/pages/${code}`);
@@ -233,7 +237,7 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
       setWidgetTab('data');
       return;
     }
-    if (isDashboard) return;
+    if (isDashboard && component?.type !== 'record-list') return;
     setSelected(component?.id);
     setPanel('widget');
     if (!sourceEditor) {
@@ -643,7 +647,7 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
     return () => window.removeEventListener('keydown', onEscape, true);
   }, [editing, exitBusy, exitPrompt, sourceActive, previewing, exitDirty, state]);
   const cancelExit = () => {setExitPrompt(false);setExitError('');routeExit.current?.reset();routeExit.current=undefined;};
-  const beginEditing = async (next:Panel, id?:string, tab:WidgetTab='basic', section?:'appearance'|'interaction') => {
+  const beginEditing = async (next:Panel, id?:string, tab?:WidgetTab, section?:'appearance'|'interaction') => {
     if(saving||sourceActive)return;
     if(sourceEditor){setSourceEditor(undefined);sourceInitialTab.current=undefined;}
     let definition = draft;
@@ -661,7 +665,10 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
     const requested = widgets?.find(widget=>widget.id===(id||selected));
     if (id && !requested) message.info('此组件不在当前草稿中。');
     const selection = requested ?? widgets?.find(widget=>widget.type!=='record-filter') ?? widgets?.[0];
-    setPanel(next);setSelected(selection?.id);setWidgetTab(tab);
+    const defaultTab = next==='widget' ? defaultInspectorTab(selection?.type) : 'basic';
+    const keepListTab = next==='widget' && editing && selection?.type==='record-list' && selection.id===selected;
+    setPanel(next);setSelected(selection?.id);
+    setWidgetTab(tab ?? (keepListTab ? widgetTab : defaultTab));
     setPropertyTarget(section && requested ? {section} : undefined);
     return !id || requested ? definition : undefined;
   };
@@ -686,18 +693,17 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
     }
   };
   const contextWidget = active?.widgets.find(item => item.id === contextWidgetId);
-  const sourceIsBusiness = source && !['analysis', 'analytics', 'dashboard', 'report'].includes(String(source.config?.assemblyKind));
   const openContextAction = async (key: string) => {
     setContextOpen(false);
     if (key.startsWith('source:')) {
-      const definition = await beginEditing(contextWidget ? 'widget' : 'compatibility',contextWidget?.id);
+      const definition = await beginEditing(contextWidget ? 'widget' : 'compatibility',contextWidget?.id,'basic');
       const formId = contextSourceId(definition, contextWidget?.id);
       if (formId) openBusiness(key.slice(7) as BusinessTab, formId, !contextWidget);
       return;
     }
     if(key==='edit'||key.startsWith('widget-')){
       const filterLink = key==='widget-interaction'&&contextWidget?.type==='record-filter';
-      await beginEditing(contextWidget?'widget':'style',contextWidget?.id,filterLink?'data':'basic',
+      await beginEditing(contextWidget?'widget':'style',contextWidget?.id,key==='edit'?undefined:filterLink?'data':'basic',
         key==='widget-style'?'appearance':key==='widget-interaction'&&!filterLink?'interaction':undefined);
     }
     else await beginEditing(key as Panel);
@@ -745,7 +751,7 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
         return <Alert type="info" showIcon message="等待联动组件完成配置" description="联动组件配齐来源和字段后，筛选会在画布上生效。" />;
       }
       const boundId = widgetSourceId(active, item);
-      if (!boundId) return <Alert type="info" showIcon message="请为此组件选择业务数据来源" description="右键打开组件属性，在数据中选择业务来源。" />;
+      if (!boundId) return <Alert type="info" showIcon message="请为此组件选择业务数据来源" description="右键打开组件属性，选择业务来源。" />;
       if (sourceErrors[boundId]) return <Alert type="warning" showIcon message="此组件的数据来源暂不可用" description={sourceErrors[boundId]} />;
       source = sources[boundId];
       if (!source) return <div className="component-widget-preview"><Spin /></div>;
@@ -789,6 +795,7 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
   const selectWidget = (id:string) => {
     if(saving||sourceActive) return;
     if (id !== selected || panel !== 'widget') setPropertyTarget(undefined);
+    if (id !== selected && active?.widgets.find(widget=>widget.id===id)?.type==='record-list') setWidgetTab('data');
     setSelected(id);setPanel('widget');
   };
   const widgetFrame = (id: string) => pageElement.current?.querySelector<HTMLElement>(`[data-component-widget-id="${CSS.escape(id)}"]`);
@@ -943,7 +950,10 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
     <div className="analytics-workspace-body">
       <div className="component-page-preview">
         <div className="component-page-canvas-host" hidden={sourceActive}>{canvas}</div>
-        {sourceActive&&sourceId&&<div className="component-page-source-editor"><Suspense fallback={<Spin />}><FormSettings key={sourceId} formId={String(sourceId)} requestExitRef={sourceExitRequest} embeddedDraftGuard={embeddedDraftGuard} workspaceTargets={{properties:sourcePropertiesTarget,actions:sourceActionsTarget,status:sourceStatusTarget}} initialTab={sourceInitialTab.current} requestedTab={sourceEditor?.tab} onTabChange={openBusiness} onExit={closeSourceEditor} onPublished={refresh} /></Suspense></div>}
+        {sourceActive&&sourceId&&<div className="component-page-source-editor"><Suspense fallback={<Spin />}><FormSettings key={sourceId}
+          formId={String(sourceId)} editSourceForm requestExitRef={sourceExitRequest}
+          embeddedDraftGuard={embeddedDraftGuard} workspaceTargets={{properties:sourcePropertiesTarget,actions:sourceActionsTarget,status:sourceStatusTarget}}
+          initialTab={sourceInitialTab.current} requestedTab={sourceEditor?.tab} onTabChange={openBusiness} onExit={closeSourceEditor} onPublished={refresh} /></Suspense></div>}
       </div>
       {editingCanvas&&draft&&<div className="analytics-settings-page">
         <Inspector workspace={workspace} panel={panel} tab={widgetTab} definition={draft} selected={selected} fields={fields} forms={forms} roles={roles} publishedSource={publishedSource} metricTrial={metricTrial}
@@ -951,8 +961,9 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
           savedPageAccess={Boolean(state?.definition.roleIds?.length || state?.publishedDefinition?.roleIds?.length)}
           approvalStatusAvailable={Boolean(source?.runtime_approval_available ?? source?.runtime_submission_available)}
           approvalStatusDefaultVisible={Boolean(source?.runtime_submission_available)}
-          sourceSlots={{properties:setSourcePropertiesTarget,actions:setSourceActionsTarget,status:setSourceStatusTarget}} disabled={saving} sourceOpen={sourceActive} sourceIsBusiness={Boolean(sourceIsBusiness)}
+          sourceSlots={{properties:setSourcePropertiesTarget,actions:setSourceActionsTarget,status:setSourceStatusTarget}} disabled={saving} sourceOpen={sourceActive} sourceAvailable={Boolean(source)}
           onPanel={next=>{setPropertyTarget(undefined);setPanel(next);}} onTab={changeWidgetTab} onChange={changeDraft} onAdd={add} onSelect={selectWidget} readWidgetSize={readWidgetSize} propertyTarget={propertyTarget}
+          onConfigureListFilter={filter=>openScopeProperty('widget',filter.type==='record-filter'?'filter-targets':'interaction',filter)}
           onBusiness={openBusiness} onClose={requestExit} headerActions={headerActions} status={errorNotice&&<div className="analytics-settings-status">{errorNotice}</div>} />
       </div>}
     </div>
@@ -962,7 +973,7 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
       {!pageHistory?.length&&<Typography.Paragraph>暂无已发布的页面版本</Typography.Paragraph>}
       {pageHistory?.map(item=><div key={item.version} className="component-page-version-row"><div><strong>页面 v{item.version}{item.version===state?.publishedVersion?' · 线上版本':''}</strong><div>{item.title} · {item.widgetCount} 个组件</div><time>{new Date(item.publishedAt).toLocaleString()}</time></div><Button disabled={saving} onClick={()=>Modal.confirm({title:`恢复页面 v${item.version} 到草稿？`,content:'将替换当前整页配置，包括尚未保存的修改。线上页面和业务数据保持原状；可以撤销此操作，或检查草稿后再发布。',okText:'恢复到草稿',cancelText:'取消',onOk:async()=>{const detail=await api.get(`/pages/${code}/versions/${item.version}`);changeDraft(structuredClone(detail.data.definition));setSelected(undefined);setPanel('style');setPageHistory(undefined);message.success('整页配置已恢复到草稿，尚未发布');}})}>恢复到草稿</Button></div>)}
     </Modal>
-      <Modal title={`${sectionWidget?.title ?? '组件'} · ${sectionHistory?.tab==='data'?'数据':'基本'}版本`} open={Boolean(sectionHistory)} closable={!saving} maskClosable={!saving} keyboard={!saving} onCancel={()=>{if(!saving)setSectionHistory(undefined);}}
+      <Modal title={`${sectionWidget?.title ?? '组件'} · ${sectionHistory?.tab==='data'? (sectionWidget?.type==='record-list'?'列表':'数据') : '基本'}版本`} open={Boolean(sectionHistory)} closable={!saving} maskClosable={!saving} keyboard={!saving} onCancel={()=>{if(!saving)setSectionHistory(undefined);}}
         footer={<Space><Button disabled={saving} onClick={()=>setSectionHistory(undefined)}>关闭</Button><Popconfirm title="发布当前组件页签？" description="会保存整页草稿，线上版本仅更新此组件的当前页签。" okText="确认发布" cancelText="取消" disabled={Boolean(sectionBlockedReason)||saving||versionConflict} onConfirm={publishSection}><Button type="primary" loading={saving} disabled={Boolean(sectionBlockedReason)||saving||versionConflict}>独立发布当前页签</Button></Popconfirm></Space>}>
         <Typography.Paragraph type="secondary">版本恢复应用于当前页签的草稿。独立发布会保存整页草稿，线上只更新此组件的当前页签。</Typography.Paragraph>
         {sectionBlockedReason && <Alert type="info" showIcon message={sectionBlockedReason} />}

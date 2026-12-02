@@ -35,6 +35,15 @@ async def _latest_form_version(db: AsyncSession, tenant_id: int, form_id: int):
     )
 
 
+def analytics_publication(version, config: dict) -> tuple[int | None, str | None]:
+    report = (version.impact_report or {}) if version else {}
+    if report.get('scope') == 'source_form':
+        return report.get('analytics_published_version'), report.get('analytics_published_at')
+    timestamp = version.published_at.isoformat() if version and version.published_at else (
+        (config.get('analyticsDesignMeta') or {}).get('publishedAt') or config.get('publishedAt'))
+    return version.version if version else None, timestamp
+
+
 def _field_proxy_from_payload(payload: dict):
     proxy = type("PublishedField", (), {})()
     for key, default in {

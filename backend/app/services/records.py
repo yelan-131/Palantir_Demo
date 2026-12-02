@@ -44,6 +44,7 @@ from app.services.form_engine import (
 from app.core.identifiers import assert_safe_identifier
 from app.core.permissions import evaluate_form_permission, allowed_form_fields
 from app.models.relational import Form, DynamicRecord, AuditLog, User
+from app.services.field_policies import audit_sensitive_fields
 from app.services.form_runtime import _latest_form_version, _runtime_form_fields, _record_payload
 from app.services.form_application_lifecycle import APPROVAL_STATUS_FIELD, approval_record_ids, split_approval_filters
 from app.services.form_engine.physical import _physical_approval_filter
@@ -161,7 +162,9 @@ async def create_record(
             resource_type="physical_record",
             resource_id=result["id"],
             parent_event_id=parent_event_id,
-            new_values={**result, "workflow_instances": workflow_instances, "source": source},
+            new_values=_record_audit_snapshot(fields, {
+                **result, "workflow_instances": workflow_instances, "source": source,
+            }),
         )
         return {"data": await project_record(db, user, form, {**result, "workflow_instances": workflow_instances}, fields)}
 
@@ -204,7 +207,9 @@ async def create_record(
         resource_type="dynamic_record",
         resource_id=record.id,
         parent_event_id=parent_event_id,
-        new_values={**record_result, "workflow_instances": workflow_instances, "source": source},
+        new_values=_record_audit_snapshot(fields, {
+            **record_result, "workflow_instances": workflow_instances, "source": source,
+        }),
     )
     return {"data": await project_record(db, user, form, {**record_result, "workflow_instances": workflow_instances}, fields)}
 
@@ -220,7 +225,7 @@ async def update_record(form_id, record_id, body, db, user, *, defer_commit=Fals
         raise HTTPException(404, "Form not found")
     cache = {('form', form_id): form}
     await require_form_permission(db, user, form_id, "edit", cache=cache)
-    from app.services.form_application_lifecycle import locked_record, guard_edit, decorate, metadata, audit as lifecycle_audit
+    from app.services.form_application_lifecycle import guard_edit, decorate
     # Acquire locks in the same order as mapped synchronization.
     await lock_tenant_writes(db, tenant_id)
     fields = await runtime_fields(db, form, cache=cache)
@@ -288,17 +293,8 @@ async def update_record(form_id, record_id, body, db, user, *, defer_commit=Fals
         )).first()
         if not row:
             raise HTTPException(404, "Record not found")
-        if tracked:
-            await lifecycle_audit(db, form, record_id, user, "edit", status=locked["status"])
         result = _physical_record_payload(row, form, fields)
-        await change_audit(db,
-            tenant_id=tenant_id,
-            user_id=current_user_id(user),
-            action="update",
-            resource_type="physical_record",
-            resource_id=record_id,
-            new_values={"form_id": form.id, **updates},
-        )
+        await _audit_record_update(db, form, fields, locked, result, user, tracked=tracked)
         if not defer_commit:
             await db.commit()
         return {"data": await decorate(db, form, await project_record(db, user, form, result, fields, cache=cache), user, cache=cache)}
@@ -325,21 +321,13 @@ async def update_record(form_id, record_id, body, db, user, *, defer_commit=Fals
     for key, value in updates.items():
         setattr(record, key, value)
     record.updated_by = current_user_id(user)
-    if tracked:
-        await lifecycle_audit(db, form, record_id, user, "edit", status=record.status)
     await db.flush()
-    await change_audit(db,
-        tenant_id=tenant_id,
-        user_id=current_user_id(user),
-        action="update",
-        resource_type="dynamic_record",
-        resource_id=record.id,
-        new_values={"form_id": form.id, **updates},
-    )
+    await db.refresh(record)
+    result = _record_payload(record)
+    await _audit_record_update(db, form, fields, locked, result, user, tracked=tracked)
     if not defer_commit:
         await db.commit()
-    await db.refresh(record)
-    return {"data": await decorate(db, form, await project_record(db, user, form, _record_payload(record), fields, cache=cache), user, cache=cache)}
+    return {"data": await decorate(db, form, await project_record(db, user, form, result, fields, cache=cache), user, cache=cache)}
 
 
 async def delete_record(form_id, record_id, db, user):
@@ -351,15 +339,18 @@ async def delete_record(form_id, record_id, db, user):
     if not form or form.tenant_id != tenant_id:
         raise HTTPException(404, "Form not found")
     await require_form_permission(db, user, form_id, "delete")
-    from app.services.form_application_lifecycle import locked_record, guard_edit
-    locked = await read_raw(db, form, record_id, lock=True)
+    from app.services.form_application_lifecycle import guard_edit
+    fields = await runtime_fields(db, form)
+    locked = await read_raw(db, form, record_id, lock=True, fields=fields)
     await require_record_permission(db, user, form, "delete", locked)
     await guard_edit(db, form, locked, user)
     await _protect_pending_form_record(db, tenant_id, form_id, record_id)
     if form.code == "material-application":
         raise HTTPException(403, "料号申请和审批记录不可通过通用表单删除")
+    old_values = _record_audit_snapshot(fields, {
+        "form_id": form.id, "data": locked["data"], "status": locked["status"],
+    })
     if _uses_physical_form_table(form):
-        fields = await _runtime_form_fields(db, tenant_id, form_id)
         await _ensure_physical_form_table(db, form, fields)
         table_name = str(form.table_name)
         assert_safe_identifier(table_name)
@@ -375,7 +366,7 @@ async def delete_record(form_id, record_id, db, user):
             action="delete",
             resource_type="physical_record",
             resource_id=record_id,
-            old_values={"form_id": form.id, "data": locked["data"], "status": locked["status"]},
+            old_values=old_values,
         )
         await db.commit()
         return {"ok": True}
@@ -392,7 +383,7 @@ async def delete_record(form_id, record_id, db, user):
         action="delete",
         resource_type="dynamic_record",
         resource_id=record.id,
-        old_values={"form_id": form.id, "data": locked["data"], "status": locked["status"]},
+        old_values=old_values,
     )
     await db.commit()
     return {"ok": True}
@@ -726,6 +717,58 @@ async def change_audit(
     return event
 
 
+def _record_audit_snapshot(fields, payload):
+    data = payload.get("data") or {}
+    known_fields = {field.field_name for field in fields}
+    redacted = (data.keys() - known_fields) | (data.keys() & audit_sensitive_fields(fields))
+    snapshot = {**payload, "data": {key: value for key, value in data.items() if key not in redacted}}
+    if redacted:
+        snapshot["redacted_fields"] = sorted(redacted)
+    return snapshot
+
+
+async def _audit_record_update(db, form, fields, before, after, user, *, tracked=False, source=None):
+    before_data = before.get("data") or {}
+    after_data = after.get("data") or {}
+    changed = {
+        field for field in before_data.keys() | after_data.keys()
+        if field not in before_data or field not in after_data
+        or json.dumps(before_data[field], sort_keys=True, default=str)
+        != json.dumps(after_data[field], sort_keys=True, default=str)
+    }
+    status_changed = before.get("status") != after.get("status")
+    if not (changed or status_changed):
+        return
+
+    labels = {field.field_name: field.label for field in fields if field.field_name in changed}
+    redacted = (changed - labels.keys()) | (changed & audit_sensitive_fields(fields))
+    visible = changed - redacted
+    old_values = {
+        "form_id": form.id,
+        "data": {key: value for key, value in before_data.items() if key in visible},
+    }
+    new_values = {
+        "form_id": form.id,
+        "data": {key: value for key, value in after_data.items() if key in visible},
+        "field_labels": labels,
+    }
+    if status_changed:
+        old_values["status"] = before.get("status")
+        new_values["status"] = after.get("status")
+    if redacted:
+        new_values["redacted_fields"] = sorted(redacted)
+    if source:
+        new_values["source"] = source
+    if tracked:
+        from app.services.form_application_lifecycle import audit as lifecycle_audit
+        await lifecycle_audit(db, form, after["id"], user, "edit", status=after["status"])
+    await change_audit(
+        db, action="update", tenant_id=form.tenant_id, user_id=current_user_id(user),
+        resource_type="physical_record" if _uses_physical_form_table(form) else "dynamic_record",
+        resource_id=after["id"], old_values=old_values, new_values=new_values,
+    )
+
+
 async def creation_audit(db, defer_commit, **values):
     await change_audit(db, **values)
     if not defer_commit:
@@ -750,9 +793,10 @@ async def set_record_status(db, form, record, status, user):
             raise HTTPException(404, "Record not found")
         row.status, row.updated_by = status, current_user_id(user)
     record["status"] = status
-    await change_audit(db, tenant_id=form.tenant_id, user_id=current_user_id(user), action="status_transition",
-        resource_type="physical_record" if _uses_physical_form_table(form) else "dynamic_record", resource_id=record["id"],
-        old_values={"form_id": form.id, "status": previous}, new_values={"form_id": form.id, "status": status, "source": "workflow"})
+    if previous != status:
+        await change_audit(db, tenant_id=form.tenant_id, user_id=current_user_id(user), action="status_transition",
+            resource_type="physical_record" if _uses_physical_form_table(form) else "dynamic_record", resource_id=record["id"],
+            old_values={"form_id": form.id, "status": previous}, new_values={"form_id": form.id, "status": status, "source": "workflow"})
 
 
 async def write_fields(db, form, record, changes, *, user, system=False):
@@ -775,7 +819,7 @@ async def write_fields(db, form, record, changes, *, user, system=False):
         allowed = await allowed_form_fields(user, form.id, "edit", fields, db, record_data=policy_data(record))
         if set(changes) - allowed:
             raise HTTPException(403, "Field permission denied")
-    before = dict(record["data"])
+    before = {**record, "data": dict(record["data"])}
     if _uses_physical_form_table(form):
         from app.services.form_engine import _physical_write_payload
         values = _physical_write_payload(fields, changes, set(changes))
@@ -787,19 +831,22 @@ async def write_fields(db, form, record, changes, *, user, system=False):
             assignments.append(f"{column}=:value{index}")
             params[f"value{index}"] = value
         assignments += ["updated_by=:actor", "updated_at=CURRENT_TIMESTAMP"]
-        changed = await db.execute(text(f"UPDATE {table} SET {', '.join(assignments)} WHERE id=:id AND tenant_id=:tenant AND deleted_at IS NULL RETURNING id"), params)
-        if changed.first() is None:
+        result = await db.execute(text(f"UPDATE {table} SET {', '.join(assignments)} WHERE id=:id AND tenant_id=:tenant AND deleted_at IS NULL RETURNING *"), params)
+        persisted = result.first()
+        if persisted is None:
             raise HTTPException(404, "Record not found")
+        after = _physical_record_payload(persisted, form, fields)
     else:
         row = await db.scalar(select(DynamicRecord).where(DynamicRecord.id == record["id"],
             DynamicRecord.form_id == form.id, DynamicRecord.tenant_id == form.tenant_id, DynamicRecord.deleted_at.is_(None)))
         if row is None:
             raise HTTPException(404, "Record not found")
         row.data, row.updated_by = merged, current_user_id(user)
+        await db.flush()
+        await db.refresh(row, attribute_names=["data"])
+        after = {**record, "data": row.data}
     record["data"] = merged
-    await change_audit(db, action="update", tenant_id=form.tenant_id, user_id=current_user_id(user),
-        resource_type="physical_record" if _uses_physical_form_table(form) else "dynamic_record", resource_id=record["id"],
-        old_values={"form_id": form.id, "data": before}, new_values={"form_id": form.id, "data": changes, "source": "workflow" if system else "domain_action"})
+    await _audit_record_update(db, form, fields, before, after, user, source="workflow" if system else "domain_action")
 
 
 async def _list_admin_records(form_id, db, user, *, include_deleted=False, search=None, filters, approval_statuses, metadata,

@@ -327,11 +327,21 @@ async def _tenant_detail_payload(db: AsyncSession, tenant) -> dict:
         .limit(1)
     )
     audits = (await db.execute(
-        select(AuditLog)
+        select(
+            AuditLog.id,
+            AuditLog.tenant_id,
+            AuditLog.user_id,
+            AuditLog.action,
+            AuditLog.resource_type,
+            AuditLog.resource_id,
+            AuditLog.timestamp,
+            AuditLog.old_values,
+            AuditLog.new_values,
+        )
         .where(AuditLog.tenant_id == tenant.id)
         .order_by(desc(AuditLog.timestamp), desc(AuditLog.id))
         .limit(30)
-    )).scalars().all()
+    )).all()
     payload.update({
         "adminUsers": [user_payload(item) for item in admin_users],
         "users": [user_payload(item) for item in active_users],

@@ -19,7 +19,7 @@ async def _query_form_program(db: AsyncSession, tenant_id: int, program_id: str,
     form = await db.scalar(select(Form).where(Form.tenant_id == tenant_id, Form.code == program_id))
     if form is None:
         return None
-    from app.services.form_runtime import _latest_form_version
+    from app.services.form_runtime import _latest_form_version, analytics_publication
     version=await _latest_form_version(db,tenant_id,form.id)
     form_config=(((version.snapshot or {}).get('form') or {}).get('config') or {}) if version else (form.config or {})
     from app.services.designer_permissions import role_configs
@@ -46,9 +46,7 @@ async def _query_form_program(db: AsyncSession, tenant_id: int, program_id: str,
     if isinstance(analytics_design, dict):
         analytics_data = await load_analytics_data(db, tenant_id, form, analytics_design,
             user=user, filters=filters, widget_filters=widget_filters, limit=limit)
-        analytics_published_version = version.version if version else None
-        analytics_published_at = version.published_at.isoformat() if version and version.published_at else (
-            (form_config.get("analyticsDesignMeta") or {}).get("publishedAt") or form_config.get("publishedAt"))
+        analytics_published_version, analytics_published_at = analytics_publication(version, form_config)
     high = sum(1 for row in all_rows if row.get("level") in {"高", "critical", "high", "严重"})
     closed = sum(1 for row in all_rows if row.get("status") in {"已关闭", "closed", "completed"})
     return {

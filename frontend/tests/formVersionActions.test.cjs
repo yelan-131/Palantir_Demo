@@ -14,27 +14,27 @@ function visit(node) {
 }
 visit(ast);
 const script = ts.transpileModule(declarations.join('\n') + '\nthis.actions = {saveDraft, publishConfig};', { fileName: 'actions.tsx', compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React } }).outputText;
-function harness(analysis = false) {
+function harness({analysis = false, sourceFormOnly = false, workflowMeta = {draftWorkflowId: 8, publishedWorkflowId: 8}} = {}) {
   const calls = [];
   const form = { id: 1, config: { initial: true } };
   const savedView = { ...form, config: { view: true } };
   const savedWorkflow = { ...form, config: { workflow: true } };
   const ctx = {
-    lastSavedForm: { current: null }, savingDraft: { current: false },
+    lastSavedForm: { current: null }, savingDraft: { current: false }, workflowEdit: {current: undefined},
     aiFormDraft: undefined, platformForm: form,
-    flowLoadError: '', isPersistingFlow: false, isAnalysisDesigner: analysis,
+    flowLoadError: '', isPersistingFlow: false, isAnalysisDesigner: analysis, editsAnalysisSourceForm: sourceFormOnly,
     storedViewConfig: {}, analyticsDesign: {}, layoutControls: [], baseConfig: { fields: [] }, console: { error() {} },
     message: { error: value => calls.push(['error', value]), success: () => calls.push(['success']) },
     ensurePlatformForm: async () => { calls.push(['ensure']); return form; },
     syncFieldDefaultValues: async () => { calls.push(['fields']); },
     updateFormViewConfig: async () => { calls.push(['view']); return savedView; },
-    getWorkflowDesignerMeta: received => ({ draftWorkflowId: received === savedWorkflow ? 9 : 8, publishedWorkflowId: 8 }),
+    getWorkflowDesignerMeta: () => workflowMeta,
     saveWorkflowDefinition: async (status, received, id) => { calls.push(['workflow', status, received, id]); return { id: 9 }; },
-    updateFormWorkflowMeta: async () => { calls.push(['workflow-meta']); return savedWorkflow; },
+    updateFormWorkflowMeta: async (_form, nextMeta) => { workflowMeta = nextMeta; calls.push(['workflow-meta']); return savedWorkflow; },
     updateFormAnalyticsDesign: async received => { calls.push(['analytics', received]); return savedView; },
     setHasUnsavedChanges: value => { calls.push(['unsaved', value]); },
     setPersistingFlow: value => { ctx.isPersistingFlow = value; },
-    publishPlatformForm: async (...args) => { calls.push(['publish', ...args]); return { data: { data: { version: 2 } } }; },
+    publishPlatformForm: async (id, workflowId, options) => { calls.push(['publish', id, workflowId, {...options}]); return { data: { data: { version: 2 } } }; },
     getPlatformForm: async () => ({ data: { data: { ...savedWorkflow, status: 'published' } } }),
     setPlatformForm: value => calls.push(['form', value]),
     setWorkflowMeta: () => {},
@@ -48,7 +48,7 @@ test('publish saves the full draft and submits its workflow directly', async () 
   const { ctx, calls, savedView } = harness();
   assert.equal(await ctx.actions.publishConfig(), true);
   assert.deepEqual(calls.map(call => call[0]), ['ensure', 'fields', 'view', 'workflow', 'workflow-meta', 'unsaved', 'publish', 'form', 'version', 'unsaved', 'success']);
-  assert.deepEqual(calls.find(call => call[0] === 'publish'), ['publish', 1, 9]);
+  assert.deepEqual(calls.find(call => call[0] === 'publish'), ['publish', 1, 9, {sourceFormOnly: false}]);
   const workflow = calls.find(call => call[0] === 'workflow');
   assert.equal(workflow[1], 'draft');
   assert.equal(workflow[2], savedView);
@@ -57,7 +57,7 @@ test('publish saves the full draft and submits its workflow directly', async () 
   assert.equal(ctx.lastSavedForm.current.config.workflow, true);
 });
 test('analytics save uses the updated form so saving charts cannot overwrite saved form layout', async () => {
-  const { ctx, calls, savedView } = harness(true);
+  const { ctx, calls, savedView } = harness({analysis: true});
   assert.equal(await ctx.actions.saveDraft(), true);
   assert.equal(calls.find(call => call[0] === 'analytics')[1], savedView);
 });
@@ -86,10 +86,29 @@ test('an ongoing save prevents a second publish request', async () => {
 });
 
 test('analytics publish saves and publishes without a workflow', async () => {
-  const { ctx, calls, savedView } = harness(true);
+  const { ctx, calls, savedView } = harness({analysis: true});
   assert.equal(await ctx.actions.publishConfig(), true);
   assert.equal(calls.find(call => call[0] === 'analytics')[1], savedView);
-  assert.deepEqual(calls.find(call => call[0] === 'publish'), ['publish', 1, undefined]);
+  assert.deepEqual(calls.find(call => call[0] === 'publish'), ['publish', 1, undefined, {sourceFormOnly: false}]);
+});
+
+test('publishing the source form alone does not create a default workflow or republish an existing workflow', async () => {
+  for (const workflowMeta of [{}, {draftWorkflowId: 8, publishedWorkflowId: 8}]) {
+    const {ctx, calls} = harness({sourceFormOnly: true, workflowMeta});
+    assert.equal(await ctx.actions.publishConfig(), true);
+    assert.equal(calls.some(call => ['analytics', 'workflow', 'workflow-meta'].includes(call[0])), false);
+    assert.deepEqual(calls.find(call => call[0] === 'publish'), ['publish', 1, undefined, {sourceFormOnly: true}]);
+  }
+});
+
+test('a source form publishes its pending workflow after an explicit edit and draft save', async () => {
+  const {ctx, calls} = harness({sourceFormOnly: true});
+  ctx.workflowEdit.current = {nodes: [{id: 'edited-node'}]};
+  assert.equal(await ctx.actions.saveDraft(), true);
+  assert.equal(ctx.workflowEdit.current, undefined);
+  assert.equal(await ctx.actions.publishConfig(), true);
+  assert.equal(calls.filter(call => call[0] === 'workflow').length, 1);
+  assert.deepEqual(calls.find(call => call[0] === 'publish'), ['publish', 1, 9, {sourceFormOnly: true}]);
 });
 
 test('invalid selection configuration blocks draft saving and publication before writes', async () => {

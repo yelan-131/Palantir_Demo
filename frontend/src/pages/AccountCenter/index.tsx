@@ -130,6 +130,9 @@ interface AuditLogRecord {
   has_details?: boolean;
   form_id?: number | null;
   form_name?: string | null;
+  ip_address?: string | null;
+  operation_source?: string | null;
+  ai_run_id?: string | null;
 }
 
 function normalizeAISettings(settings: Record<string, any>): Record<string, any> {
@@ -185,7 +188,7 @@ export default function AccountCenter({ currentApplication }: AccountCenterProps
     <div className="account-center-page account-settings-unified">
       <div className="account-center-head">
         <Space size={16} align="center">
-          <Avatar size={32} icon={<UserOutlined />} style={{ backgroundColor: 'var(--mf-primary)' }} />
+          <Avatar size={32} src={user?.avatar_url ?? undefined} icon={<UserOutlined />} style={{ backgroundColor: 'var(--mf-primary)' }} />
           <div>
             <Title level={3} title={accountName}>{accountName}</Title>
             {accountContact && accountContact !== accountName && <Text type="secondary" title={accountContact}>{accountContact}</Text>}
@@ -2024,7 +2027,15 @@ const auditCategoryLabels: Record<string, string> = {
   high: '高风险动作',
 };
 
-const emptyAuditFilters = { category: 'all', resource_type: 'all', action: 'all', keyword: '' };
+const auditSourceLabels: Record<string, string> = {
+  human: '人工',
+  ai: 'AI',
+  system: '系统',
+  import: '批量导入',
+  sync: '数据同步',
+};
+
+const emptyAuditFilters = { category: 'all', resource_type: 'all', action: 'all', operation_source: 'all', keyword: '' };
 
 export function AuditPanel() {
   const [logs, setLogs] = useState<AuditLogRecord[]>([]);
@@ -2033,7 +2044,7 @@ export function AuditPanel() {
   const [loading, setLoading] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
+  const [pageSize, setPageSize] = useState(100);
   const [total, setTotal] = useState(0);
   const [filters, setFilters] = useState(emptyAuditFilters);
   const [appliedFilters, setAppliedFilters] = useState(emptyAuditFilters);
@@ -2058,6 +2069,7 @@ export function AuditPanel() {
       else if (nextFilters.category !== 'all') params.category = nextFilters.category;
       if (nextFilters.resource_type !== 'all') params.resource_type = nextFilters.resource_type;
       if (nextFilters.action !== 'all') params.action = nextFilters.action;
+      if (nextFilters.operation_source !== 'all') params.operation_source = nextFilters.operation_source;
       if (nextFilters.keyword.trim()) params.keyword = nextFilters.keyword.trim();
 
       const [auditResp, usersResp] = await Promise.all([
@@ -2112,7 +2124,7 @@ export function AuditPanel() {
   const eventRows = logs.map((record) => ({ ...record, ...describeAuditEvent(record, usersById) }));
 
   return (
-    <div className="account-admin-section">
+    <div className="account-admin-section audit-page">
       <div className="audit-summary-grid">
         <Card className="account-panel-card audit-summary-card">
           <Text type="secondary">审计事件</Text>
@@ -2139,7 +2151,7 @@ export function AuditPanel() {
             className="audit-search"
             aria-label="搜索审计事件"
             prefix={<SearchOutlined />}
-            placeholder="搜索动作、资源或内容"
+            placeholder="搜索事件、对象或 AI 运行编号"
             value={filters.keyword}
             onChange={(event) => setFilters((prev) => ({ ...prev, keyword: event.target.value }))}
             onPressEnter={() => applyFilters()}
@@ -2179,6 +2191,9 @@ export function AuditPanel() {
               { label: '报表', value: 'report' },
               { label: '知识资产', value: 'knowledge_asset' },
               { label: '知识查询', value: 'knowledge' },
+              { label: '组件页面', value: 'component_page' },
+              { label: '流程定义', value: 'workflow_def' },
+              { label: '流程绑定', value: 'workflow_binding' },
               { label: '维修工单', value: 'maintenance_order' },
               { label: '物料批次', value: 'material_batch' },
               { label: '供应商', value: 'supplier' },
@@ -2186,6 +2201,16 @@ export function AuditPanel() {
               { label: '组织', value: 'org_unit' },
               { label: '通知', value: 'notification' },
               { label: '审计归档', value: 'audit' },
+            ]}
+          />
+          <Select
+            aria-label="操作来源"
+            value={filters.operation_source}
+            onChange={(value) => updateAuditFilter('operation_source', value)}
+            options={[
+              { label: '全部来源', value: 'all' },
+              ...Object.entries(auditSourceLabels).map(([value, label]) => ({ label, value })),
+              { label: '未记录来源', value: 'unrecorded' },
             ]}
           />
           <Select
@@ -2211,7 +2236,7 @@ export function AuditPanel() {
             size="small"
             rowKey="id"
             tableLayout="fixed"
-            scroll={{ x: 720 }}
+            scroll={{ x: 1000, y: '100%' }}
             loading={loading}
             dataSource={eventRows}
             locale={{ emptyText: loadFailed ? '暂时无法显示审计日志' : '没有符合条件的审计事件' }}
@@ -2226,6 +2251,14 @@ export function AuditPanel() {
             }}
             columns={[
               {
+                title: '序号',
+                key: 'sequence',
+                width: 56,
+                align: 'center',
+                className: 'audit-event-sequence',
+                render: (_, _event, index) => (page - 1) * pageSize + index + 1,
+              },
+              {
                 title: '事件',
                 key: 'event',
                 width: 180,
@@ -2236,6 +2269,7 @@ export function AuditPanel() {
                   </div>
                 ),
               },
+              { title: '操作者', dataIndex: 'actor', width: 144, ellipsis: true },
               {
                 title: '内容',
                 dataIndex: 'context',
@@ -2243,7 +2277,15 @@ export function AuditPanel() {
                 ellipsis: true,
                 render: (value: string) => value || '—',
               },
-              { title: '操作者', dataIndex: 'actor', width: 144, ellipsis: true },
+              { title: '来源', dataIndex: 'operation_source', width: 88, render: auditSourceLabel },
+              {
+                title: '操作 IP',
+                dataIndex: 'ip_address',
+                width: 156,
+                className: 'audit-event-ip',
+                ellipsis: true,
+                render: (value?: string | null) => value || '—',
+              },
               {
                 title: '发生时间',
                 dataIndex: 'timestamp',
@@ -2315,6 +2357,9 @@ function AuditEventDetails({ record, usersById }: { record: AuditLogRecord; user
         colon={false}
         items={[
           { key: 'actor', label: '操作者', children: actor },
+          { key: 'source', label: '操作来源', children: auditSourceLabel(record.operation_source) },
+          ...(record.ai_run_id ? [{ key: 'run', label: 'AI 运行编号', children: record.ai_run_id }] : []),
+          { key: 'ip', label: '操作 IP', children: <span className="audit-event-ip">{record.ip_address || '未记录'}</span> },
           { key: 'time', label: '发生时间', children: <AuditTimestamp value={record.timestamp} /> },
           { key: 'id', label: '事件编号', children: `#${record.id}` },
         ]}
@@ -2393,6 +2438,7 @@ function AuditDetail({ record }: { record: AuditLogRecord }) {
       ['run_id', '运行 ID'],
     ] as const;
     const items = fields.flatMap(([key, label]) => {
+      if (key === 'run_id' && record.ai_run_id) return [];
       const value = context[key];
       return (typeof value === 'string' && value) || typeof value === 'number'
         ? [{ key, label, children: <Text code>{value}</Text> }]
@@ -2408,10 +2454,38 @@ function AuditDetail({ record }: { record: AuditLogRecord }) {
       </Space>
     );
   }
+  const after = auditPayload(record.new_values);
+  const before = auditPayload(record.old_values);
+  const fields = auditFieldChanges(before, after);
+  if (record.resource_type === 'workflow_instance') {
+    for (const [key, label] of [['status', '实例状态'], ['node_id', '当前节点']] as const) {
+      if (Object.prototype.hasOwnProperty.call(before, key) && before[key] !== after[key]) {
+        fields.push({ key, label, before: before[key], after: after[key], redacted: false });
+      }
+    }
+  }
+  if (fields.length > 0) {
+    return (
+      <table className="audit-value-table">
+        <thead>
+          <tr><th scope="col">变更项</th><th scope="col">变更前</th><th scope="col">变更后</th></tr>
+        </thead>
+        <tbody>
+          {fields.map((field) => (
+            <tr key={field.key}>
+              <th scope="row">{field.label}</th>
+              <td>{field.redacted ? '—' : auditFieldValue(field.before)}</td>
+              <td>{field.redacted ? '已变更' : auditFieldValue(field.after)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    );
+  }
   if (record.old_values == null && record.new_values == null) {
     return <Text type="secondary">无附加记录</Text>;
   }
-  return (
+  const rawDetails = (
     <div className="audit-detail">
       {record.old_values != null && (
         <div>
@@ -2425,6 +2499,23 @@ function AuditDetail({ record }: { record: AuditLogRecord }) {
           <pre>{formatAuditJson(record.new_values)}</pre>
         </div>
       )}
+    </div>
+  );
+  const changes = auditDesignChanges(after.changes);
+  const workflow = auditWorkflowRelease(after.workflow);
+  if (!changes.length && !workflow) return rawDetails;
+  return (
+    <div className="audit-detail">
+      {workflow && <Text strong>{workflow}</Text>}
+      {changes.length > 0 && (
+        <ul className="audit-design-changes">
+          {changes.map((change) => <li key={change.key}>{change.text}</li>)}
+        </ul>
+      )}
+      <details>
+        <summary>查看原始事件数据</summary>
+        {rawDetails}
+      </details>
     </div>
   );
 }
@@ -2444,11 +2535,84 @@ function formatAuditJson(value?: string | null) {
   return typeof parsed === 'string' ? parsed : JSON.stringify(parsed, null, 2);
 }
 
-function auditPayload(value?: string | null): Record<string, unknown> {
-  const payload = parseAuditJson(value);
-  return payload && typeof payload === 'object' && !Array.isArray(payload)
-    ? payload as Record<string, unknown>
+function auditObject(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
     : {};
+}
+
+function auditPayload(value?: string | null): Record<string, unknown> {
+  return auditObject(parseAuditJson(value));
+}
+
+function auditSourceLabel(source?: string | null) {
+  return source ? auditSourceLabels[source] || source : '未记录';
+}
+
+function auditFieldChanges(before: Record<string, unknown>, after: Record<string, unknown>) {
+  if (!Object.prototype.hasOwnProperty.call(after, 'field_labels')
+    || !Object.prototype.hasOwnProperty.call(before, 'data')) return [];
+  const labels = auditObject(after.field_labels);
+  const oldData = auditObject(before.data);
+  const newData = auditObject(after.data);
+  const redacted = new Set<string>(
+    Array.isArray(after.redacted_fields) ? after.redacted_fields.filter((key) => typeof key === 'string') : [],
+  );
+  const keys = new Set([...Object.keys(oldData), ...Object.keys(newData), ...redacted]);
+  const entries = [...keys].map((key) => ({
+    key: `data:${key}`,
+    label: typeof labels[key] === 'string' ? labels[key] : key,
+    before: oldData[key],
+    after: newData[key],
+    redacted: redacted.has(key),
+  }));
+  if (Object.prototype.hasOwnProperty.call(before, 'status') || Object.prototype.hasOwnProperty.call(after, 'status')) {
+    entries.push({ key: 'status', label: '记录状态', before: before.status, after: after.status, redacted: false });
+  }
+  return entries;
+}
+
+function auditFieldValue(value: unknown) {
+  if (value === undefined) return '未设置';
+  if (value === null) return '空值';
+  if (typeof value === 'string') return value || '空字符串';
+  return JSON.stringify(value);
+}
+
+const auditDesignKinds: Record<string, string> = { component: '组件', field: '字段' };
+const auditDesignActions: Record<string, string> = { add: '新增', update: '修改', remove: '移除' };
+const auditWorkflowSections: Record<string, string> = {
+  nodes: '节点', steps: '节点', edges: '连线', triggerBindings: '触发规则',
+};
+const auditWorkflowOutcomes: Record<string, string> = {
+  advanced: '已进入下一节点', waiting: '等待其他审批', approved: '审批通过',
+  rejected: '已驳回', rerouted: '退回前序节点', cancelled: '已取消',
+};
+
+function auditDesignChanges(value: unknown) {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item, index) => {
+    const { kind, action, label } = auditObject(item);
+    if (typeof kind !== 'string' || typeof action !== 'string' || typeof label !== 'string') return [];
+    if (!auditDesignKinds[kind] || !auditDesignActions[action]) return [];
+    return [{ key: index, text: `${auditDesignActions[action]}${auditDesignKinds[kind]}「${label}」` }];
+  });
+}
+
+function auditVersionText(previous: unknown, current: unknown) {
+  if (typeof current !== 'number') return '';
+  return typeof previous === 'number' && previous !== current
+    ? `版本 ${previous} → ${current}`
+    : `版本 ${current}`;
+}
+
+function auditWorkflowRelease(value: unknown) {
+  const workflow = auditObject(value);
+  const version = auditVersionText(workflow.previous_version, workflow.version);
+  if (!version) return '';
+  return typeof workflow.name === 'string' && workflow.name
+    ? `流程「${workflow.name}」 · ${version}`
+    : `流程 · ${version}`;
 }
 
 function aiQueryAuditContext(record: AuditLogRecord): Record<string, unknown> | undefined {
@@ -2478,7 +2642,8 @@ function describeAuditEvent(record: AuditLogRecord, usersById: Record<number, st
   const form = formName || (typeof formId === 'number' ? `表单 #${formId}` : '');
   const targetId = resourceId == null ? '' : `#${resourceId}`;
   const titleTarget = family === 'dynamic_record' ? '表单记录' : resourceLabel;
-  const title = auditActionsWithTarget.has(action) ? `${actionLabel}${titleTarget}` : actionLabel;
+  const title = action === 'save_draft' ? `保存${titleTarget}草稿`
+    : auditActionsWithTarget.has(action) ? `${actionLabel}${titleTarget}` : actionLabel;
   const parts: Array<string | false | undefined> = [];
 
   if (resource === 'auth') {
@@ -2489,9 +2654,14 @@ function describeAuditEvent(record: AuditLogRecord, usersById: Record<number, st
     if (data.reason === 'invalid_credentials') parts.push('账号或密码错误');
   } else if (isRecord) {
     parts.push(form, targetId && `记录 ${targetId}`);
+    const changeLabels = auditFieldChanges(previous, data).map((field) => field.label);
+    if (changeLabels.length) {
+      const more = changeLabels.length > 3 ? `等 ${changeLabels.length} 项` : '';
+      parts.push(`修改 ${changeLabels.slice(0, 3).join('、')}${more}`);
+    }
   } else if (isForm) {
     parts.push(form);
-    if (action === 'publish' && typeof data.version === 'number') parts.push(`版本 ${data.version}`);
+    if (action === 'publish') parts.push(auditVersionText(data.previous_version, data.version));
     if (action === 'import' && typeof data.count === 'number') parts.push(`成功导入 ${data.count} 条`);
     if (action === 'export' || action === 'export_denied') {
       if (data.format === 'csv') parts.push('CSV');
@@ -2508,6 +2678,23 @@ function describeAuditEvent(record: AuditLogRecord, usersById: Record<number, st
     else if (targetId) parts.push(`${resourceLabel} ${targetId}`);
     else if (!auditActionsWithTarget.has(action)) parts.push(resourceLabel);
   }
+  if (resource === 'component_page' || resource === 'workflow_def') {
+    if (action === 'publish') parts.push(auditVersionText(data.previous_version ?? previous.version, data.version));
+  }
+  if (resource === 'workflow_def' && Array.isArray(data.changed_configuration)) {
+    const sections = data.changed_configuration
+      .filter((section): section is string => typeof section === 'string' && !!auditWorkflowSections[section])
+      .map((section) => auditWorkflowSections[section]);
+    if (sections.length) parts.push(`修改 ${[...new Set(sections)].join('、')}`);
+  }
+  if (resource === 'workflow_binding' || resource === 'workflow_instance') parts.push(form);
+  const changes = auditDesignChanges(data.changes);
+  if (changes.length) {
+    parts.push(...changes.slice(0, 2).map((change) => change.text));
+    if (changes.length > 2) parts.push(`共 ${changes.length} 项变更`);
+  }
+  parts.push(auditWorkflowRelease(data.workflow));
+  if (resource === 'workflow_instance' && typeof data.outcome === 'string') parts.push(auditWorkflowOutcomes[data.outcome]);
   return { title, actor, context: parts.filter(Boolean).join(' · ') };
 }
 
@@ -2545,6 +2732,12 @@ const auditActionLabels: Record<string, string> = {
     archive: '归档',
     publish: '发布',
     save_draft: '保存配置草稿',
+    publish_section: '发布组件分区',
+    create_field: '新增字段',
+    update_field: '修改字段',
+    archive_field: '归档字段',
+    approval_settings: '修改审批设置',
+    cancel: '取消流程',
     draft_saved: '保存草稿',
     status_transition: '变更记录状态',
     workflow_dispatch: '发起流程派单',
@@ -2574,7 +2767,10 @@ function auditResourceLabel(resource?: string) {
     physical_record: '表单记录',
     dynamic_record: '动态记录',
     workflow: '流程',
+    workflow_def: '流程定义',
+    workflow_binding: '流程绑定',
     workflow_instance: '流程实例',
+    component_page: '组件页面',
     report: '报表',
     role_permission: '角色权限',
     role: '角色',

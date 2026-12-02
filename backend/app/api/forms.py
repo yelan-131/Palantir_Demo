@@ -906,15 +906,17 @@ async def delete_application_menu_node(
 @router.get("/{form_id}/publish/preview")
 async def preview_form_publish(
     form_id: int,
+    source_form_only: bool = False,
     db: AsyncSession = Depends(get_db),
     user: dict = Depends(require_admin),
 ):
     from app.services.form_versions import preview_form_publish as operation
-    return await operation(form_id=form_id, db=db, user=user)
+    return await operation(form_id=form_id, db=db, user=user, source_form_only=source_form_only)
 
 
 class FormPublishRequest(BaseModel):
     workflow_draft_id: int | None = Field(default=None, gt=0)
+    source_form_only: bool = False
 
 
 @router.post("/{form_id}/publish")
@@ -926,7 +928,8 @@ async def publish_form(
 ):
     from app.services.form_versions import publish_form as operation
     return await operation(form_id=form_id, db=db, user=user,
-                           workflow_draft_id=body.workflow_draft_id if body else None)
+                           workflow_draft_id=body.workflow_draft_id if body else None,
+                           source_form_only=body.source_form_only if body else False)
 
 
 class FormDraftRestore(BaseModel):

@@ -5,7 +5,7 @@ from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.principal import current_tenant_id, current_user_id, ensure_admin
-from app.core.audit import write_audit_log
+from app.services.design_audit import field_changes
 from app.services.form_engine import (
     _dynamic_record_field_impact,
     _ensure_physical_form_table,
@@ -81,14 +81,18 @@ async def add_form_fields(form_id: int, fields: list[dict], db: AsyncSession, us
             FormLayout.form_id == form_id, FormLayout.tenant_id == tenant_id))).all()
         for field in created:
             changed_layouts.update(append_field_to_layouts(layouts, field))
-    if not defer_commit:
-        await db.commit()
     for field in created:
         await db.refresh(field)
     if not defer_commit:
-        await write_audit_log(tenant_id=tenant_id, user_id=current_user_id(user),
+        from app.services.records import change_audit
+
+        fields = [_field_payload(field) for field in created]
+        identities = [{"field_name": field["field_name"], "label": field["label"]} for field in fields]
+        await change_audit(db, tenant_id=tenant_id, user_id=current_user_id(user),
             action=audit_action, resource_type="form", resource_id=form_id,
-            new_values=normalized[0] if len(normalized) == 1 else {"fields": normalized})
+            new_values={**(identities[0] if len(identities) == 1 else {"fields": identities}),
+                        "form_name": form.name, "changes": field_changes([], fields)})
+        await db.commit()
     return {"fields": [_field_payload(field) for field in created],
             "changed_layouts": sorted(changed_layouts)}
 
@@ -102,14 +106,18 @@ async def update_form_field(form_id: int, field_id: int, body: FormFieldUpdate, 
     ensure_admin(user)
     from app.models.relational import Form, FormField
     tenant_id = current_tenant_id(user)
-    field = await db.get(FormField, field_id)
-    if not field or field.form_id != form_id or field.tenant_id != tenant_id:
+    form = await db.scalar(select(Form).where(
+        Form.id == form_id, Form.tenant_id == tenant_id,
+    ).with_for_update())
+    field = await db.scalar(select(FormField).where(
+        FormField.id == field_id, FormField.form_id == form_id, FormField.tenant_id == tenant_id,
+    ).with_for_update().execution_options(populate_existing=True))
+    if not form or not field:
         raise HTTPException(404, 'Field not found')
     updates = _normalize_form_field_data(body.dict(exclude_unset=True), current_field_type=field.field_type, current_ui_config=field.ui_config)
     next_type = updates.get('field_type')
     if next_type and next_type != field.field_type:
-        form = await db.get(Form, form_id)
-        if form and _uses_physical_form_table(form):
+        if _uses_physical_form_table(form):
             column_types = await _physical_table_column_types(db, form.table_name)
             current_column = column_types.get(_physical_column_name(field.field_name))
             next_column = _normalize_sql_type(_physical_column_type(SimpleNamespace(field_type=next_type)))
@@ -117,7 +125,6 @@ async def update_form_field(form_id: int, field_id: int, body: FormFieldUpdate, 
                 raise HTTPException(409, '新字段类型与现有存储列不兼容，无法直接保存')
     if field.archived and updates.get('archived') is False:
         from app.services.field_limits import DEFAULT_FORM_FIELDS
-        await db.execute(select(Form.id).where(Form.id == form_id, Form.tenant_id == tenant_id).with_for_update())
         count = await db.scalar(select(func.count()).select_from(FormField).where(FormField.form_id == form_id, FormField.tenant_id == tenant_id, FormField.archived.is_(False)))
         if count >= DEFAULT_FORM_FIELDS:
             raise HTTPException(422, f'表单字段数量不能超过系统上限 {DEFAULT_FORM_FIELDS} 个')
@@ -132,9 +139,19 @@ async def update_form_field(form_id: int, field_id: int, body: FormFieldUpdate, 
         raise HTTPException(409, f"Cannot require field with {impact['missing_required_count']} existing record(s) missing a value")
     if {'field_type', 'enum_values', 'validation'}.intersection(updates) and impact and impact['incompatible_count']:
         raise HTTPException(409, f"有 {impact['incompatible_count']} 条已有记录不符合字段类型、选项或字节上限，请先调整数据")
+    if changed:
+        from app.services.records import change_audit
+
+        payload = _field_payload(field)
+        await change_audit(
+            db, tenant_id=tenant_id, user_id=current_user_id(user), action='update_field',
+            resource_type='form', resource_id=form_id,
+            old_values={'field_name': field.field_name, 'label': old_values['label'], 'archived': old_values['archived']},
+            new_values={'form_name': form.name, 'field_name': field.field_name, 'label': field.label, 'archived': field.archived,
+                        'changes': field_changes([old_values], [payload])},
+        )
     await db.commit()
     await db.refresh(field)
-    await write_audit_log(tenant_id=tenant_id, user_id=current_user_id(user), action='update_field', resource_type='form', resource_id=form_id, old_values=old_values, new_values=updates)
     payload = {'data': _field_payload(field)}
     if impact:
         payload['impact'] = impact
@@ -145,12 +162,24 @@ async def archive_form_field(form_id: int, field_id: int, db: AsyncSession, user
     ensure_admin(user)
     from app.models.relational import FormField
     tenant_id = current_tenant_id(user)
-    field = await db.get(FormField, field_id)
-    if not field or field.form_id != form_id or field.tenant_id != tenant_id:
+    field = await db.scalar(select(FormField).where(
+        FormField.id == field_id, FormField.form_id == form_id, FormField.tenant_id == tenant_id,
+    ).with_for_update().execution_options(populate_existing=True))
+    if not field:
         raise HTTPException(404, 'Field not found')
     impact = await _dynamic_record_field_impact(db, tenant_id, form_id, field)
+    was_archived = field.archived
     field.archived = True
+    if not was_archived:
+        from app.services.records import change_audit
+
+        await change_audit(
+            db, tenant_id=tenant_id, user_id=current_user_id(user), action='archive_field',
+            resource_type='form', resource_id=form_id,
+            old_values={'field_name': field.field_name, 'archived': False},
+            new_values={'field_name': field.field_name, 'archived': True, 'impact': impact,
+                        'changes': [{'kind': 'field', 'action': 'remove', 'key': field.field_name, 'label': field.label}]},
+        )
     await db.commit()
-    await write_audit_log(tenant_id=tenant_id, user_id=current_user_id(user), action='archive_field', resource_type='form', resource_id=form_id, old_values={'field_name': field.field_name, 'archived': False}, new_values={'field_name': field.field_name, 'archived': True, 'impact': impact})
     return {'ok': True, 'impact': impact}
 

@@ -42,6 +42,7 @@ import {
 } from '@/services/api';
 import { formatServerDateTime } from '@/utils/dateTime';
 import { IdentityInspectorValues } from './IdentityInspectorValues';
+import './identityDirectory.css';
 
 interface OrgUnitItem {
   id: number;
@@ -468,7 +469,7 @@ export default function OrganizationManagement({ active }: { active: boolean }) 
       </div>
 
       <div className="org-management-workbench">
-        <section className="identity-directory-list org-list-panel" aria-label="组织列表">
+        <section className="identity-directory-list identity-record-list org-list-panel" aria-label="组织列表" aria-busy={busy}>
           {checkedOrgIds.length > 0 && (
             <Space className="org-directory-selection" wrap>
               <Typography.Text type="secondary">已选 {checkedOrgIds.length} 项</Typography.Text>
@@ -478,13 +479,9 @@ export default function OrganizationManagement({ active }: { active: boolean }) 
             </Space>
           )}
 
-          <div className="org-tree-header">
-            <span className="org-tree-column-name">组织名称</span>
-            <span>成员</span>
-            <span>状态</span>
-          </div>
           <div
-            className="org-tree-scroll"
+            className="identity-record-scroll org-tree-scroll"
+            onDragEndCapture={clearDrag}
             onDragEnterCapture={(event) => {
               const sourceId = draggedOrgId.current;
               if (sourceId === null) return;
@@ -518,6 +515,13 @@ export default function OrganizationManagement({ active }: { active: boolean }) 
               if (source && target) moveOrganization(source, target, drop.placement);
             }}
           >
+            {treeData.length > 0 && (
+              <div className="identity-record-head org-tree-header" aria-hidden="true">
+                <span className="org-tree-column-name">组织名称</span>
+                <span>成员</span>
+                <span data-column="status">状态</span>
+              </div>
+            )}
             <Spin spinning={busy}>
               {treeData.length ? (
                 <Tree<OrgTreeNode>
@@ -538,7 +542,6 @@ export default function OrganizationManagement({ active }: { active: boolean }) 
                     draggedOrgId.current = node.key;
                     event.dataTransfer.effectAllowed = 'move';
                   }}
-                  onDragEnd={clearDrag}
                   onSelect={(_, { node }) => selectOrganization(node.key)}
                   onCheck={(_, { node, checked }) => setCheckedOrgIds((current) => checked
                     ? [...new Set([...current, node.key])]
@@ -553,33 +556,36 @@ export default function OrganizationManagement({ active }: { active: boolean }) 
                   titleRender={({ org }) => {
                     const typeMeta = getOrgTypeMeta(org.org_type);
                     const dropPlacement = treeDrop?.targetId === org.id ? treeDrop.placement : undefined;
+                    const isActive = org.status === 'active';
                     return (
                       <span className="org-tree-node-label" data-org-id={org.id} data-drop-placement={dropPlacement}>
-                        <span className="identity-directory-item org-directory-title">
-                          <Avatar className="identity-directory-avatar" size={32} icon={<ApartmentOutlined />} aria-hidden="true" />
-                          <span>
-                            <span className="org-directory-name">
-                              <strong title={org.name}>{org.name}</strong>
-                              <Tag color={typeMeta.color}>{typeMeta.label}</Tag>
-                            </span>
-                            <small title={org.code}>{org.code}</small>
+                        <span className="identity-record-name">
+                          <span className="identity-record-icon"><ApartmentOutlined aria-hidden="true" /></span>
+                          <span className="identity-record-name-text org-directory-name">
+                            <strong className="identity-record-truncate" title={org.name}>{org.name}</strong>
+                            <Tag color={typeMeta.color}>{typeMeta.label}</Tag>
                           </span>
                         </span>
-                        <span className="org-tree-members">{org.member_count ?? 0}</span>
-                        <span>{org.status === 'active' ? <Tag color="green">启用</Tag> : <Tag>停用</Tag>}</span>
+                        <span className="identity-record-cell identity-record-truncate ui-num">
+                          <span className="identity-record-cell-label">成员 </span>{org.member_count ?? 0}
+                        </span>
+                        <span className="identity-record-cell">
+                          <span className="identity-record-cell-label">状态 </span>
+                          <span className="identity-record-status" data-active={isActive || undefined}>{isActive ? '启用' : '停用'}</span>
+                        </span>
                       </span>
                     );
                   }}
                 />
               ) : !loading && (
-                <Empty className="org-directory-empty" image={Empty.PRESENTED_IMAGE_SIMPLE} description={filtering ? '没有符合条件的组织' : '暂无组织'} />
+                <p className="identity-record-placeholder" role="status">{filtering ? '没有符合条件的组织' : '暂无组织'}</p>
               )}
             </Spin>
           </div>
-          <div className="identity-directory-footer org-tree-footer">
+          <footer className="identity-record-footer org-tree-footer">
+            <span aria-live="polite">{filtering ? '匹配' : '共'} {matchingOrgIds.size.toLocaleString('zh-CN')} 个组织</span>
             {treeData.length > 0 && <span className="org-tree-interaction-hint">{filtering ? '清除筛选后可拖动' : '拖入节点调整层级 · 拖到节点间排序 · 双击编辑'}</span>}
-            <span>{filtering ? '匹配' : '共'} {matchingOrgIds.size} 个组织</span>
-          </div>
+          </footer>
         </section>
 
         <OrgPreviewPanel

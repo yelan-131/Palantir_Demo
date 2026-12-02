@@ -22,6 +22,7 @@ from app.models.relational import (
     OntologyObject,
     OntologyObjectSource,
     OntologyPublishLog,
+    OntologyRecordLink,
     OntologyRelation,
     OntologyVersion,
 )
@@ -424,8 +425,11 @@ async def create_or_update_relation(
     actor_id: int | None = None,
     status: str = "published",
 ) -> OntologyRelation:
+    await field_uniqueness.lock(db, tenant_id)
     code = relation_code(data)
-    existing = await db.scalar(select(OntologyRelation).where(OntologyRelation.tenant_id == tenant_id, OntologyRelation.code == code))
+    existing = await db.scalar(select(OntologyRelation).where(
+        OntologyRelation.tenant_id == tenant_id, OntologyRelation.code == code,
+    ).with_for_update())
     source_obj = await db.scalar(select(OntologyObject).where(OntologyObject.tenant_id == tenant_id, OntologyObject.code == data.get("source_object_code")))
     target_obj = await db.scalar(select(OntologyObject).where(OntologyObject.tenant_id == tenant_id, OntologyObject.code == data.get("target_object_code")))
     now = datetime.now()
@@ -433,6 +437,11 @@ async def create_or_update_relation(
         source_code = str(data.get("source_object_code") or existing.source_object_code)
         target_code = str(data.get("target_object_code") or existing.target_object_code)
         if (source_code, target_code) != (existing.source_object_code, existing.target_object_code):
+            has_links = await db.scalar(select(OntologyRecordLink.id).where(
+                OntologyRecordLink.tenant_id == tenant_id, OntologyRecordLink.relation_id == existing.id,
+            ).limit(1))
+            if has_links is not None:
+                raise HTTPException(409, "此关系已有手工关联，请先移除关联再更换两端对象")
             existing.rules.clear()
         existing.name = str(data.get("name") or existing.name)
         existing.relation_type = str(data.get("relation_type") or existing.relation_type)

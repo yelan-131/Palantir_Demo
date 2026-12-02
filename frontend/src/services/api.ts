@@ -279,10 +279,7 @@ export interface SemanticMappingWorkbenchResponse {
 // ── Request interceptor: attach Authorization: Bearer <token> ─────
 api.interceptors.request.use((cfg) => {
   const token = localStorage.getItem('mf_token');
-  if (token) {
-    cfg.headers = cfg.headers ?? {};
-    (cfg.headers as Record<string, string>).Authorization = `Bearer ${token}`;
-  }
+  if (token && !cfg.headers.has('Authorization')) cfg.headers.set('Authorization', `Bearer ${token}`);
   return cfg;
 });
 
@@ -292,6 +289,9 @@ api.interceptors.response.use(
   (err) => {
     const status = err?.response?.status;
     const errorCode = err?.response?.headers?.['x-error-code'];
+    const requestAuthorization = err.config?.headers?.get?.('Authorization');
+    const sessionChanged = typeof requestAuthorization === 'string' && requestAuthorization.startsWith('Bearer ')
+      && requestAuthorization !== `Bearer ${localStorage.getItem('mf_token')}`;
     const handlesAuthFailure = [
       '/auth/login',
       '/auth/logout',
@@ -302,10 +302,10 @@ api.interceptors.response.use(
       '/auth/oidc/login-url',
     ].includes(err.config?.url)
       || (err.config?.url === '/auth/change-password' && errorCode === 'AUTH_CURRENT_PASSWORD_INCORRECT');
-    if (status === 403 && errorCode === 'AUTH_PASSWORD_CHANGE_REQUIRED' && window.location.pathname !== '/change-password') {
+    if (!sessionChanged && status === 403 && errorCode === 'AUTH_PASSWORD_CHANGE_REQUIRED' && window.location.pathname !== '/change-password') {
       window.location.replace('/change-password');
     }
-    if (status === 401 && !handlesAuthFailure) {
+    if (!sessionChanged && status === 401 && !handlesAuthFailure) {
       localStorage.removeItem('mf_token');
       localStorage.removeItem('mf_user');
       if (!['/login', '/invite/accept', '/password-reset'].includes(window.location.pathname)) {
@@ -895,6 +895,11 @@ export const authLoginWithMfa = (username: string, password: string, mfaCode?: s
   api.post('/auth/login', { username, password, mfa_code: mfaCode, tenant_slug: tenantSlug });
 export const authLogout = () => api.post('/auth/logout', undefined, { timeout: 5000 });
 export const authMe = () => api.get<UserInfo>('/auth/me');
+export const authUpdateAvatar = (token: string, avatarUrl: string | null, signal?: AbortSignal) =>
+  api.put<{ avatar_url: string | null }>('/auth/me/avatar', { avatar_url: avatarUrl }, {
+    headers: { Authorization: `Bearer ${token}` },
+    signal,
+  });
 export const changeAuthPassword = (oldPassword: string, newPassword: string) =>
   api.post<{ ok: boolean }>('/auth/change-password', { old_password: oldPassword, new_password: newPassword });
 export interface TenantInvitePreview {
@@ -1322,8 +1327,14 @@ export const deletePlatformForm = (id: number | string) =>
   api.delete(`/forms/${id}`);
 export const copyPlatformForm = (id: number | string, data: { name: string; code: string }) =>
   api.post(`/forms/${id}/copy`, data);
-export const publishPlatformForm = (id: number | string, workflowDraftId?: number) =>
-  api.post<{ data: PlatformFormVersion }>(`/forms/${id}/publish`, workflowDraftId ? { workflow_draft_id: workflowDraftId } : undefined);
+export const publishPlatformForm = (
+  id: number | string,
+  workflowDraftId?: number,
+  {sourceFormOnly = false}: {sourceFormOnly?: boolean} = {},
+) => api.post<{ data: PlatformFormVersion }>(`/forms/${id}/publish`, workflowDraftId || sourceFormOnly ? {
+  ...(workflowDraftId ? {workflow_draft_id: workflowDraftId} : {}),
+  ...(sourceFormOnly ? {source_form_only: true} : {}),
+} : undefined);
 export const listPlatformFormVersions = (id: number | string) =>
   api.get(`/forms/${id}/versions`);
 export const getPlatformFormVersion = (id: number | string, version: number | string) =>

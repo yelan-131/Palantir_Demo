@@ -1,0 +1,289 @@
+.identity-record-list {
+  container: identity-record-list / inline-size;
+  --identity-list-icon-size: 36px;
+  --identity-list-name-gap: 12px;
+  --identity-list-column-gap: 16px;
+  --identity-list-gutter: 16px;
+}
+
+.user-list-panel {
+  --identity-list-columns: minmax(0, 1.4fr) minmax(0, .9fr) minmax(0, .9fr) minmax(0, 1.2fr);
+}
+
+.user-list-panel.has-extra-columns {
+  --identity-list-columns: minmax(0, 1.4fr) minmax(0, 1.3fr) minmax(0, .95fr) minmax(0, .95fr) minmax(0, 1.15fr) minmax(0, 1fr);
+}
+
+.role-list-panel {
+  --identity-list-columns: minmax(0, 1.2fr) minmax(0, 1.5fr) minmax(0, 1fr);
+}
+
+.identity-record-scroll {
+  flex: 1 1 0;
+  min-block-size: 0;
+  overflow: auto;
+}
+
+.identity-record-head,
+.identity-record-row {
+  display: grid;
+  grid-template-columns: var(--identity-list-columns);
+  align-items: center;
+  column-gap: var(--identity-list-column-gap);
+  padding-inline: var(--identity-list-gutter);
+}
+
+.identity-record-head {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+  padding-block: 8px;
+  border-block-end: 1px solid var(--mf-border);
+  background: var(--mf-panel-soft);
+  color: var(--mf-muted);
+  font-size: var(--ui-text-caption-size);
+  font-weight: 500;
+  line-height: var(--ui-text-caption-line);
+  white-space: nowrap;
+}
+
+.identity-record-head > span + span {
+  position: relative;
+}
+
+.identity-record-head > span + span::before {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: calc(var(--identity-list-column-gap) / -2);
+  width: 1px;
+  background: var(--mf-border-strong);
+  content: '';
+}
+
+.identity-record-head > [data-column='status'] {
+  padding-inline-start: 12px;
+}
+
+.identity-record-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.identity-record-rows > li + li {
+  border-block-start: 1px solid var(--canon-border-soft);
+}
+
+.identity-record-row {
+  width: 100%;
+  min-height: 64px;
+  padding-block: 10px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  text-align: start;
+  font: inherit;
+  scroll-margin-block-start: 35px;
+}
+
+.identity-record-row:hover {
+  background: var(--mf-hover);
+}
+
+.identity-record-row[aria-current] {
+  background: var(--canon-selected-soft);
+}
+
+.identity-record-row:focus-visible {
+  outline: 2px solid var(--mf-focus);
+  outline-offset: -2px;
+}
+
+.identity-record-cell {
+  min-width: 0;
+  color: var(--mf-muted);
+  font-size: var(--ui-text-control-size);
+  line-height: var(--ui-text-control-line);
+}
+
+.identity-record-cell-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.identity-record-name {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--identity-list-name-gap);
+  color: var(--mf-text);
+}
+
+.identity-record-icon {
+  display: grid;
+  width: var(--identity-list-icon-size);
+  height: var(--identity-list-icon-size);
+  flex: none;
+  place-items: center;
+  overflow: hidden;
+  border-radius: var(--mf-control-radius);
+  background: var(--mf-panel-soft);
+  color: var(--mf-icon);
+  font-size: 16px;
+}
+
+.identity-record-icon > .ant-avatar {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: inherit;
+  font-size: var(--ui-text-body-size);
+  font-weight: 600;
+  line-height: var(--identity-list-icon-size);
+}
+
+.identity-record-row[aria-current] .identity-record-icon {
+  background: var(--mf-selected);
+  color: var(--mf-primary);
+}
+
+.identity-record-name-text {
+  min-width: 0;
+}
+
+.identity-record-name-text > strong {
+  font-size: var(--ui-text-body-size);
+  font-weight: 600;
+  line-height: var(--ui-text-body-line);
+}
+
+.identity-record-name-text > small {
+  color: var(--mf-muted);
+  font-size: var(--ui-text-caption-size);
+  line-height: var(--ui-text-caption-line);
+}
+
+.identity-record-truncate {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.identity-record-cell .management-tag-line .ant-tag {
+  min-width: 0;
+}
+
+.identity-record-cell .management-tag-line .identity-record-more {
+  flex: none;
+}
+
+.identity-record-statuses {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+}
+
+.identity-record-statuses .ant-tag {
+  margin-inline-end: 0;
+}
+
+.identity-record-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--mf-text);
+  white-space: nowrap;
+}
+
+.identity-record-status::before {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--canon-warning);
+  content: '';
+}
+
+.identity-record-status[data-active]::before {
+  background: var(--canon-success);
+}
+
+.identity-record-placeholder {
+  margin: 0;
+  padding: 24px var(--identity-list-gutter);
+  color: var(--mf-muted);
+}
+
+.identity-record-footer {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px 16px;
+  min-height: 36px;
+  padding: 8px var(--identity-list-gutter);
+  border-block-start: 1px solid var(--mf-border);
+  color: var(--mf-muted);
+  font-size: var(--ui-text-caption-size);
+  line-height: var(--ui-text-caption-line);
+}
+
+.identity-record-footer > span:first-child {
+  margin-inline-end: auto;
+}
+
+.identity-record-footer .ant-pagination {
+  flex-wrap: wrap;
+}
+
+@container identity-record-list (max-width: 760px) {
+  .identity-record-scroll,
+  .identity-record-footer {
+    --identity-list-gutter: 12px;
+    --identity-list-column-gap: 12px;
+  }
+
+  .identity-record-scroll {
+    --identity-list-icon-size: 28px;
+    --identity-list-name-gap: 8px;
+  }
+}
+
+@container identity-record-list (max-width: 560px) {
+  .identity-record-head:has(+ .identity-record-rows) {
+    display: none;
+  }
+
+  .identity-record-row {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 4px;
+    scroll-margin-block-start: 0;
+  }
+
+  .identity-record-row .identity-record-cell:not(:first-child) {
+    display: grid;
+    grid-template-columns: 64px minmax(0, 1fr);
+    align-items: baseline;
+    column-gap: 8px;
+    padding-inline-start: calc(var(--identity-list-icon-size) + var(--identity-list-name-gap));
+  }
+
+  .identity-record-row .identity-record-cell-label {
+    position: static;
+    width: auto;
+    height: auto;
+    clip-path: none;
+    font-size: var(--ui-text-caption-size);
+  }
+}
