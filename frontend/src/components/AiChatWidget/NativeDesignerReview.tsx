@@ -55,27 +55,30 @@ function FieldDetails({ fields }: { fields: ReviewField[] }) {
 }
 
 /** A review of the live native editor, never a second configuration form. */
-export function NativeDesignerReview({ draftId, disabled, applicationName, menuTarget, onSaved }: {
-  draftId: string; disabled: boolean; applicationName?: string; menuTarget?: NewFormDraft['menu_target']; onSaved: (formId: number) => void;
+export function NativeDesignerReview({ draftId, disabled, applicationName, menuTarget, savedFormId, continuationError, onContinue }: {
+  draftId: string; disabled: boolean; applicationName?: string; menuTarget?: NewFormDraft['menu_target'];
+  savedFormId?: number; continuationError?: string; onContinue?: () => void;
 }) {
   const { designerContext, getPageController } = useAiWorkbench();
   const locked = useRef(false);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState('');
-  if (saved) return <details className="ai-confirmation-receipt">
+  if (saved || savedFormId) return <details className="ai-confirmation-receipt" open={continuationError ? true : undefined}>
     <summary><span className="ai-confirmation-receipt-title">表单草稿已创建</span></summary>
     <div className="ai-confirmation-receipt-body">
       {applicationName && <div>草稿已关联应用「{applicationName}」。</div>}
       {menuTarget ? `发布并挂载到「${menuTarget.destination}」需要另行确认。`
         : applicationName ? '应用菜单可另行配置。' : '可继续指定要挂载草稿的应用菜单。'}
+      {continuationError && <Alert type="warning" message={continuationError} action={onContinue &&
+        <Button size="small" disabled={disabled} onClick={onContinue}>继续原任务</Button>} />}
     </div>
   </details>;
   if (designerContext?.draft_id !== draftId || !designerContext.review_ready) return null;
   const fields = (designerContext.fields || []) as ReviewField[];
   const confirm = async () => {
     if (locked.current || disabled) return;
-    const controller = getPageController(0);
+    const controller = getPageController(0, draftId);
     if (!controller) { setError('请先打开此草稿的设计器。'); return; }
     locked.current = true;
     setSaving(true);
@@ -85,7 +88,6 @@ export function NativeDesignerReview({ draftId, disabled, applicationName, menuT
       const state = await controller({ id: createUuid(), type: 'form_designer', form_id: 0, draft_id: draftId, action: 'confirm_draft' });
       if (!state.saved || !state.form_id) throw new Error('创建尚未完成，请检查工作区提示后重试。');
       setSaved(true);
-      onSaved(Number(state.form_id));
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : '创建失败，请重试。');
     } finally {

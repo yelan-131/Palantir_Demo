@@ -1,0 +1,3 @@
+- insert:
+  - id: platform-text-stream
+    name: ./harness-text-stream.mjs

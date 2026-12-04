@@ -41,6 +41,7 @@ import { AiPageActionRouter } from './components/AiChatWidget/pageControls';
 import type { ApplicationNavigationAction } from './components/AiChatWidget/pageControls';
 import { resolveNavigationTarget } from './components/AiChatWidget/navigationTarget';
 import { AiWorkbenchProvider } from './components/AiChatWidget/context';
+import { WorkspaceReadinessContext, getWorkspaceReadiness, type LocationReadiness } from './components/AiChatWidget/workspaceReadiness';
 import GlobalSearch from './components/GlobalSearch';
 import ShellPageTitle, { ShellPageTitleProvider } from './components/ShellPageTitle';
 import NotificationCenter from './components/NotificationCenter';
@@ -415,6 +416,10 @@ function AppContent() {
   const applicationEntryRoute = routeApplication && currentMenus && !currentMenus.failed
     ? resolveApplicationEntry(dynamicMenus, normalizeRuntimeRoute(routeApplication.default_route))
     : undefined;
+  const [pageReadiness, setPageReadiness] = useState<LocationReadiness>();
+  const workspaceReadiness = !applicationsLoading && routeApplication && currentMenus && !currentMenus.failed
+    ? getWorkspaceReadiness(location, pageReadiness, isApplicationEntry && !applicationEntryRoute)
+    : undefined;
   const [releaseInfo, setReleaseInfo] = useState<ReleaseInfo | null>(null);
   const [acknowledgedRelease, setAcknowledgedRelease] = useState(() => {
     try { return localStorage.getItem('mf_acknowledged_release'); } catch { return null; }
@@ -696,8 +701,9 @@ function AppContent() {
   return (
     <ShellPageTitleProvider fallback={runtimeTitle}>
     <AiWorkbenchProvider>
+    <WorkspaceReadinessContext.Provider value={setPageReadiness}>
     <AiPageActionRouter onOpenWorkspaceTarget={openAiWorkspaceTarget}
-      applicationReady={location.pathname !== '/' || Boolean(isApplicationEntry && currentMenus && !currentMenus.failed && !applicationEntryRoute)} />
+      workspaceReadiness={workspaceReadiness} />
     <Layout className={`app-shell tech-white-shell density-${preferences.density}${isKnowledgeWorkspace ? ' shell-knowledge-workspace' : preferences.layout === 'float' ? ' shell-layout-float' : ''}${showContextMenu && smallViewport && !collapsed ? ' shell-menu-overlay-open' : ''}${loginArrival ? ' login-arrival' : ''}`}>
       <a className="shell-skip-link" href="#workspace-main">跳转到页面内容</a>
       <ApplicationRail library={library} onOpen={openLibraryApp} onHome={openWorkspace} activeKey={railKey} user={user} onLogout={signOut} />
@@ -849,6 +855,7 @@ function AppContent() {
         </Space>
       </Modal>
     </Layout>
+    </WorkspaceReadinessContext.Provider>
     </AiWorkbenchProvider>
     </ShellPageTitleProvider>
   );

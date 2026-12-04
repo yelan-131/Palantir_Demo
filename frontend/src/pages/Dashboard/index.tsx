@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { businessDataDesignPath } from '@/config/navigation';
+import { useReportWorkspaceReadiness } from '@/components/AiChatWidget/workspaceReadiness';
 import {
   Alert,
   Button,
@@ -131,6 +132,7 @@ export default function DashboardPage() {
   useEffect(() => {
     fetchAllData();
   }, [fetchAllData]);
+  useReportWorkspaceReadiness(Boolean(!loading && overview));
 
   const oeeAverage = useMemo(() => {
     if (!oeeData.length) return 0;

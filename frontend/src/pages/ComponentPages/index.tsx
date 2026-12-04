@@ -11,6 +11,7 @@ import {diagnosticReference} from '@/services/errorDiagnostics';
 import {useAuthStore} from '@/stores/authStore';
 import {useShellPageTitle} from '@/components/ShellPageTitle';
 import {useAiWorkbench} from '@/components/AiChatWidget/context';
+import {useReportWorkspaceReadiness} from '@/components/AiChatWidget/workspaceReadiness';
 import {applyComponentOperations, newComponent, type AddableWidgetType} from './componentOperations';
 import {isWidgetAvailable, widgetRegistry} from './widgetRegistry';
 import type {ComponentPageAnalyticsData} from './widgetRenderers';
@@ -177,11 +178,11 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
   ], [businessDataFormId]);
   useShellPageTitle(active?.title || '页面与组件', true, businessDataTrail);
 
+  const loadIdentity = JSON.stringify([code,accountKey,startInEditor,businessDataFormId]);
   useEffect(() => {
-    const identity = JSON.stringify([code,accountKey,startInEditor,businessDataFormId]);
     // Fast Refresh reruns effects: keep a loaded session for the same page/user kind.
     // Mark only completed loads, so StrictMode's cancelled first request still retries.
-    if(resolvedIdentity.current===identity)return;
+    if(resolvedIdentity.current===loadIdentity)return;
     resolvedIdentity.current=undefined;
     let current = true;
     setSourceEditor(undefined);sourceInitialTab.current=undefined;pendingWidgetTab.current=undefined;setWidgetTab('basic');setPropertyTarget(undefined);
@@ -198,7 +199,7 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
             const isDashboard = ['analysis', 'analytics', 'dashboard', 'report'].includes(response.data.hostForm?.kind ?? '');
             const initialWidget = businessDataFormId === undefined ? definition.widgets.find(widget=>widget.type!=='record-filter') ?? definition.widgets[0]
               : businessDataComponent(definition, businessDataFormId, isDashboard);
-            resolvedIdentity.current = identity;
+            resolvedIdentity.current = loadIdentity;
             setState(response.data);
             setDraft(definition);
             setEditing(openEditor);
@@ -210,13 +211,13 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
           }
         } else {
           const response = await api.get(`/pages/${code}`);
-          if (current) {resolvedIdentity.current=identity;setState({...response.data, revision: 0, publishedDefinition: response.data.definition});}
+          if (current) {resolvedIdentity.current=loadIdentity;setState({...response.data, revision: 0, publishedDefinition: response.data.definition});}
         }
       } catch (failure) { if (current) setError(errorText(failure)); }
       finally { if (current) setLoading(false); }
     })();
     return () => { current = false; };
-  }, [code, admin, accountKey, startInEditor, businessDataFormId]);
+  }, [code, admin, loadIdentity, startInEditor, businessDataFormId]);
 
   useEffect(() => {
     if (!designNavigationKey || !designTab || !editing || !state || !draft || !businessDataFormId || openedDesignLink.current === designNavigationKey) return;
@@ -356,6 +357,10 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
     setPast(history=>[...history.slice(-79),draft]);setFuture([]);setDraft(next);setPublishCheck(undefined);
   };
   const componentPageTitle = active?.title || draft?.title;
+  useReportWorkspaceReadiness(
+    Boolean(!workspace && !loading && active && state?.code === code && resolvedIdentity.current === loadIdentity),
+    admin && code && componentPageTitle ? {code, title: componentPageTitle} : undefined,
+  );
   useEffect(() => {
     if (!code || !admin || !componentPageTitle) return;
     setComponentPageContext({code, title: componentPageTitle});

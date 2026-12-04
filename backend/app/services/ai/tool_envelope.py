@@ -628,12 +628,10 @@ class ToolExecutionEnvelope:
     @staticmethod
     async def _invoke_callback(callback: Callable[..., Awaitable[dict[str, Any]]], payload: dict[str, Any]) -> dict[str, Any]:
         try:
-            signature = inspect.signature(callback)
-            if signature.parameters:
-                return await callback(payload)
+            accepts_payload = bool(inspect.signature(callback).parameters)
         except (TypeError, ValueError):
-            pass
-        return await callback()
+            accepts_payload = False
+        return await callback(payload) if accepts_payload else await callback()
 
 
 tool_execution_envelope = ToolExecutionEnvelope()

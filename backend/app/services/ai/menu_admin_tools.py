@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from dataclasses import dataclass
 from typing import Annotated
 
 from fastapi import HTTPException
@@ -82,6 +83,14 @@ MENU_TOOL_DETAILS = {
 }
 
 
+@dataclass(frozen=True)
+class _ValidatedMenuAction:
+    token: str
+    operation: str
+    request: dict
+    destination: tuple[str, int] | None
+
+
 def _path(nodes, node):
     titles = []
     visited = set()
@@ -134,7 +143,17 @@ async def _entry_target(session, user, request, *, required_host_form_id=None):
     return form.name, version.id
 
 
-async def execute_menu_tool(operation, session, *, user, payload, prepare=False):
+async def execute_menu_tool(
+    operation,
+    session,
+    *,
+    user,
+    payload,
+    prepare=False,
+    validate_only=False,
+    snapshot_validated: _ValidatedMenuAction | None = None,
+    defer_commit=False,
+):
     from app.services.application_menu_nodes import _create_application_menu_node, _delete_application_menu_node, _update_application_menu_node
     from app.services.form_schemas import MenuNodeCreate, MenuNodeUpdate
 
@@ -200,10 +219,20 @@ async def execute_menu_tool(operation, session, *, user, payload, prepare=False)
         children = _siblings(nodes, node.id)
         fields["提升至同级的子节点数"] = len(children)
 
-    snapshot = _snapshot(operation, request, app, nodes, destination)
-    if prepare:
-        return {**request.model_dump(exclude_unset=True), "_preview": preview, "_menu_snapshot": snapshot}
-    if payload.get("_menu_snapshot") != snapshot:
+    if snapshot_validated is None:
+        snapshot = _snapshot(operation, request, app, nodes, destination)
+        if prepare:
+            return {**request.model_dump(exclude_unset=True), "_preview": preview, "_menu_snapshot": snapshot}
+        if payload.get("_menu_snapshot") != snapshot:
+            raise HTTPException(409, "应用菜单已发生变化，请重新生成确认卡片")
+        if validate_only:
+            return _ValidatedMenuAction(snapshot, operation, request.model_dump(exclude_unset=True), destination)
+    elif (
+        snapshot_validated.token != payload.get("_menu_snapshot")
+        or snapshot_validated.operation != operation
+        or snapshot_validated.request != request.model_dump(exclude_unset=True)
+        or snapshot_validated.destination != destination
+    ):
         raise HTTPException(409, "应用菜单已发生变化，请重新生成确认卡片")
 
     if isinstance(request, CreateMenuGroup):
@@ -212,7 +241,9 @@ async def execute_menu_tool(operation, session, *, user, payload, prepare=False)
         if isinstance(request, CreateMenuEntry):
             values["node_type"] = "page" if request.page_code else "form"
         values["sort_order"] = max((item.sort_order for item in _siblings(nodes, parent_id)), default=-1) + 1
-        created = (await _create_application_menu_node(app.id, MenuNodeCreate(**values), session, user))["data"]
+        created = (await _create_application_menu_node(
+            app.id, MenuNodeCreate(**values), session, user, defer_commit=defer_commit,
+        ))["data"]
         if isinstance(request, CreateMenuEntry):
             return {
                 **created, "menu_id": created["id"], "application_name": app.name,
@@ -221,7 +252,9 @@ async def execute_menu_tool(operation, session, *, user, payload, prepare=False)
         return created
     if isinstance(request, UpdateMenuEntry):
         changes = request.model_dump(exclude_unset=True, exclude={"application_id", "node_id"})
-        return (await _update_application_menu_node(app.id, node.id, MenuNodeUpdate(**changes), session, user))["data"]
+        return (await _update_application_menu_node(
+            app.id, node.id, MenuNodeUpdate(**changes), session, user, defer_commit=defer_commit,
+        ))["data"]
     if isinstance(request, ReorderMenu):
         if parent_id != node.parent_id:
             for index, sibling in enumerate(_siblings(nodes, node.parent_id, exclude=node.id)):
@@ -230,7 +263,10 @@ async def execute_menu_tool(operation, session, *, user, payload, prepare=False)
         for index, sibling in enumerate(siblings):
             sibling.sort_order = index
         node.parent_id = parent_id
-        await session.commit()
+        if defer_commit:
+            await session.flush()
+        else:
+            await session.commit()
         return {"node_id": node.id, "application_id": app.id, "parent_id": parent_id, "position": request.position}
 
     promoted = [child.id for child in children]
@@ -241,5 +277,8 @@ async def execute_menu_tool(operation, session, *, user, payload, prepare=False)
         sibling.sort_order = index
     await session.flush()
     await _delete_application_menu_node(app.id, node.id, session, user, defer_commit=True)
-    await session.commit()
+    if defer_commit:
+        await session.flush()
+    else:
+        await session.commit()
     return {"node_id": node.id, "application_id": app.id, "promoted_node_ids": promoted}

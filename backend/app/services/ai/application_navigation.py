@@ -3,6 +3,7 @@
 import asyncio
 import re
 import uuid
+from urllib.parse import unquote, urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -75,4 +76,17 @@ async def open_navigation(bridge, tool, arguments):
         return {"status": "blocked", "message": receipt.get("error") or "工作台未完成切换。"}
     state = receipt.get("state") or {}
     name = state["page_name"] if is_page else state["application_name"]
+    bridge.context.update(
+        route=state["route"],
+        application_id=state["application_id"],
+        applicationName=state["application_name"],
+        pageTitle=state.get("page_name") or state["application_name"],
+    )
+    bridge.context.pop("designerContext", None)
+    bridge.context.pop("componentPageContext", None)
+    page = state.get("component_page")
+    if isinstance(page, dict) and all(isinstance(page.get(key), str) and page[key] for key in ("code", "title")):
+        path = unquote(urlsplit(state["route"]).path)
+        if path == f'/pages/{page["code"]}' or path.startswith(("/dynamic/", "/program/")):
+            bridge.context["componentPageContext"] = {"code": page["code"], "title": page["title"]}
     return {"status": "completed", "message": f"已打开「{name}」。", "result": state}

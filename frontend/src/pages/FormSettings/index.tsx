@@ -108,8 +108,9 @@ export interface FormSettingsPageProps {
 export default function FormSettingsPage({ formId, editSourceForm = false, initialTab = 'form', requestedTab, onTabChange, onExit, onPublished, workspaceTargets, requestExitRef, embeddedDraftGuard }: FormSettingsPageProps) {
   const navigate = useNavigate();
   const location = useLocation();
+  const { registerPageController, setDesignerContext, recordDesignerDraftSave } = useAiWorkbench();
   const permissionOnly = initialTab === 'permission';
-  const aiFormDraft = formId === 'new' ? location.state?.aiFormDraft as (NewFormDraft & { id: string }) | undefined : undefined;
+  const aiFormDraft = formId === 'new' ? location.state?.aiFormDraft as (NewFormDraft & { id: string; conversationId?: string }) | undefined : undefined;
   const staticBaseConfig = useMemo(
     () => {
       if (aiFormDraft) return {
@@ -129,6 +130,7 @@ export default function FormSettingsPage({ formId, editSourceForm = false, initi
     [formId, aiFormDraft],
   );
   const initializedAiDraft = useRef<string>();
+  const formCanvas = useRef<HTMLDivElement>(null);
   const lastSavedForm = useRef<PlatformForm | null>(null);
   const [draftReviewReady, setDraftReviewReady] = useState(false);
   const isPlatformFormRoute = Boolean(formId && isNumericFormRouteId(formId));
@@ -1206,7 +1208,10 @@ export default function FormSettingsPage({ formId, editSourceForm = false, initi
     savingDraft.current = true;
     setPersistingFlow(true);
     try {
-      await persistDesignerDraft();
+      const saved = await persistDesignerDraft();
+      if (aiFormDraft?.conversationId && !platformForm && draftReviewReady && saved.id) {
+        recordDesignerDraftSave({ draftId: aiFormDraft.id, formId: saved.id, conversationId: aiFormDraft.conversationId });
+      }
       message.success('草稿已保存，发布后会同步到业务页面');
       return true;
     } catch (error) {
@@ -1481,16 +1486,17 @@ export default function FormSettingsPage({ formId, editSourceForm = false, initi
     });
   };
 
-  const { registerPageController, setDesignerContext } = useAiWorkbench();
   const draftSaveSnapshot = useMemo(() => ({
     baseConfig, canvasSettings, formAppearance, fieldDefaultValueDrafts, layoutControls, permissionDrafts, professionalFlowConfig, storedViewConfig,
   }), [baseConfig, canvasSettings, formAppearance, fieldDefaultValueDrafts, layoutControls, permissionDrafts, professionalFlowConfig, storedViewConfig]);
   const [layoutReview, setLayoutReview] = useState<{ id: string; snapshot: typeof draftSaveSnapshot }>();
   const layoutReviewId = hasUnsavedChanges && layoutReview?.snapshot === draftSaveSnapshot ? layoutReview.id : undefined;
-  const aiNativeState = useRef({ layoutControls, selectedControlId, platformForm, layoutReviewId, commitLayoutChange, saveDraft, onTabChange, fields: baseConfig.fields });
-  aiNativeState.current = { layoutControls, selectedControlId, platformForm, layoutReviewId, commitLayoutChange, saveDraft, onTabChange, fields: baseConfig.fields };
+  const aiNativeState = useRef({ layoutControls, selectedControlId, platformForm, layoutReviewId, draftReviewReady, commitLayoutChange, saveDraft, onTabChange, fields: baseConfig.fields });
+  aiNativeState.current = { layoutControls, selectedControlId, platformForm, layoutReviewId, draftReviewReady, commitLayoutChange, saveDraft, onTabChange, fields: baseConfig.fields };
   const [pageCallCompletion, setPageCallCompletion] = useState<{
     resolve: (state: Record<string, unknown>) => void;
+    reject: (error: Error) => void;
+    draftAction?: { draftId: string } & ({ kind: 'open_draft' | 'review' } | { kind: 'add_field'; fieldName: string });
     layoutOperationCount?: number;
     includeLayout: boolean;
     layoutReviewId?: string;
@@ -1501,7 +1507,7 @@ export default function FormSettingsPage({ formId, editSourceForm = false, initi
       let current = aiNativeState.current;
       if (action.draft_id ? (current.platformForm || action.draft_id !== aiFormDraft?.id) : current.platformForm?.id !== action.form_id) throw new Error('当前设计器与目标表单不一致');
       if (action.action === 'confirm_draft') {
-        if (!aiFormDraft || !await current.saveDraft()) throw new Error('草稿未保存，请检查页面提示后重试');
+        if (!aiFormDraft || !current.draftReviewReady || !await current.saveDraft()) throw new Error('草稿未保存，请检查页面提示后重试');
         return { form_id: lastSavedForm.current?.id, saved: true, published: false };
       }
       if (action.action === 'confirm_layout_draft') {
@@ -1512,6 +1518,12 @@ export default function FormSettingsPage({ formId, editSourceForm = false, initi
         return { form_id: action.form_id, saved: true, published: false };
       }
       if (savingDraft.current) throw new Error('正在保存表单草稿，请保存完成后重试。');
+      let draftAction: NonNullable<typeof pageCallCompletion>['draftAction'];
+      if (action.action === 'open_draft') {
+        if (!aiFormDraft || current.fields.length || current.layoutControls.length) throw new Error('目标设计器未打开为空白草稿。');
+        setDraftReviewReady(false);
+        draftAction = { kind: 'open_draft', draftId: aiFormDraft.id };
+      }
       const operations = action.action === 'draft_new' ? action.draft?.layout_operations : action.layout_operations;
       if (action.action === 'configure_layout') {
         if (!operations?.length) throw new Error('未收到布局操作');
@@ -1549,30 +1561,40 @@ export default function FormSettingsPage({ formId, editSourceForm = false, initi
         setSelectedControlId(next.find(item => !item.parentId)?.id || '');
         setDraftReviewReady(true);
       }
-      if (action.action === 'add_field' || action.action === 'set_field_properties') setDraftReviewReady(false);
       if (action.action === 'add_field') {
-        if (!aiFormDraft || !action.field) throw new Error('只能向未创建的本地草稿逐步添加字段');
+        const definition = action.field;
+        if (!aiFormDraft || !definition) throw new Error('只能向未创建的本地草稿逐步添加字段');
         if (current.fields.length >= 60) throw new Error('草稿已达到字段数量上限');
-        if (current.fields.some(field => field.key === action.field!.field_name)) throw new Error('该字段已在草稿中');
-        const field = draftFieldToDesignerField(action.field);
+        if (current.fields.some(field => field.key === definition.field_name)) throw new Error('该字段已在草稿中');
+        const field = draftFieldToDesignerField(definition);
+        const addedControl = applyNativeFieldProperties(makeFieldControl(field), field, definition);
         const fields = [...current.fields, field];
         setDatabaseFieldsByForm(value => ({ ...value, [staticBaseConfig.id]: fields }));
-        const addedControl = applyNativeFieldProperties(makeFieldControl(field), field, action.field);
         current.commitLayoutChange(controls => {
           const next = [...controls];
-          next.splice(Math.min(action.field!.position ?? next.length, next.length), 0, addedControl);
+          next.splice(Math.min(definition.position ?? next.length, next.length), 0, addedControl);
           return next;
         });
         setViewConfig(makeDesignerViewConfig({ ...baseConfig, fields }));
         setSelectedControlId(addedControl.id);
+        setSelectedAssetKey(field.key);
+        setDraftReviewReady(false);
+        draftAction = { kind: 'add_field', draftId: aiFormDraft.id, fieldName: field.key };
       }
-      if (action.action === 'review') setDraftReviewReady(true);
+      if (action.action === 'review') {
+        if (aiFormDraft) {
+          if (!current.layoutControls.some(control => control.fieldKey)) throw new Error('请先在表单画布上添加字段。');
+          draftAction = { kind: 'review', draftId: aiFormDraft.id };
+        }
+        setDraftReviewReady(true);
+      }
       const control = action.field_name ? current.layoutControls.find(item => item.fieldKey === action.field_name) : undefined;
       if (action.field_name && !control) throw new Error('该字段不在当前画布中，请先在原设计器加入已有字段');
       if (action.action === 'set_field_properties' && control) {
         const properties = action.properties || {};
         const field = current.fields.find(field => field.key === control.fieldKey);
         const updated = applyNativeFieldProperties(control, field, properties);
+        setDraftReviewReady(false);
         if (control.fieldKey && properties.default_value !== undefined) {
           const fieldKey = control.fieldKey;
           setFieldDefaultValueDrafts(previous => ({ ...previous, [fieldKey]: String(properties.default_value) }));
@@ -1592,21 +1614,45 @@ export default function FormSettingsPage({ formId, editSourceForm = false, initi
       if (control) setSelectedControlId(control.id);
       if (action.action === 'preview') setPreviewOpen(true);
       // Resolve only after React commits the native designer's changed state.
-      return new Promise<Record<string, unknown>>(resolve => setPageCallCompletion({
-        resolve, layoutOperationCount: operations?.length,
+      return new Promise<Record<string, unknown>>((resolve, reject) => setPageCallCompletion({
+        resolve, reject, draftAction, layoutOperationCount: operations?.length,
         includeLayout: action.action === 'inspect_layout' || Boolean(operations?.length),
         layoutReviewId: action.form_id > 0 && ['configure_layout', 'set_field_properties'].includes(action.action)
           ? action.id : undefined,
       }));
-    });
+    }, aiFormDraft?.id);
   }, [platformForm?.id, aiFormDraft, isResolvingPlatformConfig, isAnalysisDesigner, permissionOnly, registerPageController, baseConfig.fields]);
   useEffect(() => {
     if (!pageCallCompletion) return;
+    setPageCallCompletion(null);
+    const selected = layoutControls.find(control => control.id === selectedControlId);
+    const { draftAction } = pageCallCompletion;
+    if (draftAction) {
+      const canvas = formCanvas.current;
+      if (!canvas || !canvas.isConnected || platformForm || aiFormDraft?.id !== draftAction.draftId) {
+        pageCallCompletion.reject(new Error('目标草稿的表单画布尚未就绪。'));
+        return;
+      }
+      if (draftAction.kind === 'add_field') {
+        const fieldElement = canvas.querySelector('.canvas-field-active');
+        if (!fieldElement || selected?.fieldKey !== draftAction.fieldName || !baseConfig.fields.some(field => field.key === draftAction.fieldName)) {
+          pageCallCompletion.reject(new Error('新字段尚未显示在目标草稿画布中。'));
+          return;
+        }
+        fieldElement.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      } else if (draftAction.kind === 'open_draft' && (baseConfig.fields.length || layoutControls.length || draftReviewReady)) {
+        pageCallCompletion.reject(new Error('目标草稿画布尚未处于空白状态。'));
+        return;
+      } else if (draftAction.kind === 'review' && (!draftReviewReady || !layoutControls.some(control => control.fieldKey))) {
+        pageCallCompletion.reject(new Error('目标草稿尚未进入复核状态。'));
+        return;
+      }
+    }
     const reviewId = hasUnsavedChanges ? pageCallCompletion.layoutReviewId : undefined;
     if (reviewId) setLayoutReview({ id: reviewId, snapshot: draftSaveSnapshot });
-    const selected = layoutControls.find(control => control.id === selectedControlId);
     pageCallCompletion.resolve({ form_id: platformForm?.id || null, draft_id: platformForm ? undefined : aiFormDraft?.id,
       application_id: aiFormDraft?.application_id, application_name: aiFormDraft?.application_name,
+      ...(draftAction && { ready: true }),
       ...(reviewId && { layout_review_ready: true }),
       ...(pageCallCompletion.includeLayout && { layout_controls: describeAiLayout(layoutControls),
         unplaced_fields: baseConfig.fields.filter(field => !layoutControls.some(control => control.fieldKey === field.key))
@@ -1618,7 +1664,6 @@ export default function FormSettingsPage({ formId, editSourceForm = false, initi
       label: selected?.name, required: selected?.rules.required.enabled,
       readonly: selected?.rules.readonly.enabled, unsaved_changes: hasUnsavedChanges,
       review_ready: draftReviewReady, saved: false, published: false });
-    setPageCallCompletion(null);
   }, [pageCallCompletion, layoutControls, selectedControlId, hasUnsavedChanges, platformForm?.id, aiFormDraft, draftReviewReady, baseConfig.fields, draftSaveSnapshot]);
   useEffect(() => {
     if ((!platformForm?.id && !aiFormDraft) || isResolvingPlatformConfig) return;
@@ -2415,6 +2460,7 @@ export default function FormSettingsPage({ formId, editSourceForm = false, initi
         <main className="form-designer-canvas">
           {activeTab === 'form' && (
             <div
+              ref={formCanvas}
               className="canvas-board create-form-canvas"
               onClick={() => { setSelectedControlId(''); setSelectedAssetKey(''); }}
               onDragEnter={() => setCanvasDragActive(true)}

@@ -13,6 +13,7 @@ import type { FormLayoutNode } from '@/utils/formLayout';
 import {createPortal} from 'react-dom';
 import React, { lazy, Suspense, useState, useEffect, useCallback, useMemo, useRef, useId } from 'react';
 import { useShellPageTitle, useShellPageOwnsHeading } from '@/components/ShellPageTitle';
+import { useReportWorkspaceReadiness } from '@/components/AiChatWidget/workspaceReadiness';
 import { CanonThemeScope } from '@/theme/ThemeCardProvider';
 import { useAuthStore } from '@/stores/authStore';
 import { canConfigureWorkspace, reconcilePublishedViewState } from './workspaceState';
@@ -822,6 +823,9 @@ export default function DynamicPage({formSlug, embedded = false, toolbarTargetId
   }, [slug, aliasProgramRoute, configRevision, filterForm, display, embedded]);
 
   useEffect(() => { void loadData(); return () => { requestIdRef.current += 1; }; }, [loadData]);
+
+  useReportWorkspaceReadiness(Boolean(!embedded && !recordOnly && !aliasProgramRoute && slug && schemaSlug.current === slug
+    && pageConfig && viewConfig && !configRefreshing && !loading && !configError && !listError));
 
   const listFields = tableConfigColumns.map((column) => column.fieldName);
 

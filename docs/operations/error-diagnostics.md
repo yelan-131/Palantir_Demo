@@ -31,6 +31,8 @@
 | 登录后要求先修改密码，或提交时提示当前密码不正确 | `AUTH_PASSWORD_CHANGE_REQUIRED`（403）、`AUTH_CURRENT_PASSWORD_INCORRECT`（401） |
 | AI 模型服务无法查询可用模型 | `AI_MODEL_CATALOG_QUERY_FAILED`。核对服务地址、供应商是否开放 `/models`、API Key 的目录读取权限及后端网络。 |
 | 表单校验、版本冲突、附件过大、频率受限 | `HTTP_400`、`HTTP_422`、`HTTP_409`、`HTTP_413`、`HTTP_429` |
+| 确认卡包含无法加入数据库事务的操作 | `AI_CONFIRMATION_BATCH_UNSUPPORTED` |
+| 表单创建后原任务未续接，且没有匹配的保存回执 | `AI_NATIVE_FORM_SAVE_RECEIPT_MISSING`。先检查保存接口是否已返回表单 ID，再核对同一会话和草稿的归属、应用及表单编码。 |
 | 后端异常、上游故障、服务不可用 | `HTTP_500`、`HTTP_502`、`HTTP_503`、`HTTP_504` |
 | Windows 本地后端启动时提示 Python 文件含空字节 | `BACKEND_SOURCE_NULL_BYTES`，见下方启动排查。 |
 | 业务数据库、Neo4j 或初始化数据 | `DATABASE_UNAVAILABLE`、`GRAPH_UNAVAILABLE`、`SEED_DATA_REQUIRED` |
@@ -45,6 +47,8 @@
 | 应用菜单加载异常 | `APPLICATION_MENU_LOAD_FAILED` |
 | 应用状态不允许操作、编辑期间配置被更新或租户资源达到配额 | `APPLICATION_STATE_CONFLICT`、`CONFIG_EDIT_CONFLICT`、`TENANT_RESOURCE_QUOTA_EXCEEDED` |
 | 应用菜单层级无效或目标页面未发布 | `APPLICATION_MENU_TREE_INVALID`、`APPLICATION_MENU_TARGET_UNPUBLISHED` |
+
+菜单确认出现 `HTTP_409` 时，先查看该运行的执行结果与当前菜单。新批量确认会在写入前检查每项菜单快照，有冲突时整批不提交。若排查旧版本的失败卡，还需逐项核对已提交的操作，再按当前状态生成剩余动作的确认卡。
 | 组件页面读取、数据调用或保存发布出现程序异常 | `COMPONENT_PAGE_LOAD_FAILED`、`COMPONENT_DATA_LOAD_FAILED`、`COMPONENT_PAGE_WRITE_FAILED` |
 | 组件页面未发布或编辑版本冲突 | `COMPONENT_PAGE_UNPUBLISHED`、`COMPONENT_PAGE_VERSION_CONFLICT` |
 | 记录列表或导出的筛选值无效，或业务字段未开启查询索引 | `RECORD_FILTER_INVALID` |

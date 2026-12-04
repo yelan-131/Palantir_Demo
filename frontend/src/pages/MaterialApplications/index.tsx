@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { isAxiosError } from 'axios';
 import { Alert, Button, Descriptions, Drawer, Empty, Form, Input, Modal, Select, Space, Spin, Statistic, Steps, Table, Tag, Timeline, Typography, message } from 'antd';
 import { PlusOutlined, ReloadOutlined } from '@/components/Icon/ant';
+import { useReportWorkspaceReadiness } from '@/components/AiChatWidget/workspaceReadiness';
 import { actOnMaterialApplication, createMaterialApplication, editMaterialApplication, getMaterialApplication, listMaterialApplications, materialError, type MaterialAction, type MaterialApplication, type MaterialList, type MaterialStatus } from '../../services/materialApplications';
 import { formatServerDateTime } from '../../utils/dateTime';
 import './style.css';
@@ -22,6 +23,7 @@ export default function MaterialApplications({ embedded = false }: { embedded?: 
   const [editor, setEditor] = useState<'create' | 'edit' | null>(null), [action, setAction] = useState<MaterialAction | null>(null), [saving, setSaving] = useState(false);
   const [editForm] = Form.useForm(), [actionForm] = Form.useForm();
   const listRequest = useRef(0), detailRequest = useRef(0);
+  useReportWorkspaceReadiness(Boolean(!embedded && !loading && data && !loadError));
   useEffect(() => {
     const request = ++listRequest.current; setLoading(true); setLoadError('');
     listMaterialApplications(query).then(({ data: result }) => { if (request !== listRequest.current) return; const lastPage = Math.max(1, Math.ceil(result.total / query.page_size)); if (query.page > lastPage) setQuery((q) => ({ ...q, page: lastPage })); else setData(result); })

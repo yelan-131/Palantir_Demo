@@ -5,7 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const ts = require('typescript');
 
-function loadApi(fetch) {
+function loadApi(fetch, globals = {}) {
   const client = { interceptors: { request: { use() {} }, response: { use() {} } } };
   const source = fs.readFileSync(path.join(__dirname, '../src/services/api.ts'), 'utf8').replaceAll('import.meta.env', '({})');
   const compilerOptions = { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true };
@@ -13,7 +13,7 @@ function loadApi(fetch) {
   const diagnosticsSource = fs.readFileSync(path.join(__dirname, '../src/services/errorDiagnostics.ts'), 'utf8');
   vm.runInNewContext(ts.transpileModule(diagnosticsSource, { compilerOptions }).outputText, diagnostics);
   const modules = { './errorDiagnostics': diagnostics.exports, axios: { __esModule: true, default: { create: () => client } } };
-  const context = { exports: {}, require: (name) => modules[name], localStorage: { getItem: () => 'unit-test-token' }, fetch, TextDecoder, Uint8Array, console };
+  const context = { exports: {}, require: (name) => modules[name], localStorage: { getItem: () => 'unit-test-token' }, fetch, TextDecoder, Uint8Array, console, ...globals };
   vm.runInNewContext(ts.transpileModule(source, { compilerOptions }).outputText, context);
   return context.exports;
 }
@@ -29,9 +29,42 @@ test('stream preserves native progress and completion across frame boundaries', 
   await api.streamAgentChat({ message: 'test' }, event => events.push(event));
   assert.equal(request.url, '/api/v1/ai/agent/stream');
   assert.equal(request.options.headers.Authorization, 'Bearer unit-test-token');
+  assert.equal(request.options.headers['Content-Type'], 'application/json');
+  assert.deepEqual(JSON.parse(request.options.body), { message: 'test' });
   assert.equal(events[0].event, 'harness.progress');
   assert.equal(events[0].data.phase, 'compaction/end');
   assert.equal(events[1].data.answer, 'OK');
+});
+
+test('chat sends original attachments in multipart with a browser-generated boundary', async () => {
+  const files = [
+    new File([new Uint8Array(768 * 1024 + 1)], 'large.bin'),
+    new File([], 'empty.txt'),
+    new File(['完整内容'], 'data.csv'),
+    new File([new Uint8Array([0, 127, 255])], 'document.doc'),
+  ];
+  const payload = { message: '检查附件', context: { route: '/workbench' } };
+  let request;
+  const api = loadApi(async (url, options) => {
+    request = { url, options };
+    return new Response('event: answer.completed\ndata: {"answer":"OK"}\n\n');
+  }, { FormData });
+
+  await api.streamAgentChat(payload, () => {}, undefined, files);
+
+  assert.equal(request.url, '/api/v1/ai/agent/stream');
+  assert.equal(request.options.method, 'POST');
+  assert.equal(request.options.headers.Authorization, 'Bearer unit-test-token');
+  assert.equal(request.options.headers['Content-Type'], undefined);
+  const encoded = new Request(`http://localhost${request.url}`, request.options);
+  assert.match(encoded.headers.get('Content-Type'), /^multipart\/form-data; boundary=/);
+  const form = await encoded.formData();
+  assert.deepEqual(JSON.parse(form.get('request')), payload);
+  const received = form.getAll('files');
+  assert.deepEqual(received.map(file => file.name), files.map(file => file.name));
+  for (const [index, file] of received.entries()) {
+    assert.deepEqual(await file.arrayBuffer(), await files[index].arrayBuffer());
+  }
 });
 
 test('stop generation aborts the actual fetch instead of hiding its UI', async () => {
@@ -162,4 +195,24 @@ test('continuing a saved receipt sends neither a message nor a confirmation toke
   assert.equal(request.url, '/api/v1/ai/agent/conversations/chat-1/confirmations/run-1/continue');
   assert.equal(request.options.method, 'POST');
   assert.deepEqual(JSON.parse(request.options.body), {});
+});
+
+test('native draft continuation posts only the original conversation and draft identifiers', async () => {
+  let request;
+  const api = loadApi(async (url, options) => {
+    request = { url, options };
+    return new Response('event: run.completed\ndata: {"result":{"form_id":92}}\n\n'
+      + 'event: continuation.answer.completed\ndata: {"answer":"原任务已继续"}\n\n'
+      + 'event: confirmation.finished\ndata: {}\n\n');
+  });
+  const events = [];
+  const controller = new AbortController();
+  await api.continueSavedDesignerDraft('original chat', 'draft-1', event => events.push(event), controller.signal);
+  assert.equal(request.url, '/api/v1/ai/agent/conversations/original%20chat/designer-drafts/draft-1/continue');
+  assert.equal(request.options.method, 'POST');
+  assert.equal(request.options.body, undefined);
+  assert.equal(request.options.signal, controller.signal);
+  assert.equal(events[0].data.result.form_id, 92);
+  assert.equal(events[1].data.answer, '原任务已继续');
+  assert.equal(events[2].event, 'confirmation.finished');
 });

@@ -302,6 +302,8 @@
   flex-wrap: wrap;
   gap: 6px;
   min-width: 0;
+  max-height: 8rem;
+  overflow-y: auto;
 }
 
 .ai-chat-attachment {
@@ -324,12 +326,6 @@
 .ai-chat-attachment .ant-btn {
   flex-shrink: 0;
   height: 24px;
-}
-
-.ai-chat-attachment-error {
-  flex-basis: 100%;
-  color: #a8071a;
-  overflow-wrap: anywhere;
 }
 
 .ai-chat-drop-hint {
@@ -429,80 +425,128 @@
 }
 
 .ai-agent-trace-phase,
-.ai-agent-trace-outcome {
+.ai-agent-trace-number,
+.ai-agent-trace-count {
   font-variant-numeric: tabular-nums;
 }
 
-.ai-agent-trace-kind {
-  min-width: 28px;
-  flex-shrink: 0;
-  font-size: 12px;
-}
-
 .ai-agent-trace-list {
-  padding: 0 8px;
   border: 1px solid var(--mf-border);
   border-radius: 6px;
+  overflow: hidden;
 }
 
-.ai-agent-trace-list > * + * {
+.ai-agent-trace-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+}
+
+.ai-agent-trace-table th,
+.ai-agent-trace-table td {
+  padding: 6px;
+  vertical-align: middle;
+  overflow-wrap: anywhere;
+}
+
+.ai-agent-trace-table th {
+  background: var(--mf-panel-soft);
+  color: var(--mf-muted);
+  font-weight: 600;
+  text-align: left;
+}
+
+.ai-agent-trace-table tbody tr {
   border-top: 1px solid var(--mf-border);
 }
 
-.ai-agent-trace-tool-main,
-.ai-agent-trace-outcome {
+.ai-agent-trace-table .ai-agent-trace-number,
+.ai-agent-trace-table .ai-agent-trace-kind {
+  width: 36px;
+  text-align: center;
+}
+
+.ai-agent-trace-table .ai-agent-trace-status {
+  width: 62px;
+  text-align: right;
+}
+
+.ai-agent-trace-table .ai-agent-trace-count {
+  width: 40px;
+  padding-right: 8px;
+  text-align: right;
+}
+
+.ai-agent-trace-step-toggle {
   display: flex;
   align-items: baseline;
-  gap: 8px;
+  gap: 6px;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ai-agent-trace-step-toggle::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-right: 1px solid currentColor;
+  border-bottom: 1px solid currentColor;
+  flex: 0 0 5px;
+  align-self: flex-start;
+  margin-top: 6px;
+  transform: rotate(-45deg);
+}
+
+.ai-agent-trace-step-toggle[aria-expanded="true"]::before {
+  transform: rotate(45deg);
+}
+
+.ai-agent-trace-step-toggle:focus-visible {
+  outline: 2px solid var(--mf-primary);
+  outline-offset: 2px;
 }
 
 .ai-agent-trace-tool-main {
-  flex: 1;
   min-width: 0;
-}
-
-.ai-agent-trace-tool-label {
   overflow-wrap: anywhere;
 }
 
 .ai-agent-trace-condition {
-  min-width: 0;
-  overflow-wrap: anywhere;
+  display: block;
 }
 
-.ai-agent-trace-outcome {
-  flex-shrink: 0;
-  white-space: nowrap;
-}
-
-.ai-agent-trace-tool[data-status="completed"] .ai-agent-trace-status {
+.ai-agent-trace-table [data-status="completed"] .ai-agent-trace-status {
   color: var(--mf-success);
 }
 
-.ai-agent-trace-tool[data-status="waiting_confirmation"] .ai-agent-trace-status {
+.ai-agent-trace-table :is([data-status="waiting_confirmation"], [data-status="rolled_back"]) .ai-agent-trace-status {
   color: var(--mf-warning);
 }
 
-.ai-agent-trace-note:is([data-status="failed"], [data-status="error"], [data-status="blocked"], [data-status="validation_failed"]),
-.ai-agent-trace-tool:is([data-status="failed"], [data-status="error"], [data-status="blocked"], [data-status="validation_failed"], [data-status="timeout"], [data-status="interrupted"]) .ai-agent-trace-status {
+.ai-agent-trace-table :is([data-status="failed"], [data-status="error"], [data-status="blocked"], [data-status="validation_failed"], [data-status="timeout"], [data-status="interrupted"]) .ai-agent-trace-status {
   color: var(--mf-danger);
 }
 
-.ai-agent-trace-count {
-  min-width: 28px;
-  text-align: right;
-}
-
-.ai-agent-trace-note,
 .ai-agent-trace-progress {
   margin: 0;
-  padding: 8px 0;
+  padding: 8px;
   overflow-wrap: anywhere;
 }
 
-.ai-agent-trace-tool-detail {
-  padding: 0 0 8px 12px;
-  overflow-wrap: anywhere;
+.ai-agent-trace-progress + .ai-agent-trace-table {
+  border-top: 1px solid var(--mf-border);
+}
+
+.ai-agent-trace-table .ai-agent-trace-tool-detail {
+  padding: 6px 8px;
+  background: var(--mf-panel-soft);
 }
 
 .ai-agent-trace-tool-detail p {
@@ -597,27 +641,6 @@
   overflow: hidden;
   font-size: 12px;
   text-overflow: ellipsis;
-}
-
-.ai-typing-cursor {
-  width: 1px;
-  height: 1em;
-  margin-left: 2px;
-  display: inline-block;
-  vertical-align: -2px;
-  background: currentColor;
-  animation: ai-cursor-blink 0.9s steps(2, start) infinite;
-}
-
-@keyframes ai-cursor-blink {
-  0%,
-  45% {
-    opacity: 1;
-  }
-  46%,
-  100% {
-    opacity: 0;
-  }
 }
 
 .ai-confirmation-card,

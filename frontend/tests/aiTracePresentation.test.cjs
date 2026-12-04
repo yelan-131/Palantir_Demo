@@ -15,7 +15,7 @@ function loadPresentationModule(path, imports = {}) {
   return exports;
 }
 
-const { buildTracePresentation, getTraceQueryContext } = loadPresentationModule(
+const { buildTracePresentation, getTraceQueryContext, reconcileConfirmationTrace } = loadPresentationModule(
   'components/AiChatWidget/tracePresentation.ts',
   { '../../pages/AccountCenter/aiRegistryHelp': loadPresentationModule('pages/AccountCenter/aiRegistryHelp.ts') },
 );
@@ -104,12 +104,52 @@ test('projects six named results from a legacy form list and indicates additiona
 test('omits result previews for empty, failed and unknown tool responses', () => {
   const resultPayload = { items: [{ name: '测试表单', password: 'secret' }] };
   const { rows } = buildTracePresentation([
-    result('empty', undefined, { resultCount: 0, resultPayload }),
+    result('empty', undefined, { resultCount: 0, resultPayload: { items: [] } }),
     result('failure', undefined, { status: 'failed', resultPayload }),
     result('unknown', undefined, { tool: 'fixture.unknown', resultPayload }),
   ]);
 
   assert.ok(rows.every(row => row.resultPreview === undefined));
+});
+
+test('counts returned menu and page results and lists their business titles', () => {
+  const { rows } = buildTracePresentation([
+    result('menus', undefined, { tool: 'platform.application_settings.query', resultCount: 98, resultPayload: {
+      subject: 'menus', count: 98, has_more: true,
+      items: [{ title: '客户基础信息', id: 9 }, { title: '业务单元', id: 10 }, { title: '销售组织', id: 11 }],
+    } }),
+    result('page', undefined, { tool: 'pages.get', resultPayload: { code: 'page-code', definition: { title: '业务单元台账' } } }),
+    result('missing', undefined, { tool: 'knowledge.search', resultPayload: { results: [], result_count: 0 } }),
+  ]);
+
+  assert.deepEqual(rows.map(row => row.resultCount), [3, 1, 0]);
+  assert.deepEqual(rows[0].resultPreview.items, [{ label: '客户基础信息' }, { label: '业务单元' }, { label: '销售组织' }]);
+  assert.deepEqual(rows[1].resultPreview.items, [{ label: '业务单元台账' }]);
+  assert.equal(rows[2].resultPreview, undefined);
+  assert.equal(rows[2].detail, undefined);
+});
+
+test('shows fields returned with a form without counting them as separate forms', () => {
+  const { rows } = buildTracePresentation([
+    result('form', undefined, { resultCount: 2, resultPayload: { subject: 'fields', items: [{
+      name: '客户档案', fields: [{ label: '客户简称', ui_config: { private: 'hidden' } }, { label: '客户编码' }],
+    }] } }),
+  ]);
+  assert.equal(rows[0].resultCount, 1);
+  assert.equal(rows[0].resultPreview.items[0].description, '字段 客户简称、客户编码');
+});
+
+test('describes completed writes without counting them or expanding empty status messages', () => {
+  const { rows } = buildTracePresentation([
+    result('created', undefined, { tool: 'pages.create', resultCount: 9, resultPayload: {
+      definition: { title: '客户基础信息台账' }, code: 'page-internal',
+    } }),
+    result('updated', undefined, { tool: 'menus.update_entry', resultPayload: { title: '业务单元', visible: false } }),
+    result('empty', undefined, { tool: 'pages.create', summary: 'completed', resultPayload: { status: 'completed' } }),
+  ]);
+
+  assert.deepEqual(rows.map(row => row.resultCount), [undefined, undefined, undefined]);
+  assert.deepEqual(rows.map(row => row.detail), ['已创建页面草稿「客户基础信息台账」', '已更新菜单入口「业务单元」，当前已隐藏', undefined]);
 });
 
 test('lists safe record identifiers without projecting record data', () => {
@@ -135,4 +175,47 @@ test('keeps a skill usage item distinct from a correlated tool invocation', () =
   assert.equal(rows[1].content, '审阅业务记录');
   assert.equal(rows[1].skillId, 'review-operations');
   assert.equal(rows[1].statusLabel, '已完成');
+});
+
+test('updates repeated confirmation steps in place without merging unrelated calls', () => {
+  const prepare = (id, tool) => result(id, undefined, { tool, status: 'waiting_confirmation', summary: '已准备操作，等待用户确认' });
+  const trace = [
+    result('unrelated-create', 'read-1', { tool: 'pages.create' }),
+    prepare('first-create', 'pages.create'),
+    prepare('update-menu', 'menus.update_entry'),
+    prepare('second-create', 'pages.create'),
+    prepare('third-create', 'pages.create'),
+  ];
+  const receipts = [
+    { tool: 'pages.create', status: 'rolled_back', item: { summary: '该操作已回滚' } },
+    { tool: 'pages.create', status: 'failed', error: '测试冲突' },
+    { tool: 'menus.update_entry', status: 'rolled_back' },
+    { tool: 'pages.create', status: 'skipped' },
+  ];
+  const updated = reconcileConfirmationTrace(trace, receipts, 'failed');
+  assert.deepEqual(updated.map(item => item.id), trace.map(item => item.id));
+  assert.deepEqual(updated.map(item => item.status), [undefined, 'rolled_back', 'rolled_back', 'failed', 'skipped']);
+  assert.equal(updated[0], trace[0]);
+  assert.equal(updated[3].error, '测试冲突');
+  assert.equal(updated[4].summary, undefined);
+  assert.equal(reconcileConfirmationTrace(updated, receipts, 'failed'), updated);
+  assert.deepEqual(buildTracePresentation(updated).rows.map(row => row.statusLabel), [
+    '已完成', '已回滚', '已回滚', '执行失败', '未执行',
+  ]);
+});
+
+test('restores legacy partial receipts and cancels unexecuted confirmation steps', () => {
+  const trace = [
+    result('first', undefined, { tool: 'pages.create', status: 'waiting_confirmation' }),
+    result('second', undefined, { tool: 'pages.create', status: 'waiting_confirmation' }),
+    result('third', undefined, { tool: 'menus.update_entry', status: 'waiting_confirmation' }),
+  ];
+  const completed = { tool: 'pages.create', status: 'completed', result: { page_code: 'page-1' } };
+  const failed = { tool: 'pages.create', status: 'failed', error: '页面状态已变更' };
+  const restored = reconcileConfirmationTrace(trace, [completed, failed], 'failed');
+  assert.deepEqual(restored.map(item => item.status), ['completed', 'failed', 'skipped']);
+  assert.deepEqual(restored[0].resultPayload, completed.result);
+  assert.deepEqual(reconcileConfirmationTrace(trace, undefined, 'cancelled').map(item => item.status), [
+    'cancelled', 'cancelled', 'cancelled',
+  ]);
 });

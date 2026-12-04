@@ -12,6 +12,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
+from .chat_attachments import ChatAttachment
+
 
 # ── Provider configuration ──────────────────────────────────
 
@@ -182,6 +184,14 @@ class AgentRequest(BaseModel):
     context: dict[str, Any] = Field(default_factory=dict)
     provider_config: AIProviderConfig | None = None
     _confirmation_follow_up: bool = PrivateAttr(default=False)
+    _attachment_files: tuple[ChatAttachment, ...] = PrivateAttr(default=())
+
+    @property
+    def attachment_files(self) -> tuple[ChatAttachment, ...]:
+        return self._attachment_files
+
+    def set_attachment_files(self, files: tuple[ChatAttachment, ...]) -> None:
+        self._attachment_files = files
 
     @property
     def is_confirmation_follow_up(self) -> bool:

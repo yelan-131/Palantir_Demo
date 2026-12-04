@@ -623,20 +623,22 @@ const readAgentEventStream = async (
 
 const requestAgentEventStream = async (
   path: string,
-  data: Record<string, unknown> | undefined,
+  data: Record<string, unknown> | FormData | undefined,
   onEvent: (event: AgentStreamEvent) => void,
   signal?: AbortSignal,
+  method = data ? 'POST' : 'GET',
 ) => {
   const token = localStorage.getItem('mf_token');
+  const multipart = typeof FormData !== 'undefined' && data instanceof FormData;
   const response = await fetch(`${apiBaseURL}${path}`, {
-    method: data ? 'POST' : 'GET',
+    method,
     signal,
     headers: {
-      ...(data ? { 'Content-Type': 'application/json' } : {}),
+      ...(data && !multipart ? { 'Content-Type': 'application/json' } : {}),
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
     credentials: 'include',
-    body: data ? JSON.stringify(data) : undefined,
+    body: multipart ? data : data && JSON.stringify(data),
   });
   await readAgentEventStream(response, onEvent);
 };
@@ -645,10 +647,18 @@ export const streamAgentChat = async (
   data: Record<string, unknown>,
   onEvent: (event: AgentStreamEvent) => void,
   signal?: AbortSignal,
+  files: File[] = [],
 ) => {
+  let body: Record<string, unknown> | FormData = data;
+  if (files.length) {
+    const form = new FormData();
+    form.set('request', JSON.stringify(data));
+    for (const file of files) form.append('files', file);
+    body = form;
+  }
   let receivedResult = false;
   try {
-    await requestAgentEventStream('/ai/agent/stream', data, event => {
+    await requestAgentEventStream('/ai/agent/stream', body, event => {
       onEvent(event);
       if (event.event === 'answer.completed' || event.event === 'run.failed') receivedResult = true;
     }, signal);
@@ -657,20 +667,6 @@ export const streamAgentChat = async (
     if (!receivedResult) throw error;
   }
   if (!receivedResult) throw new Error('连接已中断，未收到本轮结果');
-};
-
-export const previewAgentAttachment = async (file: File, signal: AbortSignal) => {
-  const formData = new FormData();
-  formData.append('file', file);
-  try {
-    const { data } = await api.post<{ name: string; excerpt: string; sampled: boolean }>(
-      '/ai/agent/attachment-preview', formData, { signal },
-    );
-    return data;
-  } catch (error) {
-    const detail = axios.isAxiosError(error) ? error.response?.data?.detail : undefined;
-    throw new Error(typeof detail === 'string' ? detail : '附件读取失败，请重试');
-  }
 };
 
 export const acknowledgePageAction = (actionId: string, data: Record<string, unknown>) =>
@@ -750,6 +746,15 @@ export const continueSavedAgentConfirmation = (
   onEvent: (event: AgentStreamEvent) => void,
   signal: AbortSignal,
 ) => requestAgentEventStream(`${confirmationResource(conversationId, runId)}/continue`, {}, onEvent, signal);
+export const continueSavedDesignerDraft = (
+  conversationId: string,
+  draftId: string,
+  onEvent: (event: AgentStreamEvent) => void,
+  signal: AbortSignal,
+) => requestAgentEventStream(
+  `/ai/agent/conversations/${encodeURIComponent(conversationId)}/designer-drafts/${encodeURIComponent(draftId)}/continue`,
+  undefined, onEvent, signal, 'POST',
+);
 export const stopAgentConfirmation = (conversationId: string, runId: string) =>
   api.post(`${confirmationResource(conversationId, runId)}/stop`);
 export const cancelAgentRun = (runId: string) =>

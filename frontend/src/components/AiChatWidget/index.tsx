@@ -17,6 +17,7 @@ import {
   cancelAgentRun,
   closeAgentConversation,
   continueSavedAgentConfirmation,
+  continueSavedDesignerDraft,
   createAgentConversation,
   listAgentConversationMessages,
   listAgentConversations,
@@ -36,17 +37,16 @@ import { useAiWorkbench } from './context';
 import { confirmationDesignPreview, designPreviewPath, parseDesignPreview } from './designPreview';
 import type { DesignPreview } from './designPreview';
 import type { BrowserPageAction, PageAction } from './pageControls';
-import type { AiKnowledgeContext } from './context';
+import type { AiKnowledgeContext, DesignerDraftSaveReceipt } from './context';
 import './style.css';
 import './aiPanels.css';
 import { ChatComposer } from './ChatComposer';
-import type { ChatAttachment } from './ChatComposer';
 import { ConfigurationReviewEditor } from './ConfigurationReviewEditor';
 import RecordConfirmationReview from './RecordConfirmationReview';
 import { NativeDesignerReview, NativeLayoutReview } from './NativeDesignerReview';
 import { AgentExecutionTrace } from './AgentExecutionTrace';
 import { getRelationshipQuery, isRelationshipGraphLocation, relationshipQueryPath, type RelationshipQuery } from './relationshipQuery';
-import { getTraceQueryContext, getTraceStatusLabel } from './tracePresentation';
+import { getTraceQueryContext, getTraceStatusLabel, reconcileConfirmationTrace } from './tracePresentation';
 import type { TracePresentationInput as AgentTraceItem } from './tracePresentation';
 
 type ChatRole = 'assistant' | 'user';
@@ -97,8 +97,6 @@ interface ChatMessage {
   id: string;
   role: ChatRole;
   content: string;
-  fullContent?: string;
-  typing?: boolean;
   createdAt: string;
   actions?: MockSkillAction[];
   items?: Array<Record<string, unknown>>;
@@ -443,7 +441,14 @@ function mapServerMessage(message: AgentMessagePayload): ChatMessage {
   const actions = message.run_status === 'cancelled' ? undefined : getConfirmationActions(items);
   const mappedActions = isAssistant ? mapAgentActions(actions) : undefined;
   const executionSnapshot = [...items].reverse().find(item => item.execution_snapshot === true);
-  const failedResult = asRecordArray(asRecord(executionSnapshot?.payload).tool_results).find(item => item.status === 'failed');
+  const confirmationIndex = items.reduce((last, item, index) => item.type === 'confirmation' ? index : last, -1);
+  const preparedItems = confirmationIndex < 0 ? items : items.slice(0, confirmationIndex);
+  const confirmationResults = executionSnapshot
+    ? asRecord(executionSnapshot.payload).tool_results
+    : confirmationIndex < 0 ? undefined : items.slice(confirmationIndex + 1)
+      .filter(item => item.type === 'tool_result' && typeof item.tool === 'string')
+      .map(item => ({ ...item, result: item.payload }));
+  const failedResult = asRecordArray(confirmationResults).find(item => item.status === 'failed');
   return {
     id: message.message_id || message.id || `msg-${Date.now()}-${Math.random().toString(16).slice(2)}`,
     role: isAssistant ? 'assistant' : 'user',
@@ -453,7 +458,7 @@ function mapServerMessage(message: AgentMessagePayload): ChatMessage {
       : message.run_status === 'completed' ? mappedActions?.map(action => ({ ...action, status: 'completed', summary: '已确认并执行。', nextSteps: [] })) : mappedActions,
     items: isAssistant ? items : undefined,
     steps: isAssistant ? mapAgentSteps(items) : undefined,
-    trace: isAssistant ? mapTraceFromItems(items) : undefined,
+    trace: isAssistant ? reconcileConfirmationTrace(mapTraceFromItems(preparedItems), confirmationResults, message.run_status) : undefined,
     createdAt: formatServerTime(message.created_at),
     source: isAssistant && message.model_name ? `model: ${message.model_name}` : undefined,
     contextSources: isAssistant ? getContextSources({ items }) : undefined,
@@ -616,6 +621,7 @@ function createToolTraceItem(id: string, data: Record<string, unknown>, complete
     tool,
     stepId,
     toolCallId: typeof data.tool_call_id === 'string' ? data.tool_call_id : undefined,
+    sideEffect: typeof data.side_effect === 'string' ? data.side_effect : undefined,
     resultCount: typeof data.result_count === 'number' ? data.result_count : undefined,
     resultPayload: completed ? data.payload : undefined,
     queryContext: completed ? undefined : getTraceQueryContext(tool, data.payload),
@@ -1136,7 +1142,8 @@ function generateUnavailableReply(): AssistantReply {
 export default function AiChatWidget({ pageTitle, applicationName, applicationId, enabled = true }: AiChatWidgetProps) {
   const location = useLocation();
   const navigate = useNavigate();
-  const { knowledgeContext, enqueuePageAction, finishPageAction, designerContext, componentPageContext, setDesignPreview } = useAiWorkbench();
+  const { knowledgeContext, enqueuePageAction, finishPageAction, designerContext, componentPageContext, setDesignPreview,
+    designerDraftSaves, finishDesignerDraftContinuation } = useAiWorkbench();
   const currentLocation = useRef(location);
   currentLocation.current = location;
   const [restoredTab] = useState(readChatTabState);
@@ -1152,6 +1159,8 @@ export default function AiChatWidget({ pageTitle, applicationName, applicationId
   const [archivedSessions, setArchivedSessions] = useState<AgentSession[]>([]);
   const [sending, setSending] = useState(false);
   const [nativeDraftReview, setNativeDraftReview] = useState<{ sessionId: string; draftId: string; applicationName?: string; menuTarget?: NonNullable<PageAction['draft']>['menu_target'] }>();
+  const [designerContinuationErrors, setDesignerContinuationErrors] = useState<Record<string, string>>({});
+  const attemptedDesignerContinuations = useRef(new Set<string>());
   const streamController = useRef<AbortController | null>(null);
   const activeContinuation = useRef<{ conversationId: string; runId: string } | null>(null);
   useEffect(() => () => streamController.current?.abort(), []);
@@ -1174,8 +1183,14 @@ export default function AiChatWidget({ pageTitle, applicationName, applicationId
   const activeSession = findActiveSession(sessions, activeSessionId);
   const visibleSessionId = useRef(activeSession?.id);
   visibleSessionId.current = activeSession?.id;
+  const visibleDraftReview = nativeDraftReview?.sessionId === activeSession?.id ? nativeDraftReview : undefined;
+  const visibleDraftId = visibleDraftReview?.draftId || Object.values(designerDraftSaves).reverse()
+    .find(receipt => receipt.conversationId === activeSession?.id)?.draftId;
+  const visibleDraftSave = visibleDraftId ? designerDraftSaves[visibleDraftId] : undefined;
   const messages = activeSession?.messages || [];
-  const latestTrace = messages[messages.length - 1]?.trace;
+  const latestMessage = messages[messages.length - 1];
+  const latestText = latestMessage?.content;
+  const latestTrace = latestMessage?.trace;
 
   useEffect(() => {
     if (!enabled || !activeSession?.id) return;
@@ -1260,7 +1275,7 @@ export default function AiChatWidget({ pageTitle, applicationName, applicationId
     if (sending && followLatest.current && bodyRef.current) {
       bodyRef.current.scrollTop = bodyRef.current.scrollHeight;
     }
-  }, [latestTrace, sending]);
+  }, [latestTrace, latestText, sending]);
 
   useEffect(() => {
     document.body.classList.toggle('ai-workbench-open', open && enabled);
@@ -1283,14 +1298,6 @@ export default function AiChatWidget({ pageTitle, applicationName, applicationId
     } catch {
       setArchivedSessions([]);
     }
-  };
-
-  const setSessionMessages = (sessionId: string, nextMessages: ChatMessage[]) => {
-    setSessions((prev) => prev.map((session) => (
-      session.id === sessionId
-        ? { ...session, messages: nextMessages, updatedAt: nowText() }
-        : session
-    )));
   };
 
   const restoreSessionHistory = (sessionId: string, history: AgentConversationHistory) => {
@@ -1326,39 +1333,6 @@ export default function AiChatWidget({ pageTitle, applicationName, applicationId
         : session
     )));
   };
-
-  useEffect(() => {
-    if (!activeSession?.id) return;
-    const typingMessage = messages.find((message) => (
-      message.role === 'assistant'
-      && message.typing
-      && message.fullContent !== undefined
-    ));
-    if (!typingMessage) return;
-
-    const targetChars = Array.from(typingMessage.fullContent || '');
-    const currentSize = Array.from(typingMessage.content).length;
-    if (currentSize >= targetChars.length) {
-      setSessionMessages(activeSession.id, messages.map((message) => (
-        message.id === typingMessage.id
-          ? { ...message, content: typingMessage.fullContent || '', fullContent: undefined, typing: false }
-          : message
-      )));
-      return;
-    }
-
-    const timer = window.setTimeout(() => {
-      const nextContent = targetChars.slice(0, currentSize + 1).join('');
-      setSessionMessages(activeSession.id, messages.map((message) => (
-        message.id === typingMessage.id
-          ? { ...message, content: nextContent }
-          : message
-      )));
-      bodyRef.current?.scrollTo({ top: bodyRef.current.scrollHeight, behavior: 'smooth' });
-    }, 18);
-
-    return () => window.clearTimeout(timer);
-  }, [activeSession?.id, messages]);
 
   const startNewSession = async () => {
     const title = `窗口 ${sessions.length + 1}`;
@@ -1544,18 +1518,25 @@ export default function AiChatWidget({ pageTitle, applicationName, applicationId
         return;
       }
       pageActionIds.add(action.id);
-      if (action.type === 'form_designer' && action.draft_id) setNativeDraftReview(previous => previous?.draftId === action.draft_id ? previous : {
-        sessionId, draftId: action.draft_id!, applicationName: action.draft?.application_name, menuTarget: action.draft?.menu_target,
-      });
-      enqueuePageAction(action);
+      if (action.type === 'form_designer' && action.draft_id && (action.action === 'open_draft' || action.action === 'draft_new')) {
+        const draftId = action.draft_id;
+        setNativeDraftReview(previous => previous?.draftId === draftId ? previous : {
+          sessionId, draftId, applicationName: action.draft?.application_name, menuTarget: action.draft?.menu_target,
+        });
+        enqueuePageAction({ ...action, conversationId: sessionId });
+      } else {
+        enqueuePageAction(action);
+      }
       return;
     }
     const traceItem = createTraceItem(event, data);
-    if (traceItem || (event === 'harness.progress' && typeof data.text === 'string' && data.text)) {
+    const nativeText = event === 'harness.progress' && typeof data.text === 'string' && data.text.length
+      ? data.text : undefined;
+    if (traceItem || nativeText !== undefined) {
       updateSessionMessage(sessionId, assistantMessageId, (message) => ({
         ...message,
+        content: nativeText ?? message.content,
         trace: traceItem ? appendAgentTraceItem(message.trace, traceItem) : message.trace,
-        ...(event === 'harness.progress' && typeof data.text === 'string' && data.text ? { content: data.text, fullContent: data.text, typing: false } : {}),
       }));
       return;
     }
@@ -1610,8 +1591,6 @@ export default function AiChatWidget({ pageTitle, applicationName, applicationId
       updateSessionMessage(sessionId, assistantMessageId, (message) => ({
         ...message,
         content: answerContent,
-        fullContent: answerContent,
-        typing: false,
         actions: mapAgentActions(getConfirmationActions(payload.items)) || message.actions,
         items: normalizeAgentItems(payload.items) || message.items,
         steps: mapAgentSteps(payload.items) || message.steps,
@@ -1637,9 +1616,7 @@ export default function AiChatWidget({ pageTitle, applicationName, applicationId
       const errorContent = `执行失败：${String(data.detail || '未知错误')}`;
       updateSessionMessage(sessionId, assistantMessageId, (message) => ({
         ...message,
-        content: '',
-        fullContent: errorContent,
-        typing: true,
+        content: errorContent,
         trace: finishPendingTrace(message.trace, 'interrupted'),
         source: 'Agent 事件流',
       }));
@@ -1649,15 +1626,15 @@ export default function AiChatWidget({ pageTitle, applicationName, applicationId
   const sendMessage = async (
     content: string,
     extraContext?: Record<string, unknown>,
-    attachments: ChatAttachment[] = [],
+    attachments: File[] = [],
     onAnswered?: () => void,
-  ) => {
-    const trimmed = content.trim();
-    if (!trimmed || streamController.current || confirmationLocks.current.size || !activeSession?.messages.length) return;
+  ): Promise<boolean> => {
+    const trimmed = content.trim() || (attachments.length ? '请查看我附上的文件。' : '');
+    if (!trimmed || streamController.current || confirmationLocks.current.size || !activeSession?.messages.length) return false;
 
     const controller = new AbortController();
     streamController.current = controller;
-    const messageText = [trimmed, ...attachments.map(file => `📎 ${file.name}${file.sampled ? '（摘录）' : ''}`)].join('\n');
+    const messageText = [trimmed, ...attachments.map(file => `📎 ${file.name}`)].join('\n');
     const userMessage = createUserMessage(messageText);
     const assistantMessageId = `assistant-stream-${Date.now()}-${Math.random().toString(16).slice(2)}`;
     const assistantPlaceholder: ChatMessage = {
@@ -1677,6 +1654,7 @@ export default function AiChatWidget({ pageTitle, applicationName, applicationId
     const startedOnRelationshipGraph = isRelationshipGraphLocation(origin);
     const pageActionIds = new Set<string>();
     let accepted = false;
+    let completed = false;
     let relationshipQuery: RelationshipQuery | undefined;
     appendSessionMessages(sessionId, userMessage, assistantPlaceholder);
     setInput('');
@@ -1698,48 +1676,126 @@ export default function AiChatWidget({ pageTitle, applicationName, applicationId
       await streamAgentChat({
         message: messageText,
         page: AI_WORKBENCH_PAGE,
-        context: attachments.length ? { ...runtimeContext, chatAttachments: attachments } : runtimeContext,
+        context: runtimeContext,
       }, (event) => {
         handleEvent(event);
+        if (event.event === 'run.failed') completed = false;
         if (event.event === 'answer.completed') {
+          completed = true;
           const payload = event.data as AgentChatResponse;
           if (!payload.requires_confirmation && !getConfirmationItemPayload(payload.items)) {
             relationshipQuery = getRelationshipQuery(payload);
           }
           onAnswered?.();
         }
-      }, controller.signal);
+      }, controller.signal, attachments);
       if (relationshipQuery && startedOnRelationshipGraph && !controller.signal.aborted
         && visibleSessionId.current === sessionId && currentLocation.current.key === origin.key) {
         openRelationshipQuery(relationshipQuery);
       }
-    } catch {
+      return completed;
+    } catch (error) {
+      completed = false;
       if (controller.signal.aborted) {
         updateSessionMessage(sessionId, assistantMessageId, (message) => ({
           ...message,
           content: '已停止本次执行。',
-          fullContent: undefined,
-          typing: false,
           trace: finishPendingTrace(message.trace, 'stopped'),
         }));
-        return;
+        return false;
       }
       const interrupted = accepted
         ? `连接已中断，未收到本轮结果。${pageActionIds.size ? '请先检查当前草稿，再重试。' : '请重试。'}`
-        : generateUnavailableReply().content;
+        : attachments.length && error instanceof Error && !(error instanceof TypeError)
+          ? `附件发送失败：${error.message}`
+          : generateUnavailableReply().content;
       updateSessionMessage(sessionId, assistantMessageId, (message) => ({
         ...message,
         content: interrupted,
-        fullContent: undefined,
-        typing: false,
         trace: finishPendingTrace(message.trace, 'interrupted'),
       }));
+      return false;
     } finally {
       for (const actionId of pageActionIds) finishPageAction(actionId);
+      if (streamController.current === controller) streamController.current = null;
+      if (attachments.length && !completed && visibleSessionId.current === sessionId) {
+        setInput(current => current || content);
+      }
+      setSending(false);
+    }
+  };
+
+  const resumeDesignerDraft = async ({ draftId, conversationId, continuationPending }: DesignerDraftSaveReceipt) => {
+    if (!continuationPending || streamController.current || confirmationLocks.current.size) return;
+    const controller = new AbortController();
+    streamController.current = controller;
+    attemptedDesignerContinuations.current.add(draftId);
+    setDesignerContinuationErrors(previous => ({ ...previous, [draftId]: '' }));
+    setSending(true);
+    const messageId = `assistant-designer-continuation-${draftId}`;
+    const pageActionIds = new Set<string>();
+    const handleTurnEvent = turnEventHandler(conversationId, messageId, pageActionIds);
+    let started = false;
+    let answered = false;
+    let alreadyContinued = false;
+    let continuationError = '';
+
+    try {
+      await continueSavedDesignerDraft(conversationId, draftId, ({ event, data }) => {
+        if (event === 'run.completed') {
+          alreadyContinued = data.already_continued === true;
+          if (!alreadyContinued && typeof data.run_id === 'string') {
+            activeContinuation.current = { conversationId, runId: data.run_id };
+          }
+          return;
+        }
+        if (!event.startsWith('continuation.')) return;
+        if (!started) {
+          started = true;
+          const pending: ChatMessage = { id: messageId, role: 'assistant', content: '', createdAt: nowText() };
+          setSessions(previous => previous.map(session => session.id === conversationId ? {
+            ...session, messages: [...session.messages.filter(item => item.id !== messageId), pending],
+          } : session));
+        }
+        const turnEvent = event.slice('continuation.'.length);
+        if (turnEvent === 'answer.completed') answered = true;
+        if (turnEvent === 'run.failed') continuationError = String(data.detail || '后续任务未完成，请重试。');
+        if (turnEvent === 'run.stopped') continuationError = '后续任务已停止。';
+        handleTurnEvent({ event: turnEvent, data });
+      }, controller.signal);
+      if (answered) finishDesignerDraftContinuation(draftId);
+      else if (alreadyContinued) {
+        const response = await listAgentConversationMessages(conversationId);
+        restoreSessionHistory(conversationId, response.data as AgentConversationHistory);
+        finishDesignerDraftContinuation(draftId);
+      } else {
+        throw new Error(continuationError || '连接已中断，未收到后续结果。');
+      }
+    } catch (error) {
+      if (answered) {
+        finishDesignerDraftContinuation(draftId);
+      } else {
+        const detail = controller.signal.aborted ? '后续连接已停止。' : error instanceof Error ? error.message : '后续任务未完成。';
+        setDesignerContinuationErrors(previous => ({ ...previous, [draftId]: detail }));
+        if (started) updateSessionMessage(conversationId, messageId, item => ({
+          ...item, content: detail, trace: finishPendingTrace(item.trace, controller.signal.aborted ? 'stopped' : 'interrupted'),
+        }));
+      }
+    } finally {
+      for (const actionId of pageActionIds) finishPageAction(actionId);
+      activeContinuation.current = null;
       if (streamController.current === controller) streamController.current = null;
       setSending(false);
     }
   };
+
+  useEffect(() => {
+    if (!enabled || sending || confirmingRunId) return;
+    const pending = Object.values(designerDraftSaves).find(receipt => receipt.continuationPending
+      && !attemptedDesignerContinuations.current.has(receipt.draftId)
+      && sessions.some(session => session.id === receipt.conversationId && session.messages.length));
+    if (pending) void resumeDesignerDraft(pending);
+  }, [designerDraftSaves, enabled, sessions, sending, confirmingRunId]);
 
   const updateRecordCardDraft = (runId: string, actionIndex: number, update: Partial<RecordCardDraft>) => {
     setRecordCardDrafts(previous => ({
@@ -1815,8 +1871,8 @@ export default function AiChatWidget({ pageTitle, applicationName, applicationId
         const failed = results.find(result => result.status === 'failed');
         const detail = String(failed?.error || '操作未完成，请重新读取记录后确认。');
         updateSessionMessage(sessionId, message.id, item => ({ ...item,
-          content: item.fullContent || item.content, fullContent: undefined,
-          typing: false, requiresConfirmation: false, executionResult: undefined,
+          trace: reconcileConfirmationTrace(item.trace, run.tool_results, String(run.status || 'failed')),
+          requiresConfirmation: false, executionResult: undefined,
           confirmationError: detail, confirmationPayload: undefined, actionState: undefined,
           actions: item.actions?.map(action => ({ ...action, status: 'failed' as const, summary: detail, nextSteps: [] })),
         }));
@@ -1828,9 +1884,7 @@ export default function AiChatWidget({ pageTitle, applicationName, applicationId
       if (results.some(result => result.menu_id)) window.dispatchEvent(new Event('applications-changed'));
       updateSessionMessage(sessionId, message.id, item => ({
         ...item,
-        content: item.fullContent || item.content,
-        fullContent: undefined,
-        typing: false,
+        trace: reconcileConfirmationTrace(item.trace, run.tool_results, 'completed'),
         requiresConfirmation: false,
         confirmationPayload: undefined,
         confirmationError: undefined,
@@ -1862,7 +1916,7 @@ export default function AiChatWidget({ pageTitle, applicationName, applicationId
         if (turnEvent === 'run.stopped') {
           continuationFinished = true;
           updateSessionMessage(sessionId, continuationMessageId, item => ({
-            ...item, content: '已停止继续处理。', fullContent: undefined, typing: false,
+            ...item, content: '已停止继续处理。',
             trace: finishPendingTrace(item.trace, 'stopped'),
           }));
           return;
@@ -1881,6 +1935,11 @@ export default function AiChatWidget({ pageTitle, applicationName, applicationId
         handleContinuation({ event: turnEvent, data });
         return;
       }
+      // The execution receipt resolves the preparation rows for this card.
+      // Tool events from confirmation use new call IDs and are not new workbench steps.
+      const rawType = asRecord(data.item).type || data.type;
+      if (event === 'tool.started' || event === 'tool.completed'
+        || ((event === 'item.created' || event === 'item.updated') && (rawType === 'tool_call' || rawType === 'tool_result'))) return;
       const traceItem = createTraceItem(event, data);
       if (traceItem) {
         updateSessionMessage(sessionId, message.id, (item) => ({
@@ -1917,9 +1976,6 @@ export default function AiChatWidget({ pageTitle, applicationName, applicationId
         const detail = String(data.detail || '暂时无法确认执行结果。');
         updateSessionMessage(sessionId, message.id, (item) => ({
           ...item,
-          content: item.fullContent || item.content,
-          fullContent: undefined,
-          typing: false,
           confirmationError: detail,
         }));
       }
@@ -2010,9 +2066,6 @@ export default function AiChatWidget({ pageTitle, applicationName, applicationId
         || '原因未知';
       updateSessionMessage(sessionId, message.id, (item) => ({
         ...item,
-        content: item.fullContent || item.content,
-        fullContent: undefined,
-        typing: false,
         confirmationError: `暂未收到执行结果（${detail}）。重试时会查询原操作结果。`,
       }));
     } finally {
@@ -2022,8 +2075,6 @@ export default function AiChatWidget({ pageTitle, applicationName, applicationId
           updateSessionMessage(sessionId, continuationMessageId, item => ({
             ...item,
             content: '后续对话连接已中断，刷新后可恢复进度。',
-            fullContent: undefined,
-            typing: false,
             trace: finishPendingTrace(item.trace, 'interrupted'),
           }));
         }
@@ -2056,13 +2107,11 @@ export default function AiChatWidget({ pageTitle, applicationName, applicationId
       setDesignPreview(current => current?.sessionId === sessionId && current.runId === runId ? undefined : current);
       updateSessionMessage(sessionId, message.id, item => ({
         ...item,
-        content: item.fullContent || item.content,
-        fullContent: undefined,
-        typing: false,
         requiresConfirmation: false,
         confirmationPayload: undefined,
         confirmationError: undefined,
         confirmationCancelled: true,
+        trace: reconcileConfirmationTrace(item.trace, undefined, 'cancelled'),
         actionState: undefined,
         actions: undefined,
       }));
@@ -2130,11 +2179,9 @@ export default function AiChatWidget({ pageTitle, applicationName, applicationId
             )}
             {messages.map((message) => {
               const hasContent = Boolean(message.content.trim());
-              const isTypingAssistant = message.role === 'assistant' && Boolean(message.typing);
-              const hasAnswer = hasContent || Boolean(message.fullContent?.trim());
               const hasTraceOrSteps = Boolean(message.trace?.length || message.steps?.length);
-              const isPendingAssistant = message.role === 'assistant' && hasTraceOrSteps && !hasAnswer;
-              const canShowAssistantMeta = message.role === 'assistant' && !isTypingAssistant;
+              const isPendingAssistant = message.role === 'assistant' && hasTraceOrSteps && !hasContent;
+              const canShowAssistantMeta = message.role === 'assistant';
               const actions = message.actions || [];
               const firstAction = actions[0];
               const firstReview = firstAction && getConfirmationReview(firstAction);
@@ -2179,7 +2226,6 @@ export default function AiChatWidget({ pageTitle, applicationName, applicationId
                 <div className="ai-chat-bubble">
                   <Typography.Text className={isPendingAssistant ? 'ai-chat-pending-text' : undefined} type={isPendingAssistant ? 'secondary' : undefined}>
                     {hasContent ? message.content : (isPendingAssistant ? '正在处理...' : '')}
-                    {isTypingAssistant ? <span className="ai-typing-cursor" /> : null}
                   </Typography.Text>
                    {message.role === 'assistant' && traceItems.length > 0 && (
                      <AgentExecutionTrace items={traceItems} active={activeRun} awaitingConfirmation={message.requiresConfirmation} />
@@ -2402,13 +2448,11 @@ export default function AiChatWidget({ pageTitle, applicationName, applicationId
               </div>
               );
             })}
-            {nativeDraftReview && nativeDraftReview.sessionId === activeSession?.id && !sending && !messages[messages.length - 1]?.content.startsWith('执行失败') && <NativeDesignerReview key={nativeDraftReview.draftId} draftId={nativeDraftReview.draftId} disabled={sending || Boolean(confirmingRunId)} applicationName={nativeDraftReview.applicationName} menuTarget={nativeDraftReview.menuTarget} onSaved={formId => {
-              const target = nativeDraftReview.menuTarget;
-              if (!target) return;
-              void sendMessage(`请准备把刚保存的表单发布并挂载到应用菜单「${target.destination}」的确认卡片。`, {
-                formMenuDelivery: { form_id: formId, ...target },
-              });
-            }} />}
+            {visibleDraftId && (visibleDraftSave || (!sending && !messages[messages.length - 1]?.content.startsWith('执行失败'))) &&
+              <NativeDesignerReview key={visibleDraftId} draftId={visibleDraftId} disabled={sending || Boolean(confirmingRunId)}
+                applicationName={visibleDraftReview?.applicationName} menuTarget={visibleDraftReview?.menuTarget}
+                savedFormId={visibleDraftSave?.formId} continuationError={designerContinuationErrors[visibleDraftId]}
+                onContinue={visibleDraftSave ? () => { void resumeDesignerDraft(visibleDraftSave); } : undefined} />}
           </div>
 
           <ChatComposer

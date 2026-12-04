@@ -8,12 +8,15 @@ introduce arbitrary code, scripts, or external endpoints.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
 
 from sqlalchemy import literal, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
 from fastapi import HTTPException
 
+from app.core.audit import bind_audit_session
 from app.core.db import db_session
 from app.models.relational import Application, ApplicationForm, ApplicationMenuNode, Form, Role, User, UserRole
 
@@ -30,9 +33,19 @@ class ToolHandlerContext:
     tool_name: str
     current_user: dict[str, Any] | None
     settings: dict[str, Any] | None
+    session: AsyncSession | None = None
 
 
 ToolHandler = Callable[[dict[str, Any], ToolHandlerContext], Awaitable[dict[str, Any]]]
+
+
+@asynccontextmanager
+async def _handler_session(context: ToolHandlerContext):
+    if context.session is not None:
+        yield context.session
+    else:
+        async with db_session() as session:
+            yield session
 
 
 async def _not_implemented(payload: dict[str, Any], context: ToolHandlerContext) -> dict[str, Any]:
@@ -56,12 +69,12 @@ async def _knowledge_search(payload: dict[str, Any], context: ToolHandlerContext
 
 
 async def _forms_query_records(payload: dict[str, Any], context: ToolHandlerContext) -> dict[str, Any]:
-    async with db_session() as session:
+    async with _handler_session(context) as session:
         return await query_form_records(session, user=context.current_user or {}, payload=payload)
 
 
 async def _forms_get_record(payload: dict[str, Any], context: ToolHandlerContext) -> dict[str, Any]:
-    async with db_session() as session:
+    async with _handler_session(context) as session:
         return await get_form_record(session, user=context.current_user or {}, payload=payload)
 
 
@@ -73,17 +86,17 @@ async def _graph_query_object_relationships(payload: dict[str, Any], context: To
 
 
 async def _forms_update_record(payload: dict[str, Any], context: ToolHandlerContext) -> dict[str, Any]:
-    async with db_session() as session:
+    async with _handler_session(context) as session:
         return await update_form_record(session, user=context.current_user or {}, payload=payload)
 
 
 async def _forms_create_form_definition(payload: dict[str, Any], context: ToolHandlerContext) -> dict[str, Any]:
-    async with db_session() as session:
+    async with _handler_session(context) as session:
         return await execute_create_form_definition(session, user=context.current_user or {}, payload=payload)
 
 
 async def _forms_add_form_field(payload: dict[str, Any], context: ToolHandlerContext) -> dict[str, Any]:
-    async with db_session() as session:
+    async with _handler_session(context) as session:
         return await execute_add_form_field(session, user=context.current_user or {}, payload=payload)
 
 
@@ -128,7 +141,7 @@ async def _component_page_form_ids(session, tenant_id: int, application_id: int)
 async def _platform_query(payload: dict[str, Any], context: ToolHandlerContext) -> dict[str, Any]:
     tenant_id = require_tenant_id(context.current_user)
     limit = max(1, min(int(payload.get("limit") or 20), 100))
-    async with db_session() as session:
+    async with _handler_session(context) as session:
         if context.tool_name == "platform.application_settings.query":
             from app.core.principal import ensure_admin
             from .form_menu_tools import application_menus
@@ -259,13 +272,13 @@ async def _platform_query(payload: dict[str, Any], context: ToolHandlerContext) 
 
 async def _publish_form_to_menu(payload, context):
     from .form_menu_tools import publish_form_to_menu
-    async with db_session() as session:
+    async with _handler_session(context) as session:
         return await publish_form_to_menu(session, context.current_user or {}, payload)
 
 
 async def _create_record_draft(payload: dict[str, Any], context: ToolHandlerContext) -> dict[str, Any]:
     from .dynamic_record_drafts import create_dynamic_record_draft_from_agent
-    async with db_session() as session:
+    async with _handler_session(context) as session:
         result = await create_dynamic_record_draft_from_agent(session, user=context.current_user or {}, skill="forms.create_record_draft", payload=payload)
         if not result:
             raise HTTPException(status_code=404, detail="请选择可创建草稿的业务表单")
@@ -275,7 +288,7 @@ async def _create_record_draft(payload: dict[str, Any], context: ToolHandlerCont
 def _shared_form_handler(operation: str) -> ToolHandler:
     async def handler(payload: dict[str, Any], context: ToolHandlerContext) -> dict[str, Any]:
         from .form_configuration_tools import execute_form_configuration_tool, execute_form_design_tool, FORM_DESIGN_TOOLS
-        async with db_session() as session:
+        async with _handler_session(context) as session:
             executor = execute_form_design_tool if operation in FORM_DESIGN_TOOLS else execute_form_configuration_tool
             return await executor(operation, session,
                 user=context.current_user or {}, payload=payload)
@@ -311,7 +324,7 @@ TOOL_HANDLERS.update({name: _shared_form_handler(name) for name in FORM_DESIGN_T
 def _dashboard_handler(operation):
     async def handler(payload, context):
         from .dashboard_tools import execute_dashboard_tool
-        async with db_session() as session:
+        async with _handler_session(context) as session:
             return await execute_dashboard_tool(operation, session, user=context.current_user or {}, payload=payload)
     return handler
 
@@ -327,7 +340,7 @@ TOOL_HANDLERS.update(dict.fromkeys(CANVAS_TOOLS, browser_required))
 def _application_menu_handler(operation):
     async def handler(payload, context):
         from .application_menu_registry import execute_application_menu_tool
-        async with db_session() as session:
+        async with _handler_session(context) as session:
             return await execute_application_menu_tool(operation, session, user=context.current_user or {}, payload=payload)
     return handler
 
@@ -342,7 +355,7 @@ from .component_page_tools import PAGE_REQUESTS, execute_page_tool
 
 def _component_page_handler(operation):
     async def handler(payload, context):
-        async with db_session() as session:
+        async with _handler_session(context) as session:
             return await execute_page_tool(operation, session, user=context.current_user or {}, payload=payload)
     return handler
 
@@ -355,12 +368,34 @@ from .workflow_design_tools import REQUESTS as WORKFLOW_DESIGN_REQUESTS, execute
 
 def _workflow_design_handler(operation):
     async def handler(payload, context):
-        async with db_session() as session:
+        async with _handler_session(context) as session:
             return await execute_workflow_design_tool(operation, session, user=context.current_user or {}, payload=payload)
     return handler
 
 
 TOOL_HANDLERS.update({name: _workflow_design_handler(name) for name in WORKFLOW_DESIGN_REQUESTS})
+
+
+# These handlers keep business writes in the supplied session, including their
+# audit entries. Browser actions and remote or unmapped handlers stay outside.
+_TRANSACTIONAL_HANDLERS = {
+    "forms.query_records", "forms.get_record", "forms.update_record",
+    "forms.create_dynamic_record_draft", "forms.create_form_definition", "forms.add_form_field",
+    "forms.publish_to_menu", "forms.preview_publish", "forms.list_versions", "forms.get_version",
+    "forms.get_layouts", "forms.evaluate_rules", "platform.query",
+    *FORM_DESIGN_TOOLS, *DASHBOARD_REQUESTS, *APPLICATION_MENU_REQUESTS,
+    *(PAGE_REQUESTS.keys() - {"pages.query"}), *WORKFLOW_DESIGN_REQUESTS,
+}
+
+
+def _handler_key(tool_name: str) -> str:
+    definition = get_tool(tool_name)
+    return definition.handler_key if definition and definition.handler_key else tool_name
+
+
+def transactional_handler_key(tool_name: str) -> str | None:
+    key = _handler_key(tool_name)
+    return key if key in _TRANSACTIONAL_HANDLERS else None
 
 
 def list_tool_handler_keys() -> list[str]:
@@ -373,10 +408,14 @@ async def dispatch_tool_handler(
     *,
     current_user: dict[str, Any] | None,
     settings: dict[str, Any] | None,
+    session: AsyncSession | None = None,
 ) -> dict[str, Any]:
-    tool_def = get_tool(tool_name)
-    handler_key = tool_def.handler_key if tool_def and tool_def.handler_key else tool_name
-    handler = TOOL_HANDLERS.get(handler_key)
-    if handler is None:
-        handler = TOOL_HANDLERS["not_implemented"]
-    return await handler(payload, ToolHandlerContext(tool_name=tool_name, current_user=current_user, settings=settings))
+    key = _handler_key(tool_name)
+    handler = TOOL_HANDLERS.get(key, TOOL_HANDLERS["not_implemented"])
+    context = ToolHandlerContext(tool_name=tool_name, current_user=current_user, settings=settings, session=session)
+    if session is None:
+        return await handler(payload, context)
+    if key not in _TRANSACTIONAL_HANDLERS:
+        raise HTTPException(409, "此操作无法随批次回滚，请单独确认")
+    with bind_audit_session(session):
+        return await handler(payload, context)

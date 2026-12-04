@@ -270,13 +270,16 @@ class MoveLayoutControl(LayoutPlacement):
 LayoutOperation = Annotated[AddLayoutControl | UpdateLayoutControl | MoveLayoutControl, Field(discriminator='op')]
 
 
-class NewFormDraft(BaseModel):
+class FormDraftIdentity(BaseModel):
     model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
     name: str = Field(min_length=1, max_length=200)
     code: str = Field(pattern=r'^[a-z][a-z0-9_]{0,62}$')
     description: str = Field(default='', max_length=1000)
-    fields: list[DraftField] = Field(min_length=1, max_length=60)
     application_id: int | None = Field(default=None, gt=0, description='草稿所属应用的真实 ID，挂载菜单另行确认')
+
+
+class NewFormDraft(FormDraftIdentity):
+    fields: list[DraftField] = Field(min_length=1, max_length=60)
     menu_target: FormMenuTarget | None = None
     layout_operations: list[LayoutOperation] | None = Field(default=None, min_length=1, max_length=60)
 
@@ -296,29 +299,39 @@ class NewFormDraft(BaseModel):
 
 class PageControlRequest(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    action: Literal['draft_new', 'configure_fields', 'add_field', 'open', 'select_field', 'set_field_properties', 'preview', 'inspect_layout', 'configure_layout']
+    action: Literal[
+        'open_draft', 'draft_new', 'configure_fields', 'add_field', 'open', 'select_field',
+        'set_field_properties', 'preview', 'review', 'inspect_layout', 'configure_layout',
+    ]
     form_id: int | None = Field(default=None, gt=0)
     form_code: str | None = Field(default=None, max_length=100)
     draft_id: str | None = Field(default=None, pattern=r'^[a-f0-9]{32}$')
-    draft: NewFormDraft | None = None
+    draft: NewFormDraft | FormDraftIdentity | None = None
     new_field: DraftField | None = None
     changes: list[FieldChange] | None = Field(default=None, min_length=1, max_length=20)
     layout_operations: list[LayoutOperation] | None = Field(default=None, min_length=1, max_length=60)
     field_name: str | None = Field(default=None, max_length=100)
     properties: FieldProperties | None = None
+    auto_review: bool | None = Field(default=None, description='新增单个字段时默认保持编辑状态，设为 true 可随字段操作打开复核')
 
     @model_validator(mode='after')
     def validate_target(self):
-        if self.action == 'draft_new':
+        if self.action in {'draft_new', 'open_draft'}:
             if not self.draft or self.form_id or self.form_code or self.draft_id:
                 raise ValueError('新建草稿必须提供 draft，不能指定已有表单或草稿')
+            if (self.action == 'draft_new') != isinstance(self.draft, NewFormDraft):
+                raise ValueError('open_draft 只接收草稿基本信息，draft_new 需要提供完整表单定义')
         elif self.draft:
-            raise ValueError('只有 draft_new 接受新表单定义')
+            raise ValueError('只有 open_draft 和 draft_new 接受 draft')
         elif self.draft_id:
             if self.form_id or self.form_code:
                 raise ValueError('不能同时指定新草稿和已有表单')
         elif not self.form_id and not self.form_code:
             raise ValueError('必须指定已有表单的 form_id、form_code 或当前 draft_id')
+        if self.action == 'review' and not self.draft_id:
+            raise ValueError('复核需要当前草稿的 draft_id')
+        if self.auto_review is not None and (not self.draft_id or self.action not in {'add_field', 'set_field_properties'}):
+            raise ValueError('只有草稿的单字段操作接受 auto_review')
         if self.action == 'configure_fields' and (not self.draft_id or not self.changes):
             raise ValueError('多字段配置需要当前 draft_id 和 changes')
         if (self.action == 'configure_layout') != bool(self.layout_operations):
@@ -352,6 +365,7 @@ def designer_permission_error(user, settings):
 
 
 PAGE_ACTION_TITLES = {
+    'open_draft': '打开空白表单草稿',
     'draft_new': '搭建表单草稿',
     'add_field': '新增字段',
     'set_field_properties': '调整字段属性',
@@ -375,10 +389,30 @@ def _validate_page_receipt(command, receipt):
             return {**receipt, 'ok': False, 'error': '工作台未确认已进入应用。'}
         if command['action'] == 'open_page' and not isinstance(state.get('page_name'), str):
             return {**receipt, 'ok': False, 'error': '工作台未确认已进入菜单页。'}
+        route = state.get('route')
+        if (state.get('ready') is not True or not isinstance(route, str) or not route.startswith('/')
+                or route.startswith('//') or '\\' in route or any(character.isspace() for character in route)):
+            return {**receipt, 'ok': False, 'error': '工作台尚未确认目标页面就绪。'}
     if not receipt.get('ok') or command['type'] != 'form_designer':
         return receipt
     draft = command.get('draft')
     state = receipt.get('state') or {}
+    if command['action'] == 'open_draft':
+        if (state.get('draft_id') != command['draft_id'] or state.get('ready') is not True
+                or state.get('fields') != [] or state.get('review_ready') is not False or state.get('form_id')
+                or state.get('saved') is True or state.get('published') is True):
+            return {**receipt, 'ok': False, 'error': '设计器未确认空白草稿已就绪，请检查当前页面。'}
+    if command['action'] == 'add_field':
+        field_name = command['field']['field_name']
+        fields = state.get('fields')
+        if (state.get('draft_id') != command['draft_id'] or state.get('form_id')
+                or state.get('selected_field') != field_name or not isinstance(fields, list)
+                or any(not isinstance(field, dict) or not field.get('field_name') for field in fields)
+                or sum(field['field_name'] == field_name for field in fields) != 1):
+            return {**receipt, 'ok': False, 'error': '设计器未确认字段已加入并选中，请检查当前草稿。'}
+    if command['action'] == 'review':
+        if state.get('draft_id') != command['draft_id'] or state.get('review_ready') is not True or state.get('form_id'):
+            return {**receipt, 'ok': False, 'error': '设计器未确认草稿已进入复核，请检查当前草稿。'}
     if command['action'] == 'draft_new':
         expected = {field['field_name'] for field in draft['fields']}
         actual = {field.get('field_name') for field in state.get('fields', [])}
@@ -429,7 +463,15 @@ async def dispatch_page_action(bridge, command):
                 if command['action'] == 'set_field_properties':
                     review['field_name'] = command['field_name']
                 layout_review = {'form_layout_review': review}
-            await finish('completed', payload=layout_review)
+            if command['type'] == 'form_designer' and command.get('draft_id') and isinstance(state.get('review_ready'), bool):
+                native_draft = {
+                    'draft_id': command['draft_id'], 'action': command['action'], 'review_ready': state['review_ready'],
+                }
+                if command['action'] in {'open_draft', 'draft_new'}:
+                    native_draft.update(form_code=command['draft']['code'], application_id=command['draft'].get('application_id'))
+                await finish('completed', payload={'native_form_draft': native_draft})
+            else:
+                await finish('completed', payload=layout_review)
         else:
             await finish('failed', mask_sensitive_text(receipt.get('error') or '画布操作失败')[:240])
         return receipt
@@ -445,7 +487,7 @@ async def call_page_control(bridge, arguments):
     if error := designer_permission_error(bridge.user, bridge.settings):
         return {'status': 'blocked', 'message': error}
     draft_application = None
-    if request.action == 'draft_new':
+    if request.action in {'draft_new', 'open_draft'}:
         async with db_session() as db:
             existing = await db.scalar(select(Form).where(Form.tenant_id == bridge.user['tenant_id'], Form.code == request.draft.code))
             if existing:
@@ -456,7 +498,7 @@ async def call_page_control(bridge, arguments):
                     return {'status': 'validation_failed', 'message': '目标应用不存在或不可访问'}
                 draft_application = {'application_id': app.id, 'application_name': app.name}
             menu_target = None
-            if request.draft.menu_target:
+            if isinstance(request.draft, NewFormDraft) and request.draft.menu_target:
                 try:
                     app, parent = await resolve_menu_target(db, bridge.user['tenant_id'], request.draft.menu_target)
                 except HTTPException as error:
@@ -465,6 +507,8 @@ async def call_page_control(bridge, arguments):
                     'destination': ' / '.join([app.name, *([parent.title] if parent else []), request.draft.menu_target.menu_title or request.draft.name])}
         action = {'id': uuid.uuid4().hex, 'type': 'form_designer', 'form_id': 0,
                   'draft_id': uuid.uuid4().hex, 'action': request.action, 'draft': request.draft.model_dump(exclude_none=True)}
+        if request.action == 'open_draft':
+            action['draft']['fields'] = []
         if draft_application:
             action['draft'].update(draft_application)
         if menu_target:
@@ -484,6 +528,8 @@ async def call_page_control(bridge, arguments):
                     known.add(change.new_field.field_name)
                 elif change.field_name not in known:
                     return {'status': 'validation_failed', 'message': '修改目标不在当前草稿中'}
+        if request.action == 'review' and not context.get('fields'):
+            return {'status': 'validation_failed', 'message': '请在当前草稿中添加字段后复核。'}
         if request.action == 'add_field':
             fields = context.get('fields', [])
             if len(fields) >= 60 or any(field.get('field_name') == request.new_field.field_name for field in fields):
@@ -517,6 +563,9 @@ async def call_page_control(bridge, arguments):
     async def dispatch(command):
         return await dispatch_page_action(bridge, command)
 
+    auto_review = request.auto_review is True or (
+        request.action == 'set_field_properties' and request.auto_review is None
+    )
     try:
         if request.action == 'configure_fields':
             result = {'ok': True}
@@ -535,20 +584,33 @@ async def call_page_control(bridge, arguments):
                     'draft_id': request.draft_id, 'action': 'review'})
         else:
             result = await dispatch(action)
-            if result.get('ok') and request.draft_id and request.action in {'add_field', 'set_field_properties'}:
+            if result.get('ok') and request.draft_id and auto_review:
                 result = await dispatch({'id': uuid.uuid4().hex, 'type': 'form_designer', 'form_id': 0,
                     'draft_id': request.draft_id, 'action': 'review'})
         if result.get('ok'):
             if draft_application:
                 result['state'] = {**(result.get('state') or {}), **draft_application}
             bridge.configuration_failure = None
+            if request.action in {'open_draft', 'draft_new'}:
+                draft_route = (result.get('state') or {}).get('route')
+                if draft_route:
+                    bridge.context['route'] = draft_route
+                bridge.context['pageTitle'] = request.draft.name
+                bridge.context.pop('componentPageContext', None)
             if action.get('draft_id') or request.action in {'inspect_layout', 'configure_layout', 'set_field_properties'}:
                 previous = bridge.context.get('designerContext') or {}
                 if previous.get('form_id') != (action['form_id'] or None) or previous.get('draft_id') != action.get('draft_id'):
                     previous = {}
                 bridge.context['designerContext'] = {**previous, **(result.get('state') or {}),
                     'draft_id': action.get('draft_id'), 'form_id': action['form_id'] or None}
-            if request.action in {'draft_new', 'configure_fields', 'add_field', 'set_field_properties'}:
+            if request.action == 'open_draft':
+                bridge.configuration_outcome = {'status': 'ui_page', 'reason': '已打开空白表单草稿，设计器已就绪。'}
+            elif request.draft_id and request.action in {'add_field', 'set_field_properties'} and not auto_review:
+                reason = ('已在当前草稿添加并选中新字段。' if request.action == 'add_field'
+                          else '已在当前草稿更新字段属性。')
+                status = 'ui_draft' if (result.get('state') or {}).get('review_ready') is True else 'ui_page'
+                bridge.configuration_outcome = {'status': status, 'reason': reason}
+            elif request.action in {'draft_new', 'configure_fields', 'add_field', 'set_field_properties', 'review'}:
                 reason = ('已在现有设计器更新本地草稿，请复核工作区并点击最终确认卡片。'
                           if not action['form_id'] or (result.get('state') or {}).get('layout_review_ready') is True
                           else '字段已在设计器更新，请复核后在设计器保存草稿。')
@@ -567,7 +629,9 @@ async def call_page_control(bridge, arguments):
         return {'status': 'completed' if result.get('ok') else 'blocked',
                 'result': result.get('state') or {}, 'message': result.get('error') or
                 ('已读取当前表单画布。' if request.action == 'inspect_layout' else
-                 bridge.configuration_outcome['reason'] if request.action in {'configure_layout', 'set_field_properties'} and result.get('ok') else
+                 bridge.configuration_outcome['reason'] if result.get('ok') and request.action in {
+                     'open_draft', 'add_field', 'set_field_properties', 'review', 'configure_layout',
+                 } else
                  '页面调用已完成。修改仅存在于当前设计器，未保存或发布；等待用户点击最终确认卡片。')}
     except asyncio.TimeoutError:
         return {'status': 'blocked', 'message': '等待页面操作回执超时，已通知页面移除该操作。页面可能保留部分草稿修改，请检查当前设计器；未检测到是否存在未保存修改弹窗，不要据此认定有弹窗，也不要直接重复新建草稿。'}
@@ -583,14 +647,15 @@ def page_control_model_result(result: dict) -> dict:
     if result.get('status') != 'completed':
         return result
     state = result.get('result') or {}
-    compact = {key: state[key] for key in ('draft_id', 'form_id', 'form_code', 'application_id', 'application_name', 'saved', 'published') if key in state}
-    for key in ('layout_controls', 'layout_operation_count', 'unplaced_fields'):
+    compact = {}
+    for key in ('draft_id', 'form_id', 'form_code', 'application_id', 'application_name', 'route', 'ready', 'review_ready',
+                'selected_field', 'saved', 'published', 'layout_controls', 'layout_operation_count', 'unplaced_fields'):
         if key in state:
             compact[key] = state[key]
     fields = state.get('fields')
     if isinstance(fields, list):
         compact['field_count'] = len(fields)
-        compact['fields'] = [{key: item[key] for key in ('field_name', 'label', 'field_type', 'required') if key in item}
+        compact['fields'] = [{key: item[key] for key in ('field_name', 'label', 'field_type', 'control_type', 'required') if key in item}
                              for item in fields if isinstance(item, dict)]
     return {**result, 'result': compact}
 

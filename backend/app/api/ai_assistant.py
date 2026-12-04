@@ -3,16 +3,21 @@
 import anyio
 import asyncio
 import json
+import re
 import uuid
-from contextlib import aclosing
+from contextlib import ExitStack, aclosing, nullcontext
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import desc, select, update
+from starlette.background import BackgroundTask
+from starlette.datastructures import UploadFile
 
 from app.api.deps import (
     current_tenant_id,
@@ -24,10 +29,10 @@ from app.api.deps import (
 from app.core.audit_context import bind_audit_ip_address, bind_audit_origin, current_audit_ip_address
 from app.core.db import db_session
 from app.core.production_errors import coded_error, database_unavailable, seed_data_required
-from app.models.relational import AIAgentRun, AIConversation, AIDraft, AIMessage, AIToolCall
-from app.services.ai.agent_runs import cancel_agent_run, confirm_agent_run, create_agent_run, get_agent_run
+from app.models.relational import AIAgentRun, AIConversation, AIDraft, AIMessage, AIToolCall, ApplicationForm, Form
+from app.services.ai.agent_runs import AGENT_RUNS, cancel_agent_run, confirm_agent_run, create_agent_run, get_agent_run
 from app.services.ai.agent_definition import use_agent_registry
-from app.services.ai.chat_attachments import MAX_FILE_BYTES, extract_chat_attachment
+from app.services.ai.chat_attachments import stage_chat_attachments
 from app.services.ai.agent_registry import AgentRegistryError, load_agent_registry, save_agent_registry_payload, seed_agent_registry_from_files
 from app.services.ai.agent_items import (
     agent_response_status,
@@ -78,6 +83,9 @@ from app.services.ai.tool_registry import list_tools
 router = APIRouter()
 _CONFIRMATION_TASKS: set[asyncio.Task] = set()
 _ACTIVE_CONFIRMATIONS: dict[tuple[int, str, str, str], ConfirmationStream] = {}
+_NATIVE_FORM_DRAFTS = '_native_form_drafts'
+_CONFIRMATION_LINEAGE = '_confirmation_lineage'
+_PRIVATE_CONVERSATION_METADATA = {_NATIVE_FORM_DRAFTS, _CONFIRMATION_LINEAGE}
 
 
 class ChatRequest(BaseModel):
@@ -176,7 +184,7 @@ def _serialize_conversation(row: AIConversation) -> dict[str, Any]:
         "title": row.title,
         "status": row.status,
         "last_message": row.last_message,
-        "metadata": row.metadata_json or {},
+        "metadata": {key: value for key, value in (row.metadata_json or {}).items() if key not in _PRIVATE_CONVERSATION_METADATA},
         "created_at": _now_iso(row.created_at),
         "updated_at": _now_iso(row.updated_at),
     }
@@ -336,6 +344,11 @@ async def _execute_confirmed_agent_run(
 ) -> dict[str, Any]:
     """Execute supported confirmed Agent actions through registered backend tools."""
 
+    async def finalize_batch(session: AsyncSession, result: dict[str, Any]) -> None:
+        await _sync_persisted_agent_run_final_state(
+            result["run_id"], current_user, status=result["status"], run_state=result, session=session,
+        )
+
     with bind_audit_origin("ai", run_id=run.get("run_id")):
         return await agent_tool_executor.execute_confirmed_run(
             run,
@@ -345,6 +358,7 @@ async def _execute_confirmed_agent_run(
             audit_ai_event=_audit_ai_event if record_tool_calls_enabled(AI_SYSTEM_SETTINGS) else None,
             event_sink=event_sink,
             settings=AI_SYSTEM_SETTINGS,
+            finalize_batch=finalize_batch,
         )
 
 
@@ -356,6 +370,7 @@ async def _persist_ai_draft(
     evidence: list[dict[str, Any]] | None = None,
     source: str = "manual_save",
     run_id: str | None = None,
+    session: AsyncSession | None = None,
 ) -> dict[str, Any]:
     draft_id = f"draft-{uuid.uuid4().hex[:12]}"
     record = {
@@ -371,7 +386,7 @@ async def _persist_ai_draft(
         "persisted": False,
     }
     try:
-        async with db_session() as session:
+        async with (nullcontext(session) if session is not None else db_session()) as session:
             draft = AIDraft(
                 tenant_id=current_tenant_id(current_user),
                 draft_id=draft_id,
@@ -440,13 +455,14 @@ async def _update_ai_draft_status(
     current_user: dict[str, Any],
     status: str,
     metadata: dict[str, Any] | None = None,
+    session: AsyncSession | None = None,
 ) -> None:
     if not draft_id:
         return
     tenant_id = current_tenant_id(current_user)
     user_key = _user_key(current_user)
     try:
-        async with db_session() as session:
+        async with (nullcontext(session) if session is not None else db_session()) as session:
             row = await session.scalar(
                 select(AIDraft).where(
                     AIDraft.tenant_id == tenant_id,
@@ -470,39 +486,47 @@ async def _sync_persisted_agent_run_final_state(
     status: str,
     run_state: dict[str, Any] | None = None,
     clear_pending_action_state: bool = True,
+    session: AsyncSession | None = None,
 ) -> None:
     tenant_id = current_tenant_id(current_user)
+
+    async def apply_state(session: AsyncSession) -> None:
+        persisted_run = await session.scalar(
+            select(AIAgentRun).where(
+                AIAgentRun.tenant_id == tenant_id,
+                AIAgentRun.run_id == run_id,
+            )
+        )
+        if not persisted_run:
+            return
+        persisted_run.status = status
+        if run_state and isinstance(run_state.get("items"), list):
+            from app.services.ai.run_recovery import merge_execution_items
+            persisted_run.items = merge_execution_items(persisted_run.items, run_state)
+        if status in {"completed", "cancelled", "failed"}:
+            persisted_run.requires_confirmation = False
+        conversation = await session.scalar(
+            select(AIConversation).where(
+                AIConversation.tenant_id == tenant_id,
+                AIConversation.conversation_id == persisted_run.conversation_id,
+                AIConversation.user_id == _user_key(current_user),
+            )
+        )
+        if conversation and clear_pending_action_state:
+            metadata = dict(conversation.metadata_json or {})
+            metadata.pop("pending_action_state", None)
+            conversation.metadata_json = metadata
+
+    if session is not None:
+        await apply_state(session)
+        return
+
     try:
         async with db_session() as session:
-            persisted_run = await session.scalar(
-                select(AIAgentRun).where(
-                    AIAgentRun.tenant_id == tenant_id,
-                    AIAgentRun.run_id == run_id,
-                )
-            )
-            if not persisted_run:
-                return
-            persisted_run.status = status
-            if run_state and isinstance(run_state.get("items"), list):
-                from app.services.ai.run_recovery import merge_execution_items
-                persisted_run.items = merge_execution_items(persisted_run.items, run_state)
-            if status in {"completed", "cancelled", "failed"}:
-                persisted_run.requires_confirmation = False
-            conversation = await session.scalar(
-                select(AIConversation).where(
-                    AIConversation.tenant_id == tenant_id,
-                    AIConversation.conversation_id == persisted_run.conversation_id,
-                    AIConversation.user_id == _user_key(current_user),
-                )
-            )
-            if conversation and clear_pending_action_state:
-                metadata = dict(conversation.metadata_json or {})
-                metadata.pop("pending_action_state", None)
-                conversation.metadata_json = metadata
+            await apply_state(session)
             await session.commit()
     except SQLAlchemyError:
         return
-
 
 async def _load_persisted_agent_run_for_confirmation(
     run_id: str,
@@ -888,6 +912,41 @@ async def _apply_agent_action_policies(result, current_user, event_sink):
         await _emit_agent_step(event_sink, skill_policy_step)
 
 
+def _merge_native_form_draft_state(bindings, run_id, items):
+    for item in items:
+        if item.get("type") != "page_action" or item.get("status") != "completed":
+            continue
+        draft = (item.get("payload") or {}).get("native_form_draft")
+        if not draft:
+            continue
+        draft_id, action = draft["draft_id"], draft["action"]
+        if action in {"open_draft", "draft_new"}:
+            bindings.setdefault(draft_id, {
+                "origin_run_id": run_id,
+                "form_code": draft["form_code"],
+                "application_id": draft.get("application_id"),
+            })
+        if draft_id not in bindings:
+            continue
+        if action in {"draft_new", "review"} and draft["review_ready"]:
+            bindings[draft_id] = {**bindings[draft_id], "review_run_id": run_id}
+        elif action in {"add_field", "set_field_properties", "configure_layout"} and not draft["review_ready"]:
+            bindings[draft_id] = {**bindings[draft_id], "review_run_id": None}
+
+
+def _record_native_form_draft_state(conversation, run, items, body):
+    metadata = dict(conversation.metadata_json or {})
+    bindings = dict(metadata.get(_NATIVE_FORM_DRAFTS) or {})
+    _merge_native_form_draft_state(bindings, run.run_id, items)
+    if body.is_confirmation_follow_up and run.status != "failed":
+        confirmed = (body.context or {}).get("confirmedExecution") or {}
+        draft_id = confirmed.get("native_designer_draft")
+        if draft_id in bindings and bindings[draft_id]["origin_run_id"] == confirmed.get("run_id"):
+            bindings[draft_id] = {**bindings[draft_id], "continued_run_id": run.run_id}
+    if bindings:
+        conversation.metadata_json = {**metadata, _NATIVE_FORM_DRAFTS: bindings}
+
+
 async def _persist_agent_turn(body: AgentRequest, result: AgentResponse, current_user: dict, *, assistant_only=False) -> dict[str, Any] | None:
     if not audit_enabled(AI_SYSTEM_SETTINGS):
         return None
@@ -1009,6 +1068,11 @@ async def _persist_agent_turn(body: AgentRequest, result: AgentResponse, current
             conversation.metadata_json["pending_action_state"] = result.action_state
         elif (body.context or {}).get("pendingActionState") and result.requires_confirmation:
             conversation.metadata_json["pending_action_state"] = (body.context or {}).get("pendingActionState")
+        _record_native_form_draft_state(conversation, run, result.items, body)
+        if body.is_confirmation_follow_up and run.requires_confirmation and (confirmed := body.context.get("confirmedExecution")):
+            lineage = dict(conversation.metadata_json.get(_CONFIRMATION_LINEAGE) or {})
+            lineage[run.run_id] = maybe_mask_sensitive_payload(confirmed, AI_SYSTEM_SETTINGS)
+            conversation.metadata_json = {**conversation.metadata_json, _CONFIRMATION_LINEAGE: lineage}
         session.add_all(records)
         await memory_service.maybe_compact_conversation(
             session,
@@ -1063,7 +1127,7 @@ async def create_agent_conversation(body: AgentConversationRequest, user: dict =
     document_title = body.document_title or context.get("document_title") or context.get("documentTitle")
     title = body.title or document_title or "当前窗口"
     metadata = {
-        **context,
+        **{key: value for key, value in context.items() if key not in _PRIVATE_CONVERSATION_METADATA},
         "surface": context.get("surface") or ("knowledge" if document_id else "global"),
     }
     async with db_session() as session:
@@ -1291,32 +1355,48 @@ async def agent_chat(body: AgentRequest, user: dict = Depends(get_current_user))
     return payload
 
 
-@router.post("/agent/attachment-preview")
-async def preview_agent_attachment(file: UploadFile = File(...), user: dict = Depends(get_current_user)):
-    current_user = await _normalize_user(user)
-    await _load_effective_ai_settings()
-    _raise_for_ai_decision(decide_ai_permission(current_user, AI_SYSTEM_SETTINGS, "qa", risk_level="low"))
+def _validate_agent_stream_request(payload: bytes | str) -> AgentRequest:
     try:
-        content = await file.read(MAX_FILE_BYTES + 1)
-        return await asyncio.to_thread(extract_chat_attachment, file.filename or "", content)
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return AgentRequest.model_validate_json(payload)
+    except ValidationError as exc:
+        raise RequestValidationError([
+            {**error, "loc": ("body", *error["loc"])}
+            for error in exc.errors(include_input=False, include_context=False, include_url=False)
+        ]) from exc
 
 
-@router.post("/agent/stream")
-async def agent_chat_stream(body: AgentRequest, user: dict = Depends(get_current_user)):
-    """Observable Agent run stream.
-
-    This endpoint uses Server-Sent Events over a POST response so the browser can
-    include the normal Authorization header while receiving backend-confirmed
-    execution events.
-    """
-
+@router.post("/agent/stream", openapi_extra={"requestBody": {"required": True, "content": {
+    "application/json": {"schema": {"$ref": "#/components/schemas/AgentRequest"}},
+    "multipart/form-data": {"schema": {"type": "object", "required": ["request"], "properties": {
+        "request": {"type": "string", "description": "AgentRequest JSON"},
+        "files": {"type": "array", "items": {"type": "string", "format": "binary"}},
+    }}},
+}}})
+async def agent_chat_stream(request: Request, user: dict = Depends(get_current_user)):
+    """Stream an Agent run, with optional original multipart attachments."""
     current_user = await _normalize_user(user)
+    attachment_cleanup = ExitStack()
+    content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if content_type == "multipart/form-data":
+        await _load_effective_ai_settings()
+        _raise_for_ai_decision(decide_ai_permission(current_user, AI_SYSTEM_SETTINGS, "qa", risk_level="low"))
+        with attachment_cleanup:
+            async with request.form(max_files=float("inf")) as form:
+                payload = form.get("request")
+                uploads = form.getlist("files")
+                if not isinstance(payload, str) or any(not isinstance(upload, UploadFile) for upload in uploads):
+                    raise HTTPException(422, "请提供 request JSON 和 files 文件字段")
+                body = _validate_agent_stream_request(payload)
+                attachments = await anyio.to_thread.run_sync(stage_chat_attachments, uploads, attachment_cleanup)
+                body.set_attachment_files(attachments)
+            attachment_cleanup = attachment_cleanup.pop_all()
+    else:
+        body = _validate_agent_stream_request(await request.body())
 
     return StreamingResponse(
         _agent_stream_events(body, current_user),
         media_type="text/event-stream",
+        background=BackgroundTask(attachment_cleanup.close) if body.attachment_files else None,
         headers={
             "Cache-Control": "no-cache",
             "X-Accel-Buffering": "no",
@@ -1361,8 +1441,10 @@ async def _agent_events(body, current_user, *, assistant_only=False):
         if persisted:
             payload.update(persisted)
             run_id = (persisted.get("run") or {}).get("run_id") or run_id
-        yield "answer.completed", payload
         status = agent_response_status(result)
+        if status != "failed" and body.is_confirmation_follow_up:
+            _record_native_form_draft_continuation_in_cache(body, current_user, run_id)
+        yield "answer.completed", payload
         yield ("run.failed" if status == "failed" else "run.completed"), {"run_id": run_id, "status": status, "detail": result.answer if status == "failed" else None}
     except HTTPException as exc:
         yield "run.failed", {"status": "failed", "detail": exc.detail, "status_code": exc.status_code}
@@ -1457,7 +1539,8 @@ async def _confirm_registered_agent_run(run_id, body, current_user, *, event_sin
             },
         )
     run = await _execute_confirmed_agent_run(run, current_user, event_sink=event_sink)
-    await _sync_persisted_agent_run_final_state(run_id, current_user, status=str(run.get("status") or "completed"), run_state=run)
+    if not run.pop("_batch_finalized", False):
+        await _sync_persisted_agent_run_final_state(run_id, current_user, status=str(run.get("status") or "completed"), run_state=run)
     if event_sink:
         await event_sink("post.confirmation", {"run_id": run_id, "status": run.get("status") or "completed"})
     _audit_ai_event(current_user, "agent_run_confirmed", {"run_id": run_id})
@@ -1515,7 +1598,17 @@ async def _confirmation_follow_up_request(run_id, body, current_user, run) -> Ag
     receipts = [{"tool": result.get("tool"), "status": "completed", "result": trim_text(
         json.dumps(maybe_mask_sensitive_payload(result.get("result"), AI_SYSTEM_SETTINGS), ensure_ascii=False, default=str), 1800,
     )} for result in results]
-    context["confirmedExecution"] = {"run_id": run_id, "receipts": receipts}
+    prior = (metadata.get(_CONFIRMATION_LINEAGE) or {}).get(run_id) or cached_context.get("confirmedExecution") or {}
+    confirmed = {"run_id": run_id, "origin_run_id": prior.get("origin_run_id") or prior.get("run_id") or run_id,
+                 "receipts": receipts}
+    if prior:
+        previous_receipts = list(prior.get("prior_receipts") or [])
+        previous_receipts.extend({**receipt, "run_id": prior["run_id"]} for receipt in prior.get("receipts") or [])
+        # Carry the first verified receipt and the most recent ones within the context budget.
+        if len(previous_receipts) > 8:
+            previous_receipts = [previous_receipts[0], *previous_receipts[-7:]]
+        confirmed["prior_receipts"] = previous_receipts
+    context["confirmedExecution"] = confirmed
     request = AgentRequest(message=original_message, page=cached.get("page") or conversation.page, context=context)
     request.mark_confirmation_follow_up()
     return request
@@ -1669,9 +1762,9 @@ def _start_confirmation_stream(stream, key, execute):
     return _confirmation_response(stream)
 
 
-async def _run_confirmation_follow_up(stream, body, user, run):
+async def _run_confirmation_follow_up(stream, body, user, run, *, request=None):
     try:
-        request = await _confirmation_follow_up_request(run["run_id"], body, user, run)
+        request = request or await _confirmation_follow_up_request(run["run_id"], body, user, run)
         if request:
             stream.follow_up = asyncio.create_task(_publish_confirmation_follow_up(stream, request, user))
             await stream.follow_up
@@ -1725,6 +1818,132 @@ async def continue_saved_ai_confirmation(conversation_id: str, run_id: str, user
         if current:
             body = AgentRunConfirmRequest(continue_conversation_id=conversation_id)
             await _run_confirmation_follow_up(stream, body, current_user, current)
+
+    return _start_confirmation_stream(stream, key, execute)
+
+
+def _owned_cached_conversation_run(record, user, conversation_id):
+    context = record.get("context") or {}
+    return (record.get("tenant_id") == current_tenant_id(user)
+            and record.get("created_by") == _user_key(user)
+            and (context.get("conversation_id") or context.get("conversationId")) == conversation_id)
+
+
+def _record_native_form_draft_continuation_in_cache(body, user, run_id):
+    context = body.context or {}
+    confirmed = context.get("confirmedExecution") or {}
+    draft_id = confirmed.get("native_designer_draft")
+    if draft_id and run_id:
+        original = get_agent_run(confirmed.get("run_id")) or {}
+        if _owned_cached_conversation_run(original, user, context.get("conversation_id")):
+            original.setdefault("native_form_draft_continuations", {})[draft_id] = run_id
+
+
+async def _verified_native_form_continuation(conversation_id, draft_id, user):
+    tenant_id, user_key = current_tenant_id(user), _user_key(user)
+    async with db_session() as session:
+        conversation = await session.scalar(select(AIConversation).where(
+            AIConversation.tenant_id == tenant_id, AIConversation.conversation_id == conversation_id,
+            AIConversation.user_id == user_key, AIConversation.status == "active",
+        ))
+        if conversation is None:
+            raise HTTPException(404, "没有找到此会话中已复核的表单草稿")
+        stored_bindings = (conversation.metadata_json or {}).get(_NATIVE_FORM_DRAFTS) or {}
+        binding = stored_bindings.get(draft_id) or {}
+        if not audit_enabled(AI_SYSTEM_SETTINGS):
+            cached_bindings = dict(stored_bindings)
+            for record in AGENT_RUNS.values():
+                if _owned_cached_conversation_run(record, user, conversation_id):
+                    _merge_native_form_draft_state(cached_bindings, record["run_id"], record.get("items") or [])
+            # Cached edits may revoke a stored review when history is disabled.
+            binding = cached_bindings.get(draft_id) or {}
+        if not binding.get("review_run_id"):
+            raise HTTPException(404, "没有找到此会话中已复核的表单草稿")
+
+        origin_run_id = binding["origin_run_id"]
+        origin = await session.scalar(select(AIAgentRun).where(
+            AIAgentRun.run_id == origin_run_id, AIAgentRun.tenant_id == tenant_id,
+            AIAgentRun.conversation_id == conversation_id,
+        ))
+        cached = get_agent_run(origin_run_id) or {}
+        if not _owned_cached_conversation_run(cached, user, conversation_id):
+            cached = {}
+        original_message = origin.input_message if origin else cached.get("message")
+        if not original_message:
+            raise HTTPException(404, "没有找到表单草稿对应的原请求")
+
+        owner_id = current_user_id(user)
+        form = await session.scalar(select(Form).where(
+            Form.tenant_id == tenant_id, Form.owner_id == owner_id, Form.code == binding["form_code"],
+            Form.config["_designerDraftReceipt"]["id"].as_string() == draft_id,
+        )) if owner_id is not None else None
+        stored_receipt = (form.config or {}).get("_designerDraftReceipt") if form is not None else None
+        application_id = binding.get("application_id")
+        application_binding = None
+        if form is not None and application_id:
+            application_binding = await session.scalar(select(ApplicationForm.id).where(
+                ApplicationForm.tenant_id == tenant_id, ApplicationForm.form_id == form.id,
+                ApplicationForm.application_id == application_id,
+            ))
+        if (not stored_receipt or not re.fullmatch(r"[a-f0-9]{64}", str(stored_receipt.get("digest") or ""))
+                or (application_id and application_binding is None)):
+            raise coded_error(409, "AI_NATIVE_FORM_SAVE_RECEIPT_MISSING", "尚未找到表单草稿的已保存回执，请核对设计器保存结果。")
+
+        receipt = {
+            "form_id": form.id, "form_code": form.code, "form_name": form.name,
+            "application_id": application_id, "draft_id": draft_id, "saved": True,
+            "published": form.status == "published",
+        }
+        request = AgentRequest(message=original_message, page=conversation.page, context={
+            "conversation_id": conversation_id, "followDesignTools": True, "pageControlsSupported": True,
+            "form_id": form.id, "formCode": form.code, "application_id": application_id,
+            "confirmedExecution": {
+                "run_id": origin_run_id,
+                "native_designer_draft": draft_id,
+                "receipts": [{"tool": "forms.create_form_definition", "status": "completed", "result": receipt}],
+            },
+        })
+        request.mark_confirmation_follow_up()
+        continued_run_id = binding.get("continued_run_id") or (cached.get("native_form_draft_continuations") or {}).get(draft_id)
+        return origin_run_id, continued_run_id, receipt, request
+
+
+@router.post("/agent/conversations/{conversation_id}/designer-drafts/{draft_id}/continue")
+async def continue_saved_native_form_draft(conversation_id: str, draft_id: str, user: dict = Depends(get_current_user)):
+    current_user = await _normalize_user(user)
+    await _load_effective_ai_settings()
+    _raise_for_ai_decision(decide_ai_permission(current_user, AI_SYSTEM_SETTINGS, "qa"))
+    if not re.fullmatch(r"[a-f0-9]{32}", draft_id):
+        raise HTTPException(404, "没有找到此会话中已复核的表单草稿")
+    run_id, continuation_run_id, receipt, request = await _verified_native_form_continuation(
+        conversation_id, draft_id, current_user,
+    )
+    key = _confirmation_stream_key(current_user, conversation_id, run_id)
+    stream_token = f"native-draft:{draft_id}"
+    if existing := _ACTIVE_CONFIRMATIONS.get(key):
+        if existing.confirmation_token != stream_token:
+            raise HTTPException(409, "此请求正在处理其他确认，请稍后再继续。")
+        return _confirmation_response(existing)
+    stream = ConfirmationStream(stream_token)
+
+    async def execute():
+        previous_run_id = continuation_run_id
+        if previous_run_id is None and audit_enabled(AI_SYSTEM_SETTINGS):
+            # A previous stream can finish while this request verifies the form receipt.
+            async with db_session() as session:
+                metadata = await session.scalar(select(AIConversation.metadata_json).where(
+                    AIConversation.tenant_id == current_tenant_id(current_user),
+                    AIConversation.conversation_id == conversation_id,
+                    AIConversation.user_id == _user_key(current_user),
+                ))
+            binding = ((metadata or {}).get(_NATIVE_FORM_DRAFTS) or {}).get(draft_id) or {}
+            previous_run_id = binding.get("continued_run_id")
+        await stream.publish("run.completed", {
+            "run_id": run_id, "status": "completed", "result": receipt,
+            "already_continued": previous_run_id is not None,
+        })
+        if previous_run_id is None:
+            await _run_confirmation_follow_up(stream, None, current_user, {"run_id": run_id}, request=request)
 
     return _start_confirmation_stream(stream, key, execute)
 

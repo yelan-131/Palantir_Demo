@@ -4,6 +4,7 @@ import type { RuntimeAnalyticsDesign, RuntimeAnalyticsData } from './analyticsTy
 import DynamicPage from '../DynamicPage';
 import React from 'react';
 import { useShellPageTitle } from '@/components/ShellPageTitle';
+import { useReportWorkspaceReadiness } from '@/components/AiChatWidget/workspaceReadiness';
 import dayjs from 'dayjs';
 import { AppstoreOutlined, ArrowLeftOutlined, BarChartOutlined, CheckCircleOutlined, DatabaseOutlined, DownloadOutlined, ExperimentOutlined, ExpandOutlined, FieldTimeOutlined, FileSearchOutlined, LineChartOutlined, PlusOutlined, ReloadOutlined, SearchOutlined, SettingOutlined, ShopOutlined, ToolOutlined, UploadOutlined, WarningOutlined } from '@/components/Icon/ant';
 import { Button, Card, Col, DatePicker, Descriptions, Drawer, Empty, Form, Input, InputNumber, Modal, Progress, Row, Select, Skeleton, Space, Statistic, Table, Tabs, Tag, Timeline, Tooltip, Typography, Upload, message } from 'antd';
@@ -272,6 +273,9 @@ function AppProgramPage({ programId: configuredProgramId }: { programId?: string
     };
   }, [baseProgram, programData, programId]);
   useShellPageTitle(program?.title);
+  const usesDynamicPage = hasConfiguredFormRuntime(programData) && program?.kind === 'business' && !hasRuntimeAnalyticsDesign(programData);
+  const usesDashboardPage = programId === 'production-overview' && !hasConfiguredFormRuntime(programData) && !hasRuntimeAnalyticsDesign(programData);
+  useReportWorkspaceReadiness(Boolean(!programLoading && program && programData && !usesDynamicPage && !usesDashboardPage));
 
   if (programData === undefined || programLoading) {
     return (
@@ -283,7 +287,7 @@ function AppProgramPage({ programId: configuredProgramId }: { programId?: string
 
   // Configured business forms share the same published-schema renderer across
   // workbench, menu, and direct links; never fall back to the old input widgets.
-  if(hasConfiguredFormRuntime(programData)&&program?.kind==='business'&&!hasRuntimeAnalyticsDesign(programData)){
+  if (usesDynamicPage) {
     return <DynamicPage formSlug={String(programData.form.id||programId)}/>;
   }
 

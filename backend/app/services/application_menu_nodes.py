@@ -234,7 +234,7 @@ async def _create_application_menu_node(application_id, body, db, user, *, defer
     return {"data": await _menu_node_payload(db, node)}
 
 
-async def _update_application_menu_node(application_id, node_id, body, db, user):
+async def _update_application_menu_node(application_id, node_id, body, db, user, *, defer_commit=False):
     from app.models.relational import ApplicationMenuNode, Form
 
     tenant_id = current_tenant_id(user)
@@ -277,7 +277,10 @@ async def _update_application_menu_node(application_id, node_id, body, db, user)
     await _sync_menu_node_entry_permissions(db, node)
     if node.form_id is not None:
         await _ensure_application_form_binding(db, application_id, node.form_id)
-    await db.commit()
+    if defer_commit:
+        await db.flush()
+    else:
+        await db.commit()
     await db.refresh(node)
     return {"data": await _menu_node_payload(db, node)}
 

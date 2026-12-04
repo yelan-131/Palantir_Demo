@@ -39,7 +39,7 @@ async def test_registry_details_return_the_original_bundled_document():
     result = await get_registry_skill_instructions(name, user=USER)
     assert result['data']['source_markdown'] == package.read_text(encoding='utf-8')
     assert result['data']['package_name'] == package.parent.name
-    assert result['data']['version'] == '1.1.0'
+    assert result['data']['version'] == '1.3.0'
     assert result['data']['instructions'] == skill_loader.read_registered_skill_instructions(name)
     custom = await get_registry_skill_instructions('tenant-defined-skill', user=USER)
     assert all(value is None for value in custom['data'].values())
@@ -111,9 +111,11 @@ def test_catalog_is_small_and_body_is_loaded_only_on_request():
     assert catalog and 'instructions' not in catalog[0]
     loaded = skill_loader.read_business_skill(skill_loader.FORM_SKILL, user=USER, settings=settings, context={})
     assert loaded['status'] == 'completed'
-    assert loaded['skill']['version'] == '1.1.0'
+    assert loaded['skill']['version'] == '1.3.0'
     assert len(loaded['skill']['digest']) == 64
     assert 'configure_fields' in loaded['skill']['instructions']
+    assert 'open_draft' in loaded['skill']['instructions']
+    assert 'add_field' in loaded['skill']['instructions']
     assert 'instructions' not in str(catalog)
 
 
@@ -160,7 +162,7 @@ async def test_disabled_skill_is_rechecked_and_read_is_not_write_authorization(m
     bridge = mod.PlatformBridge(USER, settings, {})
     result = await bridge.call_tool(mod.tool_alias(skill_loader.SKILL_TOOL), {'name': skill_loader.FORM_SKILL})
     assert result['status'] == 'completed' and bridge.calls == 1
-    assert bridge.loaded_skills[skill_loader.FORM_SKILL]['version'] == '1.1.0'
+    assert bridge.loaded_skills[skill_loader.FORM_SKILL]['version'] == '1.3.0'
     assert not bridge.pending
     monkeypatch.setattr(skill_loader, 'get_skill', lambda name: None)
     result = await bridge.call_tool(mod.tool_alias(skill_loader.SKILL_TOOL), {'name': skill_loader.FORM_SKILL})

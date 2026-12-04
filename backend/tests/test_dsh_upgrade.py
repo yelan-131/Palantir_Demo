@@ -165,7 +165,7 @@ async def test_legacy_tool_limit_does_not_block_discovery_or_execution(monkeypat
 
 
 @asynccontextmanager
-async def model_server(wait_event=None, entered=None, fail_first=False, setup=None):
+async def model_server(wait_event=None, entered=None, fail_first=False, setup=None, stream_deltas=None):
     calls = []
     app = FastAPI()
     @app.post('/v1/chat/completions')
@@ -175,8 +175,12 @@ async def model_server(wait_event=None, entered=None, fail_first=False, setup=No
             return JSONResponse({'error': {'message': 'temporary test outage'}}, status_code=503)
         if entered: entered.set()
         if wait_event: await wait_event.wait()
+        async def default_deltas():
+            yield {'role': 'assistant', 'content': 'summary OK'}, None
+            yield {}, 'stop'
+
         async def chunks():
-            for delta, finish in [({'role': 'assistant', 'content': 'summary OK'}, None), ({}, 'stop')]:
+            async for delta, finish in (stream_deltas() if stream_deltas else default_deltas()):
                 yield 'data: ' + json.dumps({'id': 'test', 'object': 'chat.completion.chunk', 'created': 0, 'model': body['model'], 'choices': [{'index': 0, 'delta': delta, 'finish_reason': finish}], 'usage': {'prompt_tokens': 900, 'completion_tokens': 3, 'total_tokens': 903}}) + '\n\n'
             yield 'data: [DONE]\n\n'
         return StreamingResponse(chunks(), media_type='text/event-stream')
@@ -215,6 +219,39 @@ async def test_provider_selection_reaches_real_sdk_wire(monkeypatch, tmp_path, p
         assert result.finish_reason == 'completed' and result.final_response == 'summary OK'
         assert len(calls) == 1
         assert calls[0]['model'] == 'configured-model' and calls[0]['max_tokens'] == 128
+
+
+@pytest.mark.asyncio
+async def test_real_sdk_streams_text_before_provider_finishes(monkeypatch, tmp_path):
+    from app.services.ai.harness_runtime import run_sdk
+    from app.services.ai.settings import merge_ai_settings
+
+    monkeypatch.setenv('AI_HARNESS_HOME', str(tmp_path))
+    received = asyncio.Event()
+    snapshots = []
+
+    async def stream_deltas():
+        yield {'role': 'assistant', 'content': '先'}, None
+        # Before emitting anything else, wait for the real SDK chunk to reach
+        # the platform sink. A durable assistant/message alone cannot pass.
+        await asyncio.wait_for(received.wait(), timeout=7)
+        yield {'content': '入'}, None
+        yield {}, 'stop'
+
+    async def sink(event, payload):
+        if event == 'harness.progress' and payload['phase'] == 'assistant/chunk':
+            snapshots.append(payload['text'])
+            received.set()
+
+    async with model_server(stream_deltas=stream_deltas) as (url, _):
+        data = merge_ai_settings({
+            'baseUrl': url, 'apiKey': 'local-test-key', 'provider': 'openai-compatible',
+            'chatModel': 'test-model', 'maxTokens': 128,
+        })
+        result = await run_sdk(data, USER, 'Reply using the provided chunks.', 'live-text-test', purpose='chat', event_sink=sink)
+    assert result.finish_reason == 'completed'
+    assert snapshots == ['先', '先入']
+    assert result.final_response == '先入'
 
 
 @pytest.mark.asyncio

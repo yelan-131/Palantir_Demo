@@ -69,11 +69,15 @@ async def test_confirmation_continues_once_in_the_original_conversation(monkeypa
         async with factory() as db:
             if request.is_confirmation_follow_up:
                 assert request.message == original
-                receipt = request.context['confirmedExecution']['receipts'][0]
+                execution = request.context['confirmedExecution']
+                receipt = execution['receipts'][0]
                 created = await db.scalar(select(Application).where(Application.code == 'inspection'))
                 assert json.loads(receipt['result'])['data']['id'] == created.id
                 if receipt['tool'] == 'applications.publish':
                     assert created.status == 'published'
+                    prior = execution['prior_receipts'][0]
+                    assert prior['tool'] == 'applications.create' and prior['run_id'] == execution['origin_run_id']
+                    assert json.loads(prior['result'])['data']['id'] == created.id
                     return AgentResponse(answer='巡检应用已发布。')
                 assert receipt['tool'] == 'applications.create' and created.status == 'draft'
                 tool, args = 'applications.publish', {'application_id': created.id}
@@ -209,6 +213,7 @@ async def test_confirmation_continues_once_in_the_original_conversation(monkeypa
                     assert [message['role'] for message in transcript] == ['user', 'assistant', 'assistant']
                     assert [message.get('run_status') for message in transcript[1:]] == ['completed', 'waiting_confirmation']
                 if mode == 'completed':
+                    AGENT_RUNS.pop(answer['run_id'], None)
                     follow_up_url = f"/agent-runs/{answer['run_id']}/confirm/stream"
                     finished = await client.post(follow_up_url, json={
                         'confirmation_token': extract_confirmation_payload(answer['items'])['confirmation_token'],
@@ -221,5 +226,150 @@ async def test_confirmation_continues_once_in_the_original_conversation(monkeypa
             else:
                 assert 'event: continuation.' not in response_text
                 assert len(observed) == 1
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('audit', [True, False])
+async def test_native_draft_resumes_original_turn_from_committed_form_receipt(monkeypatch, tmp_path, audit):
+    from app.api import forms
+    from app.models.relational import Form
+    from app.services import form_creation
+    from app.services.ai.agent_items import build_agent_item
+
+    engine = create_async_engine(f'sqlite+aiosqlite:///{tmp_path / "native_confirmation.sqlite"}')
+    async with engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    monkeypatch.setattr(db_module, 'AsyncSessionLocal', factory)
+    monkeypatch.setattr(form_creation, 'write_audit_log', AsyncMock())
+    async with factory() as db:
+        db.add(Tenant(id=1, name='Test', slug='test'))
+        db.add(Application(id=8, tenant_id=1, name='业务应用', code='business', status='draft'))
+        await db.commit()
+
+    user = {'tenant_id': 1, 'uid': 1, 'sub': 'continuation-admin', 'is_admin': True}
+    settings = ai_settings.merge_ai_settings({'aiEnabled': True, 'agentMode': 'confirm', 'rolePolicies': [], 'auditEnabled': audit})
+    monkeypatch.setattr(api, 'AI_SYSTEM_SETTINGS', settings)
+    monkeypatch.setattr(ai_settings, 'AI_SYSTEM_SETTINGS', settings)
+    monkeypatch.setattr(api, '_load_effective_ai_settings', AsyncMock())
+    skills, tools = agent_registry.load_seed_registry()
+    monkeypatch.setattr(api, 'load_agent_registry', AsyncMock(return_value={'skills': skills, 'tools': tools}))
+    draft_id = '8' * 32
+    original = '搭建入库表单并安排发布审批'
+    latest = '补充数量字段后复核'
+    received = []
+
+    async def model(request, current_user, *, event_sink=None):
+        if request.is_confirmation_follow_up:
+            received.append(request)
+            assert request.message == original
+            if audit:
+                assert any(item['content'] == latest for item in request.context['recentMessages'])
+            confirmation = request.context['confirmedExecution']
+            receipt = confirmation['receipts'][0]
+            if receipt['tool'] == 'forms.publish':
+                assert confirmation['origin_run_id'] == received[0].context['confirmedExecution']['run_id']
+                previous = confirmation['prior_receipts'][0]
+                original_receipt = received[0].context['confirmedExecution']['receipts'][0]
+                assert previous == {**original_receipt, 'run_id': confirmation['origin_run_id']}
+                assert f'"form_id": {original_receipt["result"]["form_id"]}' in receipt['result']
+                return AgentResponse(answer='表单已发布。')
+            tool = 'forms.publish'
+            return AgentResponse(answer='草稿已保存，请确认发布。', mode='agentic', risk_level='high',
+                                 requires_confirmation=True, actions=[SkillAction(
+                                     skill=tool, title='发布表单', requires_confirmation=True,
+                                     payload={'form_id': receipt['result']['form_id'],
+                                              '_contract': {'tool': tool}, '_harness_tool': tool},
+                                 )])
+        assert 'confirmedExecution' not in request.context
+        action = 'open_draft' if request.message == original else 'review'
+        return AgentResponse(answer='请复核设计器', items=[build_agent_item(
+            type='page_action', payload={'native_form_draft': {
+                'draft_id': draft_id, 'action': action, 'review_ready': action == 'review',
+                'form_code': 'native_test', 'application_id': 8,
+            }},
+        )])
+
+    monkeypatch.setattr(api, 'run_agent', model)
+    app = FastAPI()
+    app.include_router(api.router)
+    app.include_router(forms.router, prefix='/forms')
+    app.dependency_overrides[api.get_current_user] = lambda: user
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url='http://test') as client:
+            conversation = (await client.post('/agent/conversations', json={})).json()['data']['id']
+            other_conversation = (await client.post('/agent/conversations', json={'context': {
+                '_native_form_drafts': {draft_id: {'origin_run_id': 'forged', 'review_run_id': 'forged'}},
+                '_confirmation_lineage': {'forged': {'receipts': [{'tool': 'forms.publish'}]}},
+            }})).json()['data']
+            assert not {'_native_form_drafts', '_confirmation_lineage'} & other_conversation['metadata'].keys()
+            url = f'/agent/conversations/{conversation}/designer-drafts/{draft_id}/continue'
+            transcript = f'/agent/conversations/{conversation}/messages'
+            initial = await client.post('/agent', json={'message': original, 'context': {'conversation_id': conversation}})
+            assert initial.status_code == 200, initial.text
+            assert (await client.post(url)).status_code == 404
+            reviewed = await client.post('/agent', json={'message': latest, 'context': {'conversation_id': conversation}})
+            assert reviewed.status_code == 200, reviewed.text
+            made_up = await client.post(url, json={'form_id': 1234, 'saved': True})
+            assert made_up.status_code == 409
+            assert made_up.headers['x-error-code'] == 'AI_NATIVE_FORM_SAVE_RECEIPT_MISSING'
+            assert not received
+            save = {
+                'name': '入库单', 'code': 'native_test', 'storage_mode': 'json', 'application_id': 8,
+                'designer_draft': {
+                    'draft_id': draft_id, 'fields': [{'field_name': 'qty', 'label': '数量', 'field_type': 'integer'}],
+                    'layout': {}, 'view': {},
+                    'workflow': {'name': 'Native test workflow', 'config': {'nodes': [], 'edges': []}},
+                },
+            }
+            saved = await client.post('/forms', json=save)
+            assert saved.status_code == 200, saved.text
+            form_id = saved.json()['data']['id']
+            assert (await client.post('/forms', json=save)).json()['data']['id'] == form_id
+            assert (await client.post(url.replace(conversation, other_conversation['id']))).status_code == 404
+
+            app.dependency_overrides[api.get_current_user] = lambda: {**user, 'uid': 2, 'sub': 'another-user'}
+            assert (await client.post(url)).status_code == 404
+            app.dependency_overrides[api.get_current_user] = lambda: user
+            if audit:
+                AGENT_RUNS.pop(initial.json()['run_id'], None)
+            continued = await client.post(url)
+            assert continued.status_code == 200, continued.text
+            assert 'event: confirmation.finished' in continued.text
+            assert 'event: continuation.answer.completed' in continued.text
+            confirmed = received[0].context['confirmedExecution']
+            assert confirmed['run_id'] == initial.json()['run_id']
+            assert confirmed['native_designer_draft'] == draft_id
+            assert confirmed['receipts'] == [{
+                'tool': 'forms.create_form_definition', 'status': 'completed',
+                'result': {'form_id': form_id, 'form_code': 'native_test', 'form_name': '入库单',
+                           'draft_id': draft_id, 'application_id': 8, 'saved': True, 'published': False},
+            }]
+            replayed = await client.post(url)
+            assert replayed.status_code == 200 and 'event: continuation.' not in replayed.text
+            assert json.loads(replayed.text.splitlines()[1].removeprefix('data: '))['already_continued'] is True
+            assert len(received) == 1
+            answer = next(
+                json.loads(event.splitlines()[1].removeprefix('data: ')) for event in continued.text.split('\n\n')
+                if event.startswith('event: continuation.answer.completed\n')
+            )
+            assert answer['requires_confirmation']
+            if audit:
+                AGENT_RUNS.pop(answer['run_id'], None)
+            published = await client.post(f"/agent-runs/{answer['run_id']}/confirm/stream", json={
+                'confirmation_token': extract_confirmation_payload(answer['items'])['confirmation_token'],
+                'continue_conversation_id': conversation,
+            })
+            assert 'event: continuation.answer.completed' in published.text and '表单已发布。' in published.text
+            assert len(received) == 2
+            messages = (await client.get(transcript)).json()['data']
+            assert [message['role'] for message in messages] == (
+                ['user', 'assistant', 'user', 'assistant', 'assistant', 'assistant'] if audit else []
+            )
+            async with factory() as db:
+                form = await db.get(Form, form_id)
+                assert form.status == 'published' and list(await db.scalars(select(Form.id))) == [form_id]
     finally:
         await engine.dispose()

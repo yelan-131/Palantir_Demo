@@ -205,6 +205,112 @@ def test_new_draft_rejects_invalid_definition(draft):
         PageControlRequest.model_validate({'action': 'draft_new', 'draft': draft})
 
 
+@pytest.mark.parametrize('payload', [
+    {'action': 'open_draft', 'draft': DRAFT},
+    {'action': 'open_draft', 'draft': {'name': '草稿', 'code': 'demo', 'fields': []}},
+    {'action': 'open_draft', 'draft': {'name': '草稿', 'code': 'demo'}, 'draft_id': 'a' * 32},
+    {'action': 'draft_new', 'draft': {'name': '草稿', 'code': 'demo'}},
+    {'action': 'review', 'form_id': 1},
+])
+def test_empty_draft_and_legacy_draft_require_distinct_parameters(payload):
+    with pytest.raises(ValidationError):
+        PageControlRequest.model_validate(payload)
+
+
+@pytest.mark.asyncio
+async def test_empty_draft_and_field_calls_wait_for_individual_receipts(monkeypatch):
+    from app.services.ai import page_controls as mod
+    from app.services.ai.harness_runtime import PlatformBridge
+
+    db = AsyncMock()
+    db.scalar.return_value = None
+    db.get.return_value = SimpleNamespace(tenant_id=1, id=8, name='测试应用')
+    manager = AsyncMock()
+    manager.__aenter__.return_value = db
+    monkeypatch.setattr(mod, 'db_session', lambda: manager)
+    monkeypatch.setattr(mod, 'decide_ai_permission', lambda *args, **kwargs: SimpleNamespace(allowed=True))
+    bridge = PlatformBridge(user={'tenant_id': 1, 'sub': 'admin', 'is_admin': True}, settings={}, context={})
+    commands = asyncio.Queue()
+
+    async def sink(event, command):
+        if event == 'ui.action':
+            commands.put_nowait(command)
+
+    async def issue(action, arguments):
+        task = asyncio.create_task(mod.call_page_control(bridge, {'action': action, **arguments}))
+        command = await asyncio.wait_for(commands.get(), timeout=1)
+        assert command['action'] == action and not task.done()
+        return task, command
+
+    bridge.event_sink = sink
+    open_task, open_command = await issue('open_draft', {'draft': {'name': DRAFT['name'], 'code': DRAFT['code'], 'application_id': 8}})
+    assert open_command['form_id'] == 0
+    assert open_command['draft']['fields'] == []
+    assert open_command['draft']['application_name'] == '测试应用'
+    assert not bridge.context.get('designerContext')
+    draft_id = open_command['draft_id']
+    state = {'draft_id': draft_id, 'ready': True, 'fields': [], 'review_ready': False}
+    bridge.page_actions[open_command['id']].set_result({'ok': True, 'state': state})
+    opened = mod.page_control_model_result(await open_task)
+    assert opened['status'] == 'completed'
+    assert opened['result'] == {**state, 'application_id': 8, 'application_name': '测试应用', 'field_count': 0}
+    assert bridge.context['designerContext']['fields'] == []
+    assert bridge.configuration_outcome['status'] == 'ui_page'
+    assert bridge.items[-1]['payload']['native_form_draft'] == {
+        'draft_id': draft_id, 'action': 'open_draft', 'form_code': DRAFT['code'],
+        'application_id': 8, 'review_ready': False,
+    }
+    assert (await mod.call_page_control(bridge, {'action': 'review', 'draft_id': draft_id}))['status'] == 'validation_failed'
+
+    fields = []
+    for new_field in reversed(DRAFT['fields']):
+        add_task, add_command = await issue('add_field', {'draft_id': draft_id, 'new_field': new_field})
+        assert add_command['draft_id'] == draft_id and add_command['field']['field_name'] == new_field['field_name']
+        assert bridge.context['designerContext']['fields'] == fields
+        fields = [*fields, new_field]
+        state = {**state, 'fields': fields, 'selected_field': new_field['field_name']}
+        bridge.page_actions[add_command['id']].set_result({'ok': True, 'state': state})
+        added = mod.page_control_model_result(await add_task)
+        assert added['status'] == 'completed'
+        assert added['result'] == {**state, 'field_count': len(fields)}
+        assert bridge.configuration_outcome['status'] == 'ui_page'
+        assert commands.empty()
+
+    review_task, review_command = await issue('review', {'draft_id': draft_id})
+    bridge.page_actions[review_command['id']].set_result({'ok': True, 'state': {**state, 'review_ready': True}})
+    assert (await review_task)['status'] == 'completed'
+    assert bridge.configuration_outcome['status'] == 'ui_draft'
+    assert bridge.context['designerContext']['review_ready'] is True
+    assert bridge.items[-1]['payload']['native_form_draft'] == {
+        'draft_id': draft_id, 'action': 'review', 'review_ready': True,
+    }
+    assert commands.empty() and not bridge.page_actions
+    db.commit.assert_not_awaited()
+    db.add.assert_not_called()
+
+
+@pytest.mark.parametrize('action, overrides', [
+    ('open_draft', {'ready': False}),
+    ('open_draft', {'draft_id': 'b' * 32}),
+    ('open_draft', {'fields': DRAFT['fields']}),
+    ('open_draft', {'review_ready': True}),
+    ('add_field', {'draft_id': 'b' * 32}),
+    ('add_field', {'fields': []}),
+    ('add_field', {'selected_field': 'other'}),
+])
+def test_draft_receipts_require_the_requested_browser_state(action, overrides):
+    from app.services.ai.page_controls import _validate_page_receipt
+
+    field = DRAFT['fields'][0]
+    command = {'type': 'form_designer', 'action': action, 'draft_id': 'a' * 32, 'form_id': 0, 'field': field}
+    state = {'ready': True, 'draft_id': 'a' * 32, 'fields': [], 'review_ready': False}
+    if action == 'add_field':
+        state.update(fields=[field], selected_field=field['field_name'])
+    invalid = _validate_page_receipt(command, {'ok': True, 'state': {**state, **overrides}})
+    assert invalid['ok'] is False
+    assert '设计器未确认' in invalid['error']
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize('existing', [False, True])
 async def test_new_draft_checks_collision_and_never_creates_database_rows(monkeypatch, existing):
@@ -294,7 +400,10 @@ async def test_append_field_uses_current_draft_and_keeps_prior_fields(monkeypatc
             assert action['field']['field_name'] == 'return_date'
         else:
             assert action['action'] == 'review'
-        bridge.page_actions[action['id']].set_result({'ok': True, 'state': {'fields': DRAFT['fields'] + [new_field]}})
+        bridge.page_actions[action['id']].set_result({'ok': True, 'state': {
+            'draft_id': action['draft_id'], 'fields': DRAFT['fields'] + [new_field],
+            'selected_field': new_field['field_name'], 'review_ready': action['action'] == 'review',
+        }})
     bridge.event_sink = AsyncMock(side_effect=sink)
     result = await mod.call_page_control(bridge, {'action': 'add_field', 'draft_id': 'a' * 32, 'new_field': new_field})
     assert result['status'] == 'completed'
@@ -344,7 +453,11 @@ async def test_rich_plan_drives_native_steps_and_reviews_only_after_success(monk
             assert action['field'].get('min') is not None or 'min' not in action['field']
             fields.append(action['field'])
         bridge.page_actions[action['id']].set_result({'ok': action['action'] != fail_step,
-            'error': '页面执行失败' if action['action'] == fail_step else None, 'state': {'fields': fields}})
+            'error': '页面执行失败' if action['action'] == fail_step else None, 'state': {
+                'draft_id': action['draft_id'], 'fields': list(fields),
+                'selected_field': (action.get('field') or {}).get('field_name'),
+                'review_ready': action['action'] == 'review',
+            }})
     bridge.event_sink = sink
     result = await mod.call_page_control(bridge, {'action': 'configure_fields', 'draft_id': 'a' * 32, 'changes': changes})
     assert result['status'] == ('blocked' if fail_step else 'completed')
@@ -414,6 +527,11 @@ async def test_layout_batch_dispatches_once_and_requires_browser_receipt(
         assert page_action['item_id'] == received[0]['id']
         assert page_action['payload']['form_layout_review'] == {'form_id': 7, 'operation_count': 2}
         assert '确认保存草稿' in result['message']
+    elif new_form:
+        assert page_action['payload']['native_form_draft'] == {
+            'draft_id': received[0]['draft_id'], 'action': 'draft_new', 'form_code': DRAFT['code'],
+            'application_id': None, 'review_ready': True,
+        }
     else:
         assert not page_action['payload']
         assert '确认保存草稿' not in result['message']

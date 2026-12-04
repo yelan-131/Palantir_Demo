@@ -174,7 +174,9 @@ Authorization: Bearer <token>
 | `PUT` | `/admin/users/{user_id}/security` | 管理员 | `admin.update_user_security` |
 | `GET` | `/admin/users/{user_id}/sessions` | 管理员 | `admin.list_user_sessions` |
 
-### `ai`（43）
+### `ai`（42）
+
+`POST /ai/agent/stream` 接收 `AgentRequest` JSON。有附件时使用 `multipart/form-data`，`request` 字段传同一 JSON 字符串，`files` 字段可重复，用于传原文件。附件读取仍需通过 AI 问答权限校验。
 
 | 方法 | 路径 | 访问要求 | 处理函数 |
 | --- | --- | --- | --- |
@@ -190,9 +192,9 @@ Authorization: Bearer <token>
 | `POST` | `/ai/agent-runs/{run_id}/configuration-review` | 登录 | `ai_assistant.edit_ai_configuration_review` |
 | `POST` | `/ai/agent-runs/{run_id}/confirm` | 登录 | `ai_assistant.confirm_ai_agent_run` |
 | `POST` | `/ai/agent-runs/{run_id}/confirm/stream` | 登录 | `ai_assistant.confirm_ai_agent_run_stream` |
+| `POST` | `/ai/agent/conversations/{conversation_id}/designer-drafts/{draft_id}/continue` | 登录 | `ai_assistant.continue_saved_native_form_draft` |
 | `POST` | `/ai/agent-runs/{run_id}/record-review` | 登录 | `ai_assistant.get_ai_record_review` |
 | `POST` | `/ai/agent-runs/{run_id}/record-review/revise` | 登录 | `ai_assistant.revise_ai_record_review` |
-| `POST` | `/ai/agent/attachment-preview` | 登录 | `ai_assistant.preview_agent_attachment` |
 | `GET` | `/ai/agent/conversations` | 登录 | `ai_assistant.list_agent_conversations` |
 | `POST` | `/ai/agent/conversations` | 登录 | `ai_assistant.create_agent_conversation` |
 | `PATCH` | `/ai/agent/conversations/{conversation_id}` | 登录 | `ai_assistant.update_agent_conversation` |

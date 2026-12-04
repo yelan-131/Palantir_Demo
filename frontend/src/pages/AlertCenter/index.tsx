@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { isAxiosError } from 'axios';
 import { Alert, Button, DatePicker, Descriptions, Drawer, Empty, Form, Input, Modal, Select, Space, Spin, Statistic, Table, Tag, Timeline, Typography, message } from 'antd';
 import { PlusOutlined, ReloadOutlined } from '@/components/Icon/ant';
+import { useReportWorkspaceReadiness } from '@/components/AiChatWidget/workspaceReadiness';
 import { adminListUsers } from '../../services/api';
 import { actOnAlert, alertError, createAlert, getAlert, listAlerts, type AlertAction, type AlertList, type AlertRecord, type AlertStatus } from '../../services/alerts';
 import { useAuthStore } from '../../stores/authStore';
@@ -45,6 +46,7 @@ export default function AlertCenter({recordId, createOnly=false, readOnly=false,
   const [actionForm] = Form.useForm();
   const listRequest = useRef(0);
   const detailRequest = useRef(0);
+  useReportWorkspaceReadiness(Boolean(!embedded && !loading && data && !loadError));
 
   useEffect(() => {
     if (embedded) return;

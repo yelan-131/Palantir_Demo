@@ -43,7 +43,8 @@ export interface PageAction {
   id: string;
   type: 'form_designer';
   form_id: number;
-  action: 'draft_new' | 'add_field' | 'review' | 'confirm_draft' | 'confirm_layout_draft' | 'open' | 'select_field' | 'set_field_properties' | 'preview' | 'inspect_layout' | 'configure_layout';
+  action: 'draft_new' | 'open_draft' | 'add_field' | 'review' | 'confirm_draft' | 'confirm_layout_draft' | 'open' | 'select_field' | 'set_field_properties' | 'preview' | 'inspect_layout' | 'configure_layout';
+  conversationId?: string;
   draft_id?: string;
   draft?: NewFormDraft;
   field?: NewFormDraft['fields'][number];
@@ -59,12 +60,17 @@ export type ApplicationNavigationAction = { id: string; type: 'application_navig
   { action: 'open_application'; application: string } | { action: 'open_page'; page: string; application?: string }
 );
 export type ApplicationNavigationTarget = { application_id: number; application_name: string; page_name?: string };
+export type WorkspaceReadiness = { navigationId: string; route: string; component_page?: { code: string; title: string } };
 export type BrowserPageAction = PageAction | ComponentPageAction | ApplicationNavigationAction;
 export type ComponentPageController = (action: ComponentPageAction) => Promise<Record<string, unknown>>;
 
-export function AiPageActionRouter({ onOpenWorkspaceTarget, applicationReady }: {
+function isDraftRoute(location: { pathname: string; search: string }, draftId: string) {
+  return location.pathname === newBusinessFormDesignPath && new URLSearchParams(location.search).get('draft') === draftId;
+}
+
+export function AiPageActionRouter({ onOpenWorkspaceTarget, workspaceReadiness }: {
   onOpenWorkspaceTarget: (action: ApplicationNavigationAction, active: () => boolean) => Promise<ApplicationNavigationTarget>;
-  applicationReady: boolean;
+  workspaceReadiness?: WorkspaceReadiness;
 }) {
   const { pageActions, finishPageAction, getPageController, getComponentPageController, controllerVersion } = useAiWorkbench();
   const navigate = useNavigate(), location = useLocation();
@@ -82,7 +88,7 @@ export function AiPageActionRouter({ onOpenWorkspaceTarget, applicationReady }: 
       if (activeAction.current === action.id) {
         activeAction.current = undefined;
         const atDesigner = action.type === 'form_designer' && (action.draft_id
-          ? currentLocation.current.pathname === newBusinessFormDesignPath
+          ? isDraftRoute(currentLocation.current, action.draft_id)
           : `${currentLocation.current.pathname}${currentLocation.current.search}` === businessDataDesignPath(action.form_id, 'form'));
         const error = action.type === 'application_navigation'
           ? '工作台切换未完成，请检查当前页面是否有未保存的修改。'
@@ -116,9 +122,11 @@ export function AiPageActionRouter({ onOpenWorkspaceTarget, applicationReady }: 
     if (action.type === 'application_navigation') {
       if (navigationTarget?.id === action.id
         && location.state?.aiNavigationId === action.id
-        && location.state?.applicationId === navigationTarget.target.application_id && applicationReady) {
+        && location.state?.applicationId === navigationTarget.target.application_id
+        && workspaceReadiness?.navigationId === action.id) {
         running.current.add(action.id);
-        void execute(async () => ({ ...navigationTarget.target }));
+        void execute(async () => ({ ...navigationTarget.target, ready: true, route: workspaceReadiness.route,
+          ...(workspaceReadiness.component_page && { component_page: workspaceReadiness.component_page }) }));
       } else if (!navigating.current.has(action.id)) {
         navigating.current.add(action.id);
         const active = () => activeAction.current === action.id;
@@ -141,17 +149,24 @@ export function AiPageActionRouter({ onOpenWorkspaceTarget, applicationReady }: 
       });
       return;
     }
-    if (action.action === 'draft_new' && (location.pathname !== newBusinessFormDesignPath || new URLSearchParams(location.search).get('draft') !== action.draft_id)) {
-      // Navigation may suspend while the native designer chunk loads. Repeating
-      // it can run into the new editor's own unsaved-change blocker.
-      if (!navigating.current.has(action.id)) {
-        navigating.current.add(action.id);
-        const search = new URLSearchParams({ draft: action.draft_id || '' });
-        navigate(`${newBusinessFormDesignPath}?${search}`, { state: { aiFormDraft: { ...action.draft, fields: [], id: action.draft_id } } });
+    const draftId = action.draft_id;
+    if (draftId && !isDraftRoute(location, draftId)) {
+      if (action.action === 'draft_new' || action.action === 'open_draft') {
+        // Navigation can suspend while the designer loads. Repeating it can trigger its unsaved-change blocker.
+        if (!navigating.current.has(action.id)) {
+          navigating.current.add(action.id);
+          const search = new URLSearchParams({ draft: draftId });
+          navigate(`${newBusinessFormDesignPath}?${search}`, { state: {
+            aiFormDraft: { ...action.draft, fields: [], id: draftId, conversationId: action.conversationId },
+          } });
+        }
+      } else {
+        running.current.add(action.id);
+        void execute(async () => { throw new Error('目标草稿已关闭或已切换，请打开目标草稿后重试。'); });
       }
       return;
     }
-    const controller = getPageController(action.form_id);
+    const controller = getPageController(action.form_id, draftId);
     if (!controller) {
       if (!action.draft_id && !navigating.current.has(action.id)) {
         navigating.current.add(action.id);
@@ -160,8 +175,16 @@ export function AiPageActionRouter({ onOpenWorkspaceTarget, applicationReady }: 
       return;
     }
     running.current.add(action.id);
-    void execute(() => controller(action));
-  }, [action, location, navigationTarget, applicationReady, onOpenWorkspaceTarget, controllerVersion,
+    void execute(async () => {
+      const state = await controller(action);
+      const activeLocation = currentLocation.current;
+      if (draftId && !isDraftRoute(activeLocation, draftId)) throw new Error('设计器操作期间已离开目标草稿。');
+      if (action.action === 'open_draft' || action.action === 'draft_new') {
+        return { ...state, route: activeLocation.pathname + activeLocation.search + activeLocation.hash };
+      }
+      return state;
+    });
+  }, [action, location, navigationTarget, workspaceReadiness, onOpenWorkspaceTarget, controllerVersion,
     getPageController, getComponentPageController, finishPageAction, navigate]);
   return null;
 }

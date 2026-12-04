@@ -236,3 +236,92 @@ async def test_official_harness_calls_platform_tools_and_waits_for_confirmation(
         mod.BRIDGES.pop(token, None)
         server.should_exit = True
         await task
+
+
+@pytest.mark.asyncio
+async def test_harness_reads_large_fourth_attachment_through_run_owned_tool(monkeypatch, tmp_path):
+    from app.api.ai_harness import router
+    from app.services.ai import agent_registry
+    from app.services.ai import harness_runtime as mod
+    from app.services.ai.chat_attachments import ChatAttachment
+    from app.services.ai.schemas import AgentRequest
+
+    user = {'tenant_id': 1, 'sub': 'attachment-test', 'is_admin': True, 'roles': ['admin']}
+    settings = mod.settings_snapshot()
+    settings.update({
+        'aiEnabled': True, 'qaEnabled': True, 'apiKey': 'local-test-key',
+        'chatModel': 'test-model', 'reasoningModel': 'test-model', 'retryCount': 0,
+    })
+    settings['rolePolicies'] = []
+    monkeypatch.setenv('AI_HARNESS_HOME', str(tmp_path))
+    monkeypatch.setenv('AI_HARNESS_NATIVE_SKILLS', 'false')
+    monkeypatch.setattr(mod, 'settings_snapshot', lambda: settings)
+    monkeypatch.setattr(mod, 'load_persisted_ai_settings', AsyncMock())
+    monkeypatch.setattr(agent_registry, 'load_agent_registry', AsyncMock(return_value=dict(
+        zip(('skills', 'tools'), agent_registry.load_seed_registry())
+    )))
+
+    prefix = b'x' * (768 * 1024 + 4096)
+    marker = 'TEST-ONLY-END-OF-ATTACHMENT'
+    attachments = []
+    for i in range(4):
+        path = tmp_path / f"attachment-{i + 1}.txt"
+        path.write_bytes(prefix + marker.encode() if i == 3 else b'placeholder')
+        attachments.append(ChatAttachment(name=path.name, path=path, content_type='text/plain'))
+    body = AgentRequest(message='Read the verification code near the end of the fourth attachment.')
+    body.set_attachment_files(tuple(attachments))
+    # JSON payloads cannot inject local file pointers or register the tool.
+    assert 'attachment_files' not in body.model_dump()
+    assert not AgentRequest(message=body.message, attachment_files=[str(path)]).attachment_files
+
+    app = FastAPI()
+    app.include_router(router, prefix='/api/v1/ai')
+    calls = []
+
+    @app.post('/v1/chat/completions')
+    async def model(request: Request):
+        payload = await request.json()
+        calls.append(payload)
+        if len(calls) == 1:
+            name = next(
+                tool['function']['name'] for tool in payload['tools']
+                if mod.tool_alias(mod.READ_ATTACHMENT_TOOL) in tool['function']['name']
+            )
+            arguments = json.dumps({'file': 4, 'offset': len(prefix)})
+            delta = {'role': 'assistant', 'tool_calls': [{'index': 0, 'id': 'read-file',
+                     'type': 'function', 'function': {'name': name, 'arguments': arguments}}]}
+            finish = 'tool_calls'
+        else:
+            content = ' '.join(str(message.get('content')) for message in payload['messages'] if message['role'] == 'tool')
+            delta = {'role': 'assistant', 'content': marker if marker in content else 'missing attachment content'}
+            finish = 'stop'
+
+        async def stream():
+            for choice in ({'delta': delta, 'finish_reason': None}, {'delta': {}, 'finish_reason': finish}):
+                payload = {'id': 'attachment-test', 'object': 'chat.completion.chunk', 'created': 0,
+                           'model': 'test-model', 'choices': [{'index': 0, **choice}]}
+                yield f'data: {json.dumps(payload)}\n\n'
+            yield 'data: [DONE]\n\n'
+        return StreamingResponse(stream(), media_type='text/event-stream')
+
+    sock = socket.socket()
+    sock.bind(('127.0.0.1', 0))
+    port = sock.getsockname()[1]
+    monkeypatch.setenv('AI_HARNESS_BRIDGE_URL', f'http://127.0.0.1:{port}/api/v1/ai/harness/mcp')
+    settings['baseUrl'] = f'http://127.0.0.1:{port}/v1'
+    server = uvicorn.Server(uvicorn.Config(app, log_level='error', lifespan='off'))
+    task = asyncio.create_task(server.serve(sockets=[sock]))
+    try:
+        for _ in range(100):
+            if server.started:
+                break
+            await asyncio.sleep(.02)
+        result = await mod.harness_runtime.run(body, user=user)
+        assert result.answer == marker
+        assert len(calls) == 2
+        assert 'attachment-4.txt' in str(calls[0]['messages'])
+        assert str(tmp_path) not in str(calls[0]['messages'])
+        assert marker not in str(calls[0]['messages'])
+    finally:
+        server.should_exit = True
+        await task

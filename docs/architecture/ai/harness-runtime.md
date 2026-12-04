@@ -1,6 +1,6 @@
 # DeepSeek Harness 运行时
 
-更新日期：2026-12-01（请求入口、对象关系查询与技能投放核对至 0.3.27 草稿）
+更新日期：2026-12-04（补充 0.3.28 草稿的页面回执与确认续接）
 
 本文说明 AI 运行时如何使用 DeepSeek Harness SDK：依赖与补丁、一次运行的处理过程、请求级 MCP 桥与工具按需加载、技能投放、模型配置与参数推导、会话与运行记录的存储，以及部署约束。
 能力分类与入口见 [AI 能力概览](README.md)；工具、技能、权限与确认的规则见 [AI 技能与工具契约](skill-contract.md)，本文不重复。
@@ -41,7 +41,7 @@
 2. 再次检查角色 AI 策略是否允许 `qa`。对能直接识别的对象关系查询和工作台导航，运行时在模型凭据检查前尝试相应工具，仍按工具权限处理。需要启动模型的请求缺少 API Key 或模型名为 `local-disabled` 时，返回凭据配置提示。
 3. 读取当前租户的技能与工具注册表，本次运行全程使用这份注册表。
 4. 生成会话标识：逻辑会话 ID 为 `mf-` 加上 `sha256(租户:用户:会话ID)`；没有会话 ID 时用随机值。每次调用 SDK 时再生成新的物理会话 ID（逻辑 ID 的哈希加随机 UUID），所以 Harness 内部不跨轮保留会话，历史消息由平台在上下文中提供。
-5. 表单挂载菜单的快捷路径：如果上下文带有 `formMenuDelivery`（浮窗在表单草稿保存后发送），直接调用 `forms.publish_to_menu` 的准备逻辑生成确认卡片并返回，不调用模型。
+5. 确认续接：写入成功后，平台把本次完成的回执放入 `confirmedExecution.receipts`，保留原始运行标识与先前阶段的必要回执，再交给同一会话的 DSH 处理原请求。先前回执来自平台已完成的确认记录。
 6. 生成桥接令牌并登记请求级 MCP 桥（见第 4 节）。
 7. 运行时读取 `.agent/agent.md` 中的 “System Prompt”，文件不存在时使用 `services/ai/assets/agent.md`。追加平台时间、时区、确认协议和工具使用规则。关闭原生技能时加上技能定义与 `platform.skills.read` 的目录。涉及表单时，提示词要求[先确定应用范围](skill-contract.md#45-在应用范围内查找表单)。
 8. 检查输入预算：系统提示词、工具定义和用户消息按 UTF-8 字节数的一半估算 Token（`context_builder.estimate_tokens`），从本轮输入预算中扣除，再预留 256。剩余不足 32 时直接报错，请用户缩短请求或请管理员检查预算和开放的工具。剩余部分用于平台上下文，由 `fit_context_to_budget` 裁剪，优先保留配置草稿和待确认状态，先裁历史消息和证据。
@@ -102,9 +102,21 @@ MCP 中的工具名是别名：逻辑名中的点换成下划线，再加上逻�
 2. 只读工具且不需要确认：经 `tool_execution_envelope.execute_tool` 执行（权限复核、钩子、超时、审计步骤），超时取 `toolTimeoutSeconds`；结果按设置遮蔽敏感信息后返回给模型。`knowledge.search` 的结果同时记为本轮证据。
 3. 非只读工具或判定为需要确认：不执行，按契约生成待确认动作，返回 `waiting_confirmation`。准备阶段的校验与快照见[契约第 8 节](skill-contract.md#8-写操作与确认)。
 
-### 4.3 页面联动的回执通道
+### 4.3 对话附件
 
-`ui.form_designer` 和 `ui.component_page.*` 操作浏览器草稿。表单联动开始前，后端可查库核对表单编码、已有字段、目标应用和菜单。后端通过流式响应发送 `ui.action`，浮窗交由页面控制器执行，再调用 `POST /ai/page-actions/{action_id}/result` 回传结果。回执绑定发起运行的用户和租户。后端最多等待 20 秒，超时会发送 `ui.action.cancel`。表单联动会检查回执中的目标和修改结果，向模型返回精简摘要。
+前端将原文件随消息提交给 `POST /api/v1/ai/agent/stream`。后端为本轮保留临时文件，只有本轮 Harness MCP 桥可通过 `platform.attachments.read` 按附件编号和续读位置调用。PDF 按页、Excel 按工作表读取，Word 和文本按位置续读。每次返回一段内容和下一次的读取位置。响应结束后释放原文件。
+
+### 4.4 页面联动的回执通道
+
+`ui.open_application` 和 `ui.open_page` 切换工作台视角。`ui.form_designer` 和 `ui.component_page.*` 操作浏览器草稿。后端通过流式响应发送 `ui.action`，浮窗交由页面控制器执行，再调用 `POST /ai/page-actions/{action_id}/result` 回传结果。回执绑定发起运行的用户和租户。后端最多等待 20 秒，超时会发送 `ui.action.cancel`。
+
+导航由实际目标页面完成初始化后回执，包含应用、实际路由和就绪状态。后端据此刷新本轮调用的页面上下文，模型可在同一轮重新发现当前页面的工具。
+
+表单联动可查库核对表单编码、已有字段和目标应用。设计器完成空画布渲染后，`open_draft` 返回实际路由、草稿 ID 和空字段列表。`add_field` 每次添加并选中一个字段，回执包含当前画布字段和选中字段，默认保持编辑状态。模型依据当前状态和表单技能决定调用哪些操作，可按需调用 `review` 打开复核。保存需要用户确认。
+
+设计器确认保存后，浮窗调用 `POST /ai/agent/conversations/{conversation_id}/designer-drafts/{draft_id}/continue`。后端核对原会话、已复核草稿和数据库保存回执，使用实存表单 ID 及原请求启动续接。后续工具仍由 DSH 选择，后续需要确认的操作继续生成独立确认卡。续接连接中断可按原草稿恢复。关闭会话审计时，草稿与原请求的关联由当前进程的运行缓存保留。
+
+原生表单草稿确认后，设计器通过表单创建接口保存草稿。平台从已提交的表单读取持久化回执，与当前会话记录的草稿和用户核对。通过后在同一会话内把实际表单 ID 交给 DSH，模型依据原请求选择后续工具。续接只追加助手消息。发布、挂菜单等新的写入继续走对应确认。
 
 ## 5. 技能投放
 
@@ -192,7 +204,7 @@ AI 设置保存在 `system_settings` 表的 `ai.system` 键下，所有租户共
 
 `POST /ai/agent/stream` 以服务端事件返回执行过程：开始时发送 `run.accepted` 和一条 `assistant.note`；运行中发送 `item.created`、`item.updated`（执行步骤）、`harness.progress`（Harness 进度）、`ui.action`、`ui.action.cancel`（页面联动）；结束时发送 `answer.completed`（完整结果，包括持久化后的运行 ID），再发送 `run.completed` 或 `run.failed`。空闲 15 秒发送一次保活注释。
 
-`harness.progress` 只转发根会话的阶段事件（轮次、步骤、压缩的开始与结束）、助手文本、Token 用量、重试信息和结束原因，不转发提示词和推理内容，也不是逐字流式输出：助手文本在一条消息生成完后整体发送。浏览器断开连接时，后端取消运行并关闭 SDK 进程。
+`harness.progress` 转发根会话的阶段事件、助手文本、Token 用量、重试信息和结束原因。`harness-text-stream.patch.yml` 将 DSH 的原生文本片段接入 SDK 通道，后端以 `assistant/chunk` 返回当前文本快照，前端收到即显示。`assistant/message` 同步该阶段的完整文本，`answer.completed` 返回完整结果。确认后的续答沿用同一协议，事件名加上 `continuation.` 前缀。浏览器断开连接时，后端取消运行并关闭 SDK 进程。
 
 确认接口 `POST /ai/agent-runs/{run_id}/confirm/stream` 发送 `run.accepted`、`pre.confirmation`、`assistant.note`、`post.confirmation`，最后是 `run.completed`、`run.failed` 或 `run.cancelled`。确认后的写入在独立任务中执行，浏览器断开不会中断已开始的写入。
 

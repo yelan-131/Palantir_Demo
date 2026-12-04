@@ -12,8 +12,14 @@ const names = ['mapServerMessage', 'mapAgentActions', 'getConfirmationItemPayloa
   'getCompletedToolResults', 'pickExecutionResult', 'getStoredExecutionResult', 'findActiveSession'];
 const functions = ast.statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name?.text))
   .map(node => node.getText(ast)).join('\n');
+const presentation = { exports: {}, require: () => ({ getToolHelp: () => undefined }) };
+const presentationSource = fs.readFileSync(path.join(__dirname, '../src/components/AiChatWidget/tracePresentation.ts'), 'utf8');
+vm.runInNewContext(ts.transpileModule(presentationSource, {
+  compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS },
+}).outputText, presentation);
 const context = {
-  mapAgentSteps: () => [], mapTraceFromItems: () => [], formatServerTime: () => '',
+  mapAgentSteps: () => [], mapTraceFromItems: items => items.flatMap(item => item.traceInput || []), formatServerTime: () => '',
+  reconcileConfirmationTrace: presentation.exports.reconcileConfirmationTrace,
   getContextSources: () => ({}), getRelationshipQuery: () => undefined,
 };
 vm.createContext(context);
@@ -103,6 +109,23 @@ test('reloading a completed batch restores its saved form link from the executio
   assert.equal(restored.executionResult.title, '表单草稿已保存');
   assert.equal(restored.executionResult.href, '/form-settings/17?tab=form&legacy=1');
   assert.equal(restored.confirmationPayload, undefined);
+});
+
+test('reopening a confirmation keeps only its original page steps and applies the saved outcomes', () => {
+  const saved = message('failed');
+  const tool = 'pages.create';
+  const prepared = [1, 2, 3].map(index => ({ type: 'tool_result', tool, traceInput: {
+    id: 'prepare-' + index, kind: 'result', tool, content: tool, status: 'waiting_confirmation',
+  } }));
+  saved.items.unshift(...prepared);
+  saved.items.push({ type: 'tool_result', tool, traceInput: { id: 'execution-2', kind: 'result', tool } });
+  saved.items.push({ type: 'tool_result', execution_snapshot: true, payload: { tool_results: [
+    { tool, status: 'rolled_back' }, { tool, status: 'failed', error: 'write failed' }, { tool, status: 'skipped' },
+  ] } });
+
+  const restored = context.mapServerMessage(saved);
+  assert.deepEqual(Array.from(restored.trace, row => row.id), ['prepare-1', 'prepare-2', 'prepare-3']);
+  assert.deepEqual(Array.from(restored.trace, row => row.status), ['rolled_back', 'failed', 'skipped']);
 });
 
 test('history restores a durable record receipt and leaves ordinary replies without a receipt', () => {

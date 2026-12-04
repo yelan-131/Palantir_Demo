@@ -26,6 +26,25 @@ test('AI navigation resolves a visible application name or code and reports ambi
   assert.equal(find('未授权应用'), undefined);
 });
 
+test('AI navigation needs a readiness report from the current route instance', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../src/components/AiChatWidget/workspaceReadiness.ts'), 'utf8');
+  const readinessContext = { exports: {}, require: specifier => specifier === 'react' ? { createContext: () => ({}) } : {} };
+  vm.runInNewContext(ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+  }).outputText, readinessContext);
+  const { getWorkspaceReadiness } = readinessContext.exports;
+  const location = { key: 'target-history-entry', pathname: '/pages/customer', search: '?view=list', hash: '#content', state: { aiNavigationId: 'step-1' } };
+  const report = { locationKey: location.key, navigationId: 'step-1', route: '/pages/customer?view=list#content', component_page: { code: 'customer', title: '客户' } };
+
+  assert.equal(getWorkspaceReadiness(location), undefined);
+  assert.equal(getWorkspaceReadiness(location, { ...report, locationKey: 'previous-history-entry' }), undefined);
+  assert.equal(getWorkspaceReadiness(location, { ...report, navigationId: 'previous-step' }), undefined);
+  assert.equal(getWorkspaceReadiness({ ...location, search: '' }, report), undefined);
+  assert.equal(getWorkspaceReadiness(location, report), report);
+  assert.equal(getWorkspaceReadiness({ ...location, state: null }, report), undefined);
+  assert.equal(getWorkspaceReadiness({ ...location, pathname: '/', search: '', hash: '' }, undefined, true).route, '/');
+});
+
 test('backend tools are administrator-only and have no duplicate navigation paths', () => {
   const entries = visibleNavigationEntries('admin', true);
   assert.ok(entries.length > 3);

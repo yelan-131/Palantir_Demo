@@ -77,3 +77,28 @@ test('a review is hidden when the designer moves on to a different draft', () =>
   assert.equal(render(), null);
   assert.equal(actions.length, 0);
 });
+
+test('a toolbar save updates the chat card and retry only resumes the original task', () => {
+  const exports = {};
+  const imports = {
+    react: { useRef: initial => ({ current: initial }), useState: initial => [initial, () => {}] },
+    'react/jsx-runtime': require('react/jsx-runtime'),
+    antd: { Alert: 'alert', Button: 'button' },
+    '@/components/Icon/ant': { CheckCircleOutlined: 'i' },
+    '@/utils/uuid': {},
+    './context': { useAiWorkbench: () => ({
+      designerContext: undefined,
+      getPageController: () => assert.fail('saving again would create another form request'),
+    }) },
+  };
+  runInNewContext(script, { exports, require: name => imports[name] });
+  let attempts = 0;
+  const receipt = exports.NativeDesignerReview({ draftId: 'draft-1', disabled: false, savedFormId: 92,
+    continuationError: '连接已中断', onContinue: () => { attempts += 1; } });
+  assert.equal(receipt.type, 'details');
+  assert.equal(receipt.props.children[0].props.children.props.children, '表单草稿已创建');
+  const alert = receipt.props.children[1].props.children.find(child => child?.type === 'alert');
+  assert.equal(alert.props.message, '连接已中断');
+  alert.props.action.props.onClick();
+  assert.equal(attempts, 1);
+});
