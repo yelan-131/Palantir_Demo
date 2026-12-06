@@ -5,13 +5,14 @@ import { FileSearchOutlined, ReloadOutlined } from '@/components/Icon/ant';
 import { Button, Card, Empty, Form, Input, Modal, Segmented, Select, Space, Tabs, Tag, Typography, message } from 'antd';
 import { type Connection, type Edge, type Node } from 'reactflow';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { type OntologyCandidateInfo, approveSemanticOntologyCandidate, createSemanticDataQualityRule, createSemanticMappingCandidate, createSemanticOntologyObject, createSemanticOntologyRelation, deleteSemanticDataQualityRule, deleteSemanticOntologyRelation, generateSemanticOntologyCandidates, getSemanticMappingWorkbench, getSemanticOntologyImpact, listSemanticDataAssets, listSemanticOntologyCandidates, listSemanticOntologyMappings, listSemanticOntologyObjects, listSemanticOntologyRelations, listSemanticOntologyVersions, publishSemanticOntology, rejectSemanticOntologyCandidate, saveSemanticMappingLayout, scanSemanticDataAssetMetadata, updateSemanticDataQualityRule, updateSemanticOntologyObject, updateSemanticOntologyRelation, type SemanticMappingWorkbenchResponse } from '../../services/api';
+import { type OntologyCandidateInfo, approveSemanticOntologyCandidate, createSemanticDataQualityRule, createSemanticMappingCandidate, createSemanticOntologyObject, createSemanticOntologyRelation, deleteSemanticDataQualityRule, deleteSemanticOntologyRelation, getSemanticMappingWorkbench, getSemanticOntologyImpact, listSemanticDataAssets, listSemanticOntologyCandidates, listSemanticOntologyMappings, listSemanticOntologyObjects, listSemanticOntologyRelations, listSemanticOntologyVersions, publishSemanticOntology, rejectSemanticOntologyCandidate, saveSemanticMappingLayout, scanSemanticDataAssetMetadata, updateSemanticDataQualityRule, updateSemanticOntologyObject, updateSemanticOntologyRelation, type SemanticMappingWorkbenchResponse } from '../../services/api';
 import { getTableQualityRules, tableMatchesBusinessDomain, type DataAsset, type DataQualityRule, type OntologyMapping, type OntologyObject, type OntologyRelation, type OntologyVersion, type SemanticAssetCenterView } from './semanticAssetShared';
 import './knowledgeWorkspace.css';
 import './dataAssetWorkspace.css';
 import { DataAssetView } from './DataAssetView';
 import { OntologyView } from './OntologyView';
 import { SemanticMappingView } from './SemanticMappingView';
+import { SourceModelingWizard } from './SourceModelingWizard';
 import { ObjectBindingFields } from '../DataCenterWorkspace/ObjectRuntimeSettings';
 import MappedFormSyncDialog from '../DataSource/MappedFormSyncDialog';
 import { useAuthStore } from '@/stores/authStore';
@@ -45,6 +46,9 @@ export default function SemanticAssetCenter({ view, onViewChange, embedded = fal
   const requestedCandidate = Number(params.get('candidateId')) || undefined;
   const requestedSection = params.get('section') || 'objects';
   const requestedObjectCode = params.get('objectCode') || undefined;
+  const requestedEntity = params.get('entity') || undefined;
+  const requestedMappingMode = params.get('mappingMode') === 'edit'
+    || (!params.has('mappingMode') && (params.has('formCode') || params.has('mappingSource'))) ? 'edit' : 'wizard';
   const requestedSourceKind = params.get('mappingSource') === 'external' || (requestedSource && params.get('mappingSource') !== 'form') ? 'external' : 'form';
   const requestedMappingStatus = params.get('status') || '';
   const [qualityRuleForm] = Form.useForm();
@@ -56,6 +60,7 @@ export default function SemanticAssetCenter({ view, onViewChange, embedded = fal
   const [objects, setObjects] = useState<OntologyObject[]>([]);
   const [relations, setRelations] = useState<OntologyRelation[]>([]);
   const [ontologyCandidates, setOntologyCandidates] = useState<OntologyCandidateInfo[]>([]);
+  const [pendingPublish, setPendingPublish] = useState<OntologyCandidateInfo[]>([]);
   const [ontologyMappings, setOntologyMappings] = useState<OntologyMapping[]>([]);
   const [ontologyVersions, setOntologyVersions] = useState<OntologyVersion[]>([]);
   const [selectedAssetId, setSelectedAssetId] = useState<number | undefined>();
@@ -74,7 +79,6 @@ export default function SemanticAssetCenter({ view, onViewChange, embedded = fal
   const [savingPropertyCandidate, setSavingPropertyCandidate] = useState(false);
   const [relationModalOpen, setRelationModalOpen] = useState(false);
   const [scanning, setScanning] = useState(false);
-  const [recognizing, setRecognizing] = useState(false);
   const [reviewingCandidateId, setReviewingCandidateId] = useState<number | undefined>();
   const [publishingOntology, setPublishingOntology] = useState(false);
   const [savingObject, setSavingObject] = useState(false);
@@ -98,6 +102,7 @@ export default function SemanticAssetCenter({ view, onViewChange, embedded = fal
   const [mappingObjectCode, setMappingObjectCode] = useState(requestedObjectCode);
   const [mappingSourceId, setMappingSourceId] = useState(requestedSource);
   const [mappingSourceKind, setMappingSourceKind] = useState<string>(requestedSourceKind);
+  const [mappingMode, setMappingMode] = useState(requestedMappingMode);
   const [mappingStatus, setMappingStatus] = useState(requestedMappingStatus);
   const [selectedMappingElement, setSelectedMappingElement] = useState<Node | Edge | undefined>();
   const [savingMappingLayout, setSavingMappingLayout] = useState(false);
@@ -128,14 +133,15 @@ export default function SemanticAssetCenter({ view, onViewChange, embedded = fal
   const openCandidateReview = (candidateId: number) => {
     navigate(`/data-center/objects?view=ontology&section=candidates&candidateId=${candidateId}`);
   };
-  const openMapping = () => {
-    const search = new URLSearchParams({ view: 'ontology', section: 'mapping' });
-    if (selectedAsset?.persisted) {
-      search.set('sourceId', String(selectedAsset.id));
-      if (selectedTable) search.set('entity', selectedTable.name);
+  const openModelingForSource = (sourceId?: number, entityName?: string) => {
+    const search = new URLSearchParams({ view: 'ontology', section: 'mapping', mappingMode: 'wizard' });
+    if (sourceId !== undefined) {
+      search.set('sourceId', String(sourceId));
+      if (entityName) search.set('entity', entityName);
     }
     navigate(`/data-center/objects?${search}`);
   };
+  const openMapping = () => openModelingForSource(selectedAsset?.persisted ? selectedAsset.id : undefined, selectedTable?.name);
   const selectedQualityRules = useMemo(() => getTableQualityRules(selectedTable), [selectedTable]);
   const selectedQualityRuleStats = useMemo(() => ({
     total: selectedQualityRules.length,
@@ -211,6 +217,7 @@ export default function SemanticAssetCenter({ view, onViewChange, embedded = fal
           listSemanticOntologyMappings(),
           listSemanticOntologyVersions(),
           listSemanticOntologyCandidates({ status: 'pending_review' }),
+          listSemanticOntologyCandidates({ status: 'pending_publish', candidate_type: 'source_model' }),
         ]),
       ]);
       setAssetLoadFailed(assetResult.status === 'rejected');
@@ -221,13 +228,14 @@ export default function SemanticAssetCenter({ view, onViewChange, embedded = fal
         setSelectedTableId(prev => nextAssets.some(asset => asset.tables.some(table => table.id === prev)) ? prev : nextAssets[0]?.tables[0]?.id);
       }
       if (ontologyResult.status === 'rejected') throw ontologyResult.reason;
-      const [objectRes, relationRes, mappingRes, versionRes, candidateRes] = ontologyResult.value;
+      const [objectRes, relationRes, mappingRes, versionRes, candidateRes, pendingRes] = ontologyResult.value;
       const nextObjects = objectRes.data?.data ?? [];
       const nextCandidates = candidateRes.data?.data ?? [];
       setLoadFailed(false);
       setObjects(nextObjects);
       setRelations(relationRes.data?.data ?? []);
       setOntologyCandidates(nextCandidates);
+      setPendingPublish(pendingRes.data?.data ?? []);
       setOntologyMappings(mappingRes.data?.data ?? []);
       setOntologyVersions(versionRes.data?.data ?? []);
       setSelectedObjectId((prev) => prev ?? nextObjects[0]?.id);
@@ -238,6 +246,7 @@ export default function SemanticAssetCenter({ view, onViewChange, embedded = fal
       setObjects([]);
       setRelations([]);
       setOntologyCandidates([]);
+      setPendingPublish([]);
       setOntologyMappings([]);
       setOntologyVersions([]);
       setSelectedObjectId(undefined);
@@ -266,7 +275,7 @@ export default function SemanticAssetCenter({ view, onViewChange, embedded = fal
   }, [requestedCandidate]);
 
   useEffect(() => {
-    setOntologyTab(['objects', 'relations', 'mapping', 'candidates', 'publish', 'impact'].includes(requestedSection) ? requestedSection : 'objects');
+    setOntologyTab(['objects', 'relations', 'mapping', 'governance', 'candidates', 'publish', 'history', 'impact'].includes(requestedSection) ? requestedSection : 'objects');
   }, [requestedSection]);
 
   useEffect(() => {
@@ -276,6 +285,10 @@ export default function SemanticAssetCenter({ view, onViewChange, embedded = fal
   useEffect(() => {
     setMappingSourceKind(requestedSourceKind);
   }, [requestedSourceKind]);
+
+  useEffect(() => {
+    setMappingMode(requestedMappingMode);
+  }, [requestedMappingMode]);
 
   useEffect(() => {
     setMappingStatus(requestedMappingStatus);
@@ -288,7 +301,7 @@ export default function SemanticAssetCenter({ view, onViewChange, embedded = fal
         const next = new URLSearchParams(previous);
         if (tab === 'objects') next.delete('section');
         else next.set('section', tab);
-        if (tab !== 'candidates') next.delete('candidateId');
+        if (tab !== 'candidates' && tab !== 'governance') next.delete('candidateId');
         return next;
       }, { replace: true });
     }
@@ -297,15 +310,42 @@ export default function SemanticAssetCenter({ view, onViewChange, embedded = fal
   function openObjectMapping(object: OntologyObject) {
     setSelectedObjectId(object.id);
     setMappingObjectCode(object.code);
+    setMappingMode('edit');
     if (embedded && view === 'ontology') {
       setParams(previous => {
         const next = new URLSearchParams(previous);
         next.set('section', 'mapping');
         next.set('objectCode', object.code);
+        next.set('mappingMode', 'edit');
         return next;
       });
     } else {
       setOntologyTab('mapping');
+    }
+  }
+
+  function changeMappingMode(mode: typeof mappingMode) {
+    setMappingMode(mode);
+    if (embedded && view === 'ontology') {
+      setParams(previous => {
+        const next = new URLSearchParams(previous);
+        next.set('mappingMode', mode);
+        return next;
+      }, { replace: true });
+    }
+  }
+
+  function openSourceModeling() {
+    setMappingMode('wizard');
+    setOntologyTab('mapping');
+    if (embedded && view === 'ontology') {
+      setParams(previous => {
+        const next = new URLSearchParams(previous);
+        next.set('section', 'mapping');
+        next.set('mappingMode', 'wizard');
+        next.delete('candidateId');
+        return next;
+      });
     }
   }
 
@@ -348,19 +388,28 @@ export default function SemanticAssetCenter({ view, onViewChange, embedded = fal
     message.success('已清空当前数据源的元数据展示，可点击“扫描元数据”重新生成');
   };
 
+  const scanModelingSource = async (sourceId: number) => {
+    const res = await scanSemanticDataAssetMetadata(sourceId, { limit_tables: 24, sample_limit: 3 });
+    const asset = res.data?.data as DataAsset | undefined;
+    if (!asset) throw new Error('扫描结果为空');
+    setAssets(previous => previous.map(item => item.id === sourceId ? asset : item));
+  };
+
   const refreshOntologyGovernance = async () => {
-    const [objectRes, relationRes, candidateRes, mappingRes, versionRes] = await Promise.all([
+    const [objectRes, relationRes, candidateRes, mappingRes, versionRes, pendingRes] = await Promise.all([
       listSemanticOntologyObjects(),
       listSemanticOntologyRelations(),
       listSemanticOntologyCandidates({ status: 'pending_review' }),
       listSemanticOntologyMappings(),
       listSemanticOntologyVersions(),
+      listSemanticOntologyCandidates({ status: 'pending_publish', candidate_type: 'source_model' }),
     ]);
     const nextObjects = objectRes.data?.data ?? [];
     const nextCandidates = candidateRes.data?.data ?? [];
     setObjects(nextObjects);
     setRelations(relationRes.data?.data ?? []);
     setOntologyCandidates(nextCandidates);
+    setPendingPublish(pendingRes.data?.data ?? []);
     setOntologyMappings(mappingRes.data?.data ?? []);
     setOntologyVersions(versionRes.data?.data ?? []);
     setSelectedObjectId((prev) => nextObjects.some((item: OntologyObject) => item.id === prev) ? prev : nextObjects[0]?.id);
@@ -372,10 +421,14 @@ export default function SemanticAssetCenter({ view, onViewChange, embedded = fal
     try {
       if (action === 'approve') {
         await approveSemanticOntologyCandidate(candidate.id);
-        message.success(candidate.candidate_type === 'mapping' ? '字段映射已批准' : '候选已批准并写入对象模型');
+        const successMessage = {
+          source_model: '建模方案已批准，等待发布',
+          mapping: '字段映射已批准',
+        }[candidate.candidate_type] ?? '候选已批准并写入对象模型';
+        message.success(successMessage);
       } else {
         await rejectSemanticOntologyCandidate(candidate.id);
-        message.success('候选已拒绝');
+        message.success(candidate.status === 'pending_publish' ? '建模方案已撤回' : '候选已拒绝');
       }
       await refreshOntologyGovernance();
     } catch (error: any) {
@@ -384,36 +437,6 @@ export default function SemanticAssetCenter({ view, onViewChange, embedded = fal
       setReviewingCandidateId(undefined);
     }
   };
-
-  const runSemanticMappingRecognition = async () => {
-    const sourceId = mappingSourceId;
-    if (!sourceId) {
-      message.warning('请先选择数据源');
-      return;
-    }
-    const asset = assets.find((item) => item.id === sourceId);
-    if (asset?.allow_ai === false) {
-      message.warning('当前数据源未授权 AI 使用，请在治理使用中开启后再识别');
-      return;
-    }
-    setRecognizing(true);
-    try {
-      const res = await generateSemanticOntologyCandidates({ source_id: sourceId });
-      const candidates = res.data?.data ?? [];
-      setOntologyCandidates((prev) => {
-        const nextById = new Map(prev.map((candidate) => [candidate.id, candidate]));
-        candidates.forEach((candidate) => nextById.set(candidate.id, candidate));
-        return Array.from(nextById.values());
-      });
-      message.success(`AI 已生成 ${candidates.length} 条候选`);
-      await loadSemanticMappingWorkbench();
-    } catch (error: any) {
-      message.error(error?.response?.data?.detail ?? 'AI 语义识别失败，请检查 AI 配置和元数据扫描结果');
-    } finally {
-      setRecognizing(false);
-    }
-  };
-
 
   const toFlowNodes = (nodes: SemanticMappingWorkbenchResponse['nodes']): Node[] => nodes.map((node) => ({
     id: node.id,
@@ -479,7 +502,7 @@ export default function SemanticAssetCenter({ view, onViewChange, embedded = fal
   };
 
   const externalMappingActive = semanticCenterTab === 'mapping'
-    || (semanticCenterTab === 'ontology' && ontologyTab === 'mapping' && mappingSourceKind === 'external');
+    || (semanticCenterTab === 'ontology' && ontologyTab === 'mapping' && mappingMode === 'edit' && mappingSourceKind === 'external');
 
   useEffect(() => {
     if (externalMappingActive) void loadSemanticMappingWorkbench();
@@ -784,7 +807,9 @@ export default function SemanticAssetCenter({ view, onViewChange, embedded = fal
       const res = await publishSemanticOntology({ title });
       const promoted = res.data?.data?.promoted;
       await refreshOntologyGovernance();
-      message.success(promoted?.objects || promoted?.relations
+      message.success(promoted?.source_models
+        ? `已发布新版本，${promoted.source_models} 个建模方案已生效`
+        : promoted?.objects || promoted?.relations
         ? `已发布新版本，${promoted.objects} 个对象和 ${promoted.relations} 条关系由草稿转为已发布`
         : '对象与关系模型已发布新版本');
     } catch (error: any) {
@@ -794,13 +819,13 @@ export default function SemanticAssetCenter({ view, onViewChange, embedded = fal
     }
   };
 
-  const runImpactAnalysis = async (fieldCode?: string) => {
-    if (!selectedObject) return;
+  const runImpactAnalysis = async (fieldCode?: string, objectCode = selectedObject?.code) => {
+    if (!objectCode) return;
+    setImpactResult(null);
     setImpactLoading(true);
     try {
-      const res = await getSemanticOntologyImpact({ object_code: selectedObject.code, field_code: fieldCode });
+      const res = await getSemanticOntologyImpact({ object_code: objectCode, field_code: fieldCode });
       setImpactResult(res.data?.data ?? null);
-      setOntologyTab('impact');
     } catch (error: any) {
       message.error(error?.response?.data?.detail ?? '影响分析失败');
     } finally {
@@ -1048,8 +1073,7 @@ export default function SemanticAssetCenter({ view, onViewChange, embedded = fal
         setMappingSourceId,
         mappingStatus,
         setMappingStatus,
-        recognizing,
-        runSemanticMappingRecognition,
+        openSourceModeling: isAdmin ? () => openModelingForSource(mappingSourceId, requestedSource === mappingSourceId ? requestedEntity : undefined) : undefined,
         navigate,
         openCandidateReview,
         createObjectFromTable,
@@ -1073,7 +1097,7 @@ export default function SemanticAssetCenter({ view, onViewChange, embedded = fal
       }}
     />
   );
-  const fieldMapping = <div className="ontology-field-mapping">
+  const existingMappings = <div className="ontology-field-mapping">
     <Segmented
       aria-label="字段映射来源类型"
       value={mappingSourceKind}
@@ -1102,6 +1126,37 @@ export default function SemanticAssetCenter({ view, onViewChange, embedded = fal
       </Space>
     </Card>)}
   </div>;
+  const fieldMapping = (
+    <div className="ontology-field-mapping">
+      <Segmented
+        aria-label="数据源建模视图"
+        value={mappingMode}
+        onChange={changeMappingMode}
+        options={[{ label: '建模流程', value: 'wizard' }, { label: '已有映射', value: 'edit' }]}
+      />
+      {mappingMode === 'edit' ? existingMappings : isAdmin ? <SourceModelingWizard
+        key={`${requestedSource ?? ''}:${requestedEntity ?? ''}:${requestedObjectCode ?? ''}`}
+        assets={assets}
+        models={objects}
+        initialSourceId={requestedSource}
+        initialEntityName={requestedEntity}
+        initialObjectCode={requestedObjectCode}
+        onScan={scanModelingSource}
+        onSubmitted={(id, status) => {
+          const section = status === 'published' ? 'history' : status === 'pending_publish' ? 'publish' : 'candidates';
+          setSelectedCandidateId(id);
+          if (embedded) {
+            const search = new URLSearchParams({ view: 'ontology', section });
+            if (section === 'candidates') search.set('candidateId', String(id));
+            navigate(`/data-center/objects?${search}`);
+          } else {
+            setOntologyTab(section);
+          }
+          void refreshOntologyGovernance().catch(() => message.warning('方案已提交，请刷新审核列表查看。'));
+        }}
+      /> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="请联系管理员从数据源建模" />}
+    </div>
+  );
   const ontologyView = (
     <OntologyView
       fieldMapping={fieldMapping}
@@ -1114,6 +1169,7 @@ export default function SemanticAssetCenter({ view, onViewChange, embedded = fal
         objectRelations,
         objects,
         ontologyCandidates,
+        pendingPublish,
         ontologyPublishStats,
         ontologyTab,
         setOntologyTab: changeOntologyTab,
@@ -1141,6 +1197,7 @@ export default function SemanticAssetCenter({ view, onViewChange, embedded = fal
         deleteOntologyRelation,
         editingRelation: Boolean(editingRelationId),
         openObjectMapping,
+        openSourceModeling,
         relationModalOpen,
         setRelationModalOpen,
         ontologyRelationForm,

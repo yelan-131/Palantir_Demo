@@ -221,14 +221,14 @@ export function DataAssetView({ catalog, quality, candidates, actions }: { catal
           title={
             <Space direction="vertical" size={2}>
               <Typography.Text strong>{selectedAsset?.name ?? '结构化数据资产'}</Typography.Text>
-              <Typography.Text type="secondary">选择数据表查看字段画像，完成识别后发布到对象与关系中心</Typography.Text>
+              <Typography.Text type="secondary">选择数据表查看字段画像，或将这张表用作对象建模的来源</Typography.Text>
             </Space>
           }
           extra={
             <Space wrap>
               <Button icon={<ReloadOutlined />} loading={scanning} disabled={!selectedAsset} onClick={scanMetadata}>扫描元数据</Button>
               <Button danger disabled={!selectedAsset || scanning || !selectedAsset.tables.length} onClick={clearMetadataView}>清空元数据</Button>
-              <Button type="primary" icon={<NodeIndexOutlined />} onClick={openMapping}>前往字段映射</Button>
+              <Button type="primary" icon={<NodeIndexOutlined />} onClick={openMapping}>从此数据源建模</Button>
             </Space>
           }
         >

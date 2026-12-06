@@ -94,6 +94,15 @@ from app.services.semantic_mapping_service import (
     get_semantic_mapping_workbench,
     save_semantic_mapping_layout,
 )
+from app.services.source_modeling_service import (
+    SourceModelDraftInput,
+    SourceModelInput,
+    SourceModelSuggestionInput,
+    get_profile,
+    submit_model,
+    suggest_model,
+    validate_model,
+)
 
 router = APIRouter()
 
@@ -1400,6 +1409,7 @@ async def create_ontology_object(
     user: dict = Depends(require_admin),
 ):
     tenant_id = current_tenant_id(user)
+    await field_uniqueness.lock(db, tenant_id)
     code = body.code.strip()
     existing = await db.scalar(select(OntologyObject).where(OntologyObject.tenant_id == tenant_id, OntologyObject.code == code))
     if existing:
@@ -1427,6 +1437,7 @@ async def update_ontology_object(
     user: dict = Depends(require_admin),
 ):
     tenant_id = current_tenant_id(user)
+    await field_uniqueness.lock(db, tenant_id)
     existing = await db.get(OntologyObject, object_id)
     if not existing or existing.tenant_id != tenant_id:
         raise HTTPException(status_code=404, detail="Ontology object not found")
@@ -1453,6 +1464,7 @@ async def create_ontology_relation(
     user: dict = Depends(require_admin),
 ):
     tenant_id = current_tenant_id(user)
+    await field_uniqueness.lock(db, tenant_id)
     data = body.model_dump()
     await _require_live_relation_endpoints(db, tenant_id, body.source_object_code, body.target_object_code)
     code = relation_code(data)
@@ -1772,6 +1784,46 @@ async def generate_ontology_candidates(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     await db.commit()
     return {"data": [candidate_payload(row) for row in rows], "count": len(rows)}
+
+
+@router.get("/source-modeling/profile")
+async def source_modeling_profile(
+    source_id: Annotated[int, Query(gt=0)],
+    entity_name: Annotated[str, Query(min_length=1, max_length=200)],
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(require_admin),
+):
+    request = SourceModelInput(source_id=source_id, entity_name=entity_name)
+    return {"data": await get_profile(db, current_tenant_id(user), request)}
+
+
+@router.post("/source-modeling/suggest")
+async def source_modeling_suggest(
+    body: SourceModelSuggestionInput,
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(require_admin),
+):
+    return {"data": await suggest_model(db, current_tenant_id(user), body)}
+
+
+@router.post("/source-modeling/validate")
+async def source_modeling_validate(
+    body: SourceModelDraftInput,
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(require_admin),
+):
+    return {"data": await validate_model(db, current_tenant_id(user), body)}
+
+
+@router.post("/source-modeling/submit")
+async def source_modeling_submit(
+    body: SourceModelDraftInput,
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(require_admin),
+):
+    result = await submit_model(db, current_tenant_id(user), current_user_id(user), body)
+    await db.commit()
+    return {"data": result}
 
 
 @router.get("/semantic-mapping/workbench")

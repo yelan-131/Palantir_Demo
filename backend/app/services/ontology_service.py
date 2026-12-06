@@ -144,6 +144,13 @@ def record_link(rel: OntologyRelation) -> dict[str, str] | None:
     return {"source_field": rule.source_field.code, "target_field": rule.target_field.code}
 
 
+def _source_model_match(rel: OntologyRelation) -> dict[str, str] | None:
+    match = (rel.metadata_json or {}).get("source_modeling_match")
+    if not isinstance(match, dict) or not match.get("source_field") or not match.get("target_field"):
+        return None
+    return {"source_field": match["source_field"], "target_field": match["target_field"]}
+
+
 def object_payload(obj: OntologyObject, *, include_runtime_config: bool = False) -> dict[str, Any]:
     bindings = record_bindings(obj)
     similarity_features = (obj.metadata_json or {}).get("similarity_features")
@@ -173,6 +180,7 @@ def object_payload(obj: OntologyObject, *, include_runtime_config: bool = False)
                 "search": field.searchable,
                 "status": field.status,
                 "confidence": field.confidence,
+                **({"unit": field.metadata_json["unit"]} if (field.metadata_json or {}).get("unit") else {}),
             }
             for field in sorted(obj.fields, key=lambda item: item.id)
         ],
@@ -206,6 +214,8 @@ def relation_payload(rel: OntologyRelation, *, include_runtime_config: bool = Fa
     }
     if include_runtime_config:
         payload["record_link"] = link
+        if match := _source_model_match(rel):
+            payload["source_model_match"] = match
     return payload
 
 
@@ -222,6 +232,7 @@ def mapping_payload(mapping: OntologyMapping) -> dict[str, Any]:
         "confidence": mapping.confidence,
         "status": mapping.status,
         "evidence": mapping.evidence,
+        **({"identity_field": True} if (mapping.metadata_json or {}).get("identity_field") else {}),
     }
 
 
@@ -376,6 +387,10 @@ async def _field_usages(db: AsyncSession, *, tenant_id: int, obj: OntologyObject
     for rel in relations:
         if any(field.id in (rule.source_field_id, rule.target_field_id) for rule in rel.rules):
             usages.append(f"关系「{rel.name}」的实例匹配")
+        elif match := _source_model_match(rel):
+            if ((rel.source_object_code == obj.code and match["source_field"] == field.code)
+                or (rel.target_object_code == obj.code and match["target_field"] == field.code)):
+                usages.append(f"关系「{rel.name}」的字段匹配")
     mapping_id = await db.scalar(select(OntologyMapping.id).where(
         OntologyMapping.tenant_id == tenant_id,
         or_(
@@ -443,6 +458,8 @@ async def create_or_update_relation(
             if has_links is not None:
                 raise HTTPException(409, "此关系已有手工关联，请先移除关联再更换两端对象")
             existing.rules.clear()
+            if "source_modeling_match" in (existing.metadata_json or {}):
+                existing.metadata_json = {key: value for key, value in existing.metadata_json.items() if key != "source_modeling_match"}
         existing.name = str(data.get("name") or existing.name)
         existing.relation_type = str(data.get("relation_type") or existing.relation_type)
         existing.source_object_id = source_obj.id if source_obj else existing.source_object_id
@@ -543,9 +560,26 @@ async def approve_candidate(
     actor_id: int | None = None,
     note: str | None = None,
 ) -> dict[str, Any]:
-    candidate = await db.get(OntologyCandidate, candidate_id)
-    if not candidate or candidate.tenant_id != tenant_id:
+    await field_uniqueness.lock(db, tenant_id)
+    candidate = await db.scalar(select(OntologyCandidate).where(
+        OntologyCandidate.id == candidate_id, OntologyCandidate.tenant_id == tenant_id,
+    ).with_for_update())
+    if not candidate:
         raise ValueError("Ontology candidate not found")
+    if candidate.candidate_type == "source_model":
+        if candidate.status == "pending_publish":
+            return {"candidate": candidate_payload(candidate), "created": {}}
+        if candidate.status != "pending_review":
+            raise HTTPException(409, "建模方案已处理，请刷新审核列表")
+        candidate.status = "pending_publish"
+        candidate.reviewed_by = actor_id
+        candidate.reviewed_at = datetime.now()
+        candidate.review_note = note
+        await log_ontology_action(
+            db, tenant_id=tenant_id, action="approve", resource_type="ontology_candidate",
+            resource_id=candidate.id, actor_id=actor_id, detail={"status": candidate.status},
+        )
+        return {"candidate": candidate_payload(candidate), "created": {}}
     payload = candidate.payload or {}
     created: dict[str, Any] = {}
     if payload.get("object"):
@@ -584,9 +618,14 @@ async def reject_candidate(
     actor_id: int | None = None,
     note: str | None = None,
 ) -> dict[str, Any]:
-    candidate = await db.get(OntologyCandidate, candidate_id)
-    if not candidate or candidate.tenant_id != tenant_id:
+    await field_uniqueness.lock(db, tenant_id)
+    candidate = await db.scalar(select(OntologyCandidate).where(
+        OntologyCandidate.id == candidate_id, OntologyCandidate.tenant_id == tenant_id,
+    ).with_for_update())
+    if not candidate:
         raise ValueError("Ontology candidate not found")
+    if candidate.candidate_type == "source_model" and candidate.status not in {"pending_review", "pending_publish", "rejected"}:
+        raise HTTPException(409, "这个建模方案已发布，请通过新版本调整")
     candidate.status = "rejected"
     candidate.reviewed_by = actor_id
     candidate.reviewed_at = datetime.now()
@@ -602,14 +641,29 @@ async def publish_version(
     actor_id: int | None = None,
     title: str | None = None,
 ) -> dict[str, Any]:
+    from app.services.source_modeling_service import apply_source_model
+
+    await field_uniqueness.lock(db, tenant_id)
+    next_version = int(await db.scalar(select(func.max(OntologyVersion.version)).where(OntologyVersion.tenant_id == tenant_id)) or 0) + 1
     promoted = await _promote_drafts(db, tenant_id=tenant_id, actor_id=actor_id)
+    source_models = (await db.scalars(select(OntologyCandidate).where(
+        OntologyCandidate.tenant_id == tenant_id,
+        OntologyCandidate.candidate_type == "source_model",
+        OntologyCandidate.status == "pending_publish",
+    ).order_by(OntologyCandidate.id).with_for_update())).all()
+    for candidate in source_models:
+        await apply_source_model(db, tenant_id=tenant_id, actor_id=actor_id, candidate=candidate)
+        candidate.status = "published"
+        candidate.payload = {**candidate.payload, "published_version": next_version}
+    if source_models:
+        promoted["source_models"] = len(source_models)
+    await db.flush()
     objects = await list_published_objects(db, tenant_id, include_runtime_config=True)
     relations = await list_published_relations(db, tenant_id, include_runtime_config=True)
     mappings = [
         mapping_payload(row)
         for row in (await db.execute(select(OntologyMapping).where(OntologyMapping.tenant_id == tenant_id).order_by(OntologyMapping.id))).scalars().all()
     ]
-    next_version = int(await db.scalar(select(func.max(OntologyVersion.version)).where(OntologyVersion.tenant_id == tenant_id)) or 0) + 1
     version = OntologyVersion(
         tenant_id=tenant_id,
         version=next_version,
@@ -661,7 +715,8 @@ def visible_version_snapshot(snapshot: dict, user: dict) -> dict:
         **snapshot,
         "objects": [{key: value for key, value in item.items() if key not in {"record_binding", "record_sources"}}
                     for item in snapshot.get("objects", [])],
-        "relations": [{key: value for key, value in item.items() if key != "record_link"} for item in snapshot.get("relations", [])],
+        "relations": [{key: value for key, value in item.items() if key not in {"record_link", "source_model_match"}}
+                      for item in snapshot.get("relations", [])],
     }
 
 
@@ -699,7 +754,7 @@ async def impact_analysis(
             .order_by(OntologyRelation.code)
         )).scalars().all()
         for rel in relations:
-            link = record_link(rel) or {}
+            link = record_link(rel) or _source_model_match(rel) or {}
             link_fields = {link.get("source_field") if rel.source_object_code == obj.code else None,
                            link.get("target_field") if rel.target_object_code == obj.code else None}
             if field_code and field_code not in link_fields:

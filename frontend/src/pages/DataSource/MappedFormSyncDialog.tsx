@@ -218,7 +218,7 @@ export default function MappedFormSyncDialog({ sourceId, sourceName, initialEnti
           <Select
             showSearch optionFilterProp="label" placeholder="选择已审核源主键映射的对象"
             disabled={!table || loadFailed} options={objectOptions}
-            notFoundContent={objectOptions.length ? '没有匹配的对象' : <Link to={`/data-center/objects?view=ontology&section=mapping&sourceId=${sourceId}`}>前往模型设计配置主键映射</Link>}
+            notFoundContent={objectOptions.length ? '没有匹配的对象' : <Link to={`/data-center/objects?view=ontology&section=mapping&mappingMode=edit&sourceId=${sourceId}`}>前往模型设计配置主键映射</Link>}
             onChange={code => {
               const formIds = backingFormIds(objects.find(item => item.code === code));
               form.setFieldValue('form_id', formIds.length === 1 ? formIds[0] : undefined);

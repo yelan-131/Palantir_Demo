@@ -1,7 +1,7 @@
 import 'reactflow/dist/style.css';
 import './semanticMappingSources.css';
 import { createContext, useContext, useEffect, useMemo, useState, type Dispatch, type SetStateAction } from 'react';
-import { EllipsisOutlined, ReloadOutlined, RobotOutlined } from '@/components/Icon/ant';
+import { EllipsisOutlined, NodeIndexOutlined, ReloadOutlined } from '@/components/Icon/ant';
 import { Button, Card, Dropdown, Empty, Input, List, Modal, Progress, Select, Space, Tag, Typography, type MenuProps } from 'antd';
 import ReactFlow, { Background, Controls, Handle, MiniMap, Position, applyEdgeChanges, applyNodeChanges, type Connection, type Edge, type EdgeChange, type Node, type NodeChange, type NodeProps } from 'reactflow';
 import type { NavigateFunction } from 'react-router-dom';
@@ -53,8 +53,7 @@ type SemanticMappingScope = {
   requestedTableName?: string;
   mappingStatus: string;
   setMappingStatus: Dispatch<SetStateAction<string>>;
-  recognizing: boolean;
-  runSemanticMappingRecognition: () => Promise<void>;
+  openSourceModeling?: () => void;
   navigate: NavigateFunction;
   openCandidateReview: (candidateId: number) => void;
   createObjectFromTable?: (sourceTable: Node) => void;
@@ -88,8 +87,7 @@ export function SemanticMappingView({ scope, canvas }: { scope: SemanticMappingS
     requestedTableName,
     mappingStatus,
     setMappingStatus,
-    recognizing,
-    runSemanticMappingRecognition,
+    openSourceModeling,
     navigate,
     openCandidateReview,
     createObjectFromTable,
@@ -322,7 +320,7 @@ export function SemanticMappingView({ scope, canvas }: { scope: SemanticMappingS
                 saveCurrentMappingLayout(arranged);
               }}>重新布局</Button>
               <Button onClick={() => navigate('/data-center/objects?view=ontology&section=candidates')}>候选审核</Button>
-              <Button type="primary" icon={<RobotOutlined />} loading={recognizing} disabled={!mappingSourceId} onClick={runSemanticMappingRecognition}>AI 生成候选</Button>
+              {openSourceModeling && <Button type="primary" icon={<NodeIndexOutlined />} onClick={openSourceModeling}>从数据源建模</Button>}
             </Space>
           </div>
           <div className="semantic-mapping-canvas">

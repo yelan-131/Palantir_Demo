@@ -386,7 +386,7 @@ async def test_relation_edit_keeps_code_and_delete_removes_it():
 
 @pytest.mark.asyncio
 async def test_publish_promotes_drafts_into_snapshot():
-    async with semantic_client(*MODEL_TABLES, OntologyVersion, OntologyPublishLog, AuditLog) as (client, sessions):
+    async with semantic_client(*MODEL_TABLES, OntologyCandidate, OntologyVersion, OntologyPublishLog, AuditLog) as (client, sessions):
         async with sessions.begin() as db:
             db.add_all([
                 OntologyObject(

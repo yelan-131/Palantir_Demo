@@ -1,0 +1,94 @@
+.ontology-model-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.ontology-model-stack > .ant-segmented {
+  align-self: flex-start;
+}
+
+.ontology-model-object-grid {
+  display: grid;
+  grid-template-columns: minmax(210px, 236px) minmax(0, 1fr);
+  align-items: start;
+  gap: 12px;
+}
+
+.ontology-model-object-grid .ontology-directory > .ant-card {
+  max-height: max(360px, calc(100dvh - 245px));
+}
+
+.ontology-model-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.ontology-model-row-link.ant-btn {
+  height: auto;
+  max-width: 100%;
+  padding-inline: 0;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  color: var(--mf-text);
+}
+
+.ontology-model-row-link.ant-btn:hover {
+  color: var(--mf-primary);
+  text-decoration: underline;
+}
+
+.ontology-model-tabs .ant-table-row.active-row > td {
+  background: var(--mf-hover);
+}
+
+.ontology-model-wide {
+  width: 100%;
+}
+
+.ontology-model-review-details {
+  border-block-start: 1px solid var(--mf-border);
+}
+
+.ontology-model-review-details > summary {
+  cursor: pointer;
+  padding-block: 10px;
+  font-weight: 600;
+}
+
+.ontology-model-warning-list {
+  margin-block: 4px 0;
+  padding-inline-start: 18px;
+}
+
+.ontology-model-impact-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+}
+
+.ontology-model-loading {
+  display: grid;
+  place-items: center;
+  min-height: 112px;
+}
+
+@media (max-width: 840px) {
+  .ontology-model-object-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ontology-model-object-grid .ontology-directory > .ant-card {
+    max-height: 300px;
+  }
+
+  .ontology-model-object-detail > .ant-card > .ant-card-head > .ant-card-head-wrapper {
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    padding-block: 8px;
+  }
+}

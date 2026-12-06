@@ -123,6 +123,7 @@ export interface OntologyFieldInfo {
   search?: boolean;
   status?: string;
   confidence?: number;
+  unit?: string;
 }
 
 export interface OntologySimilarityFeature {
@@ -174,6 +175,7 @@ export interface OntologyRelationInfo {
   review_status?: string;
   source_type?: string;
   source_ref?: string | null;
+  source_model_match?: { source_field: string; target_field: string };
 }
 
 export interface OntologyMappingInfo {
@@ -188,6 +190,7 @@ export interface OntologyMappingInfo {
   confidence: number;
   status: string;
   evidence?: string | null;
+  identity_field?: boolean;
 }
 
 export interface OntologyCandidateInfo {
@@ -425,7 +428,7 @@ export const approveSemanticOntologyCandidate = (id: number, data?: { note?: str
 export const rejectSemanticOntologyCandidate = (id: number, data?: { note?: string }) =>
   api.post(`/semantic-assets/ontology-candidates/${id}/reject`, data ?? {});
 export const publishSemanticOntology = (data?: { title?: string }) =>
-  api.post<{ data: { version: number; promoted?: { objects: number; fields: number; relations: number } } }>('/semantic-assets/ontology/publish', data ?? {});
+  api.post<{ data: { version: number; promoted?: { objects: number; fields: number; relations: number; source_models?: number } } }>('/semantic-assets/ontology/publish', data ?? {});
 export const listSemanticOntologyVersions = () => api.get('/semantic-assets/ontology/versions');
 export const getSemanticOntologyImpact = (params?: { object_code?: string; field_code?: string }) =>
   api.get('/semantic-assets/ontology/impact', { params });

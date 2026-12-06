@@ -49,7 +49,7 @@ export type OntologyObject = {
   confidence?: number;
   review_status?: string;
   similarity_features?: OntologySimilarityFeature[];
-  fields: Array<{ id?: number; name: string; label: string; code?: string; type: string; source_field?: string | null; list?: boolean; form?: boolean; search?: boolean; status?: string; confidence?: number }>;
+  fields: Array<{ id?: number; name: string; label: string; code?: string; type: string; source_field?: string | null; list?: boolean; form?: boolean; search?: boolean; status?: string; confidence?: number; unit?: string }>;
 };
 
 export type OntologyRelation = {
@@ -69,6 +69,7 @@ export type OntologyRelation = {
   source_ref?: string | null;
   record_linked?: boolean;
   record_link?: { source_field: string; target_field: string } | null;
+  source_model_match?: { source_field: string; target_field: string };
 };
 
 export const RELATION_TYPE_OPTIONS = [
@@ -95,6 +96,7 @@ export type OntologyMapping = {
   confidence: number;
   status: string;
   evidence?: string | null;
+  identity_field?: boolean;
 };
 
 export type OntologyVersion = {
