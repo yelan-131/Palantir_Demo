@@ -89,24 +89,88 @@ jobs:
           cache-dependency-path: backend/requirements.txt
       - name: Install dependencies
         run: python -m pip install -r requirements.txt
-      - name: Apply Alembic migrations to an empty database
-        run: python -m alembic upgrade head
+      - name: Install the public baseline on an empty database
+        run: python -m scripts.upgrade_database
       - name: Create disposable verification databases
         run: |
           psql -d manufoundry_ci -c "CREATE DATABASE record_service_verify_ci"
           psql -d manufoundry_ci -c "CREATE DATABASE assembly_verify_ci"
+          psql -d postgres -c "CREATE DATABASE baseline_verify_ci TEMPLATE manufoundry_ci"
+      - name: Verify audit index rollback, history inventory, monthly recovery and database health
+        env:
+          DATABASE_BACKEND: postgresql
+          AUDIT_HISTORY_TEST: "1"
+          PG_HEALTH_TEST: "1"
+        run: |
+          for layout in public domains; do
+            export POSTGRES_DB="baseline_verify_history_${layout}" DATABASE_SCHEMA_MODE="$layout"
+            psql -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE $POSTGRES_DB TEMPLATE manufoundry_ci"
+            if [ "$layout" = domains ]; then
+              python -m alembic upgrade 0062_config_documents
+            fi
+            AUDIT_INDEX_TEST_DATABASE_URL="$(python -c 'from app.config import settings; print(settings.DATABASE_URL)')" \
+              python -m pytest -q -p no:cacheprovider tests/test_audit_indexes.py tests/test_audit_history_pg.py tests/test_postgres_health.py tests/test_sql_diagnostics.py
+          done
       - name: Run PostgreSQL-only tests
         env:
           # tests/conftest.py defaults to SQLite; physical form tables pick SQL by backend.
           DATABASE_BACKEND: postgresql
           RECORD_TEST_DATABASE_URL: postgresql+asyncpg://manufoundry:ci-postgres-password@localhost:5432/record_service_verify_ci
           ASSEMBLY_TEST_DATABASE_URL: postgresql+asyncpg://manufoundry:ci-postgres-password@localhost:5432/assembly_verify_ci
+          BASELINE_TEST_DATABASE_URL: postgresql+psycopg2://manufoundry:ci-postgres-password@localhost:5432/baseline_verify_ci
         run: >-
           python -m pytest -q -p no:cacheprovider
           tests/test_record_service.py
+          tests/test_database_baseline.py
+          tests/test_domain_schema_migration.py
+          tests/test_tenant_form_access.py
           tests/test_assembly_persistence.py
           tests/test_application_menu_integrity.py
           tests/test_settings_concurrency.py
+          tests/test_analytics_metric_library.py::test_concurrent_board_save_and_shared_publish_do_not_overwrite_each_other
+
+      - name: Migrate, exercise separate logins and reverse a populated domain deployment
+        env:
+          POSTGRES_DB: domain_verify_ci
+          DATABASE_SCHEMA_MODE: domains
+          DATABASE_BACKEND: postgresql
+          FORM_DDL_ENABLED: auto
+        run: |
+          psql -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE domain_verify_ci TEMPLATE baseline_verify_ci"
+          psql -v ON_ERROR_STOP=1 -d domain_verify_ci -c "CREATE ROLE test_designer LOGIN PASSWORD 'ci-designer'; CREATE ROLE test_runtime LOGIN PASSWORD 'ci-runtime'"
+          python -m alembic upgrade 0061_domain_schemas
+          psql -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE config_verify_ci TEMPLATE domain_verify_ci"
+          POSTGRES_DB=config_verify_ci CONFIG_MIGRATION_TEST=1 \
+            python -m pytest -q -p no:cacheprovider tests/test_config_documents.py
+          python -m alembic upgrade head
+          python -m scripts.upgrade_database
+          grant_roles() {
+            psql -X -d domain_verify_ci -v ON_ERROR_STOP=1 -v runtime_role=test_runtime -v designer_role=test_designer -f "../docs/design/database/$1"
+          }
+          grant_roles domain-permissions.sql
+          # Retained child history deliberately outlives a pause. Exercise this
+          # independently of the 0061 downgrade fixture, whose inventory is frozen.
+          psql -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE domain_verify_detail TEMPLATE domain_verify_ci"
+          POSTGRES_DB=domain_verify_detail POSTGRES_USER=test_runtime POSTGRES_PASSWORD=ci-runtime \
+          DOMAIN_TEST_DESIGNER_URL=postgresql+asyncpg://test_designer:ci-designer@localhost:5432/domain_verify_detail \
+            python -m pytest -q -p no:cacheprovider tests/test_detail_runtime.py
+          for script in domain-permissions.sql domain-permissions-revert.sql domain-permissions.sql; do
+            psql -X -d domain_verify_detail -v ON_ERROR_STOP=1 -v runtime_role=test_runtime -v designer_role=test_designer -f "../docs/design/database/$script"
+          done
+          FORM_CONFIG_READ=jsonb WORKFLOW_CONFIG_READ=jsonb PAGE_CONFIG_READ=jsonb \
+          POSTGRES_USER=test_runtime POSTGRES_PASSWORD=ci-runtime \
+          DOMAIN_TEST_DESIGNER_URL=postgresql+asyncpg://test_designer:ci-designer@localhost:5432/domain_verify_ci \
+            python -m pytest -q -p no:cacheprovider tests/test_domain_runtime.py
+          grant_roles domain-permissions.sql
+          POSTGRES_USER=test_designer POSTGRES_PASSWORD=ci-designer python -m scripts.prepare_domain_forms
+          psql -X -v ON_ERROR_STOP=1 -d domain_verify_ci -v tenant_id=1 -f ../docs/design/database/storage-profile.sql
+          psql -X -v ON_ERROR_STOP=1 -d domain_verify_ci -f ../docs/design/database/form-detail-probe.sql
+          psql -X -v ON_ERROR_STOP=1 -d domain_verify_ci -f ../docs/design/database/version-index-probe.sql
+          grant_roles domain-permissions-revert.sql
+          python -m alembic downgrade 0060_form_tenant_keys
+          test "$(psql -XAt -d domain_verify_ci -c 'SELECT count(*) FROM public.forms')" = 1
+          python -m alembic upgrade head
+          grant_roles domain-permissions.sql
 
   frontend:
     name: Frontend unit tests, type check and build
