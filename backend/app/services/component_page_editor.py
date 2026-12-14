@@ -12,6 +12,7 @@ from app.core.permissions import get_user_role_ids, allowed_form_fields
 from app.models.relational import ComponentPage, ComponentPageVersion, OrgUnit, UserOrgMembership
 from app.services.records import runtime_fields, change_audit
 from app.services.analytics_data import load_data
+from app.services.component_registry import RECORD_QUERY_COMPONENT_TYPES
 from app.services.design_audit import item_changes, property_changes
 from app.services.component_page_definitions import PageDefinition, analytics_design, bound_host, check_audience, check_host, find_page, published, source_definitions, source_form, validate_draft_sources, validate_publish, widget_source_id
 
@@ -304,12 +305,12 @@ def linked_record_queries(definition, filter_queries, chart_values):
             if len(str(value))>2000:
                 raise invalid_runtime_query('筛选值过长')
         if any(condition.get('field') == APPROVAL_STATUS_FIELD for condition in query.filters):
-            if any(by_id[target].type != 'record-list' for target in widget.targetWidgetIds if target in by_id):
-                raise invalid_runtime_query('审批状态仅支持筛选记录列表')
+            if any(by_id[target].type not in RECORD_QUERY_COMPONENT_TYPES for target in widget.targetWidgetIds if target in by_id):
+                raise invalid_runtime_query('审批状态仅支持筛选记录列表或树状视图')
             split_approval_filters(query.filters, error_code='COMPONENT_QUERY_INVALID')
         if any(condition.get('field') in RECORD_LIST_METADATA_FIELDS for condition in query.filters):
-            if scheme is None or any(by_id[target].type != 'record-list' for target in widget.targetWidgetIds if target in by_id):
-                raise invalid_runtime_query('记录系统字段仅支持筛选方案中的记录列表')
+            if scheme is None or any(by_id[target].type not in RECORD_QUERY_COMPONENT_TYPES for target in widget.targetWidgetIds if target in by_id):
+                raise invalid_runtime_query('记录系统字段仅支持筛选方案中的记录列表或树状视图')
             split_record_metadata_filters(query.filters, error_code='COMPONENT_QUERY_INVALID', status_code=422)
         def filled(value):
             return value not in (None, '') and (not isinstance(value, list) or bool(value) and all(filled(part) for part in value))
@@ -352,6 +353,30 @@ async def get_editor(*, code: str, db: AsyncSession, user):
     return await editor_payload(db, await find_page(db, user, code))
 
 
+def _visible_widget(widget, visible_ids):
+    result = dict(widget)
+    if 'targetWidgetIds' in result:
+        result['targetWidgetIds'] = [target for target in result['targetWidgetIds'] if target in visible_ids]
+    if widget.get('type') == 'record-tree' and widget.get('treeSettings'):
+        # Keep both modes in the editor, but never expose inactive custom nodes
+        # or references to hidden lists in the end user's runtime payload.
+        settings = dict(widget['treeSettings'])
+        if settings.get('mode') == 'manual':
+            for key in ('groupByFields', 'titleField', 'dataBinding'):
+                result.pop(key, None)
+            settings.pop('fieldTargetId', None)
+        else:
+            settings.pop('nodes', None)
+            settings.pop('manualTargetId', None)
+        if settings.get('click') == 'toggle' or settings.get('manualTargetId') not in visible_ids:
+            settings.pop('manualTargetId', None)
+            settings.pop('matchField', None)
+        if settings.get('click') == 'toggle' or settings.get('fieldTargetId') not in visible_ids:
+            settings.pop('fieldTargetId', None)
+        result['treeSettings'] = settings
+    return result
+
+
 async def get_page(*, code: str, db: AsyncSession, user):
     page = await find_page(db, user, code)
     definition = await published(db, page)
@@ -371,7 +396,7 @@ async def get_page(*, code: str, db: AsyncSession, user):
         widgets = [resolved for w in widgets if (resolved := resolve_display_groups(w, roles, current_user_id(user), org_unit_ids)) is not None]
         widgets = [resolved for w in widgets if (resolved := resolve_filter_schemes(w, roles, current_user_id(user), org_unit_ids)) is not None]
         visible_ids = {w['id'] for w in widgets}
-        definition = {**definition, 'widgets': [{**w, 'targetWidgetIds': [target for target in w['targetWidgetIds'] if target in visible_ids]} if 'targetWidgetIds' in w else w for w in widgets]}
+        definition = {**definition, 'widgets': [_visible_widget(w, visible_ids) for w in widgets]}
     return {'code': code, 'definition': definition, 'publishedVersion': page.published_version,
             'hostForm': host_payload(host) if host else None}
 

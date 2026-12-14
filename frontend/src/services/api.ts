@@ -1398,8 +1398,8 @@ export const updatePlatformFormPermission = (
 export const deletePlatformFormPermission = (formId: number | string, permissionId: number | string) =>
   api.delete(`/forms/${formId}/permissions/${permissionId}`);
 
-export const listPlatformDynamicRecords = (formId: number | string, params?: Record<string, unknown>) =>
-  api.get(`/forms/${formId}/records`, { params });
+export const listPlatformDynamicRecords = (formId: number | string, params?: Record<string, unknown>, signal?: AbortSignal) =>
+  api.get(`/forms/${formId}/records`, { params, signal });
 export const getFormRecordActorOptions = (formId: number, field: '_created_by' | '_updated_by', search: OptionSearchRequest) =>
   api.get<{data: Array<{id: number; label: string}>; has_more: boolean}>(`/forms/${formId}/records/actor-options`, {
     params: {field, ...search},

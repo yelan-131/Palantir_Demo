@@ -10,8 +10,8 @@ import { downloadFormFile, uploadFormFile, listPlatformDynamicRecords } from '@/
 import { enumOptions, matchesOptionSearch, fileAccept, normalizeText, type ControlSettings } from '@/utils/formControls';
 /** Injected by Form.Item; must reach the focusable element so `<label for>` and required/error state resolve. */
 export interface FieldA11yProps { id?: string; 'aria-required'?: boolean|'true'|'false'; 'aria-invalid'?: boolean|'true'|'false'; 'aria-describedby'?: string; }
-export interface WidgetProps extends FieldPolicy, FieldA11yProps { value?: any; onChange?: (value: any) => void; onRowOrderChange?: RowOrderChange; type: string; settings?: ControlSettings; options?: unknown; disabled?: boolean; placeholder?: string; formId?: number|string; fieldName?: string; recordId?: number; preview?: boolean; label?: string; }
-function FieldWidget({value,onChange,onRowOrderChange,type,settings={},options,disabled,placeholder,formId,fieldName,recordId,preview,label,id,'aria-required':ariaRequired,'aria-invalid':ariaInvalid,'aria-describedby':ariaDescribedBy}:WidgetProps) {
+export interface WidgetProps extends FieldPolicy, FieldA11yProps { value?: any; onChange?: (value: any) => void; onRowOrderChange?: RowOrderChange; type: string; settings?: ControlSettings; options?: unknown; disabled?: boolean; readOnly?: boolean; placeholder?: string; formId?: number|string; fieldName?: string; recordId?: number; preview?: boolean; label?: string; }
+function FieldWidget({value,onChange,onRowOrderChange,type,settings={},options,disabled,readOnly,placeholder,formId,fieldName,recordId,preview,label,id,'aria-required':ariaRequired,'aria-invalid':ariaInvalid,'aria-describedby':ariaDescribedBy}:WidgetProps) {
   const a11y={id,'aria-required':ariaRequired,'aria-invalid':ariaInvalid,'aria-describedby':ariaDescribedBy};
   const filesRef=useRef<any[]>([]); filesRef.current=Array.isArray(value)?value:[];
   const calendarOpen = useRef(false);
@@ -92,9 +92,9 @@ function FieldWidget({value,onChange,onRowOrderChange,type,settings={},options,d
       ...(!readonly&&settings.allowDelete!==false?[{key:'remove',width:44,render:(_:any,__:any,index:number)=><Button danger type="text" aria-label={`删除明细第 ${index+1} 行`} icon={<DeleteOutlined/>} onClick={()=>changeRows(entries.filter((_:any,i:number)=>i!==index))}/>}]:[]),
     ]}/>{!readonly&&settings.allowAdd!==false&&<Button size="small" icon={<PlusOutlined/>} disabled={!columns.length||rows.length>=(settings.maxRows||200)} onClick={()=>changeRows([...entries,{row:{},index:null}])}>新增明细行</Button>}</Space>;
   }
-  const inputProps={...props,value:value??'',onChange:(event:React.ChangeEvent<HTMLInputElement|HTMLTextAreaElement>)=>onChange?.(event.target.value),onBlur:()=>{if(typeof value==='string')onChange?.(normalizeText(value,settings));},minLength:settings.minLength,maxLength:settings.maxLength};
+  const inputProps={...props,readOnly:readOnly || type==='readonly-text',value:value??'',onChange:(event:React.ChangeEvent<HTMLInputElement|HTMLTextAreaElement>)=>onChange?.(event.target.value),onBlur:()=>{if(typeof value==='string')onChange?.(normalizeText(value,settings));},minLength:settings.minLength,maxLength:settings.maxLength};
   if(type==='textarea')return <Input.TextArea {...inputProps} rows={settings.rows||3}/>;
-  return <Input {...inputProps} readOnly={type==='readonly-text'} type={settings.textFormat==='email'?'email':settings.textFormat==='password'?'password':'text'}/>;
+  return <Input {...inputProps} type={settings.textFormat==='email'?'email':settings.textFormat==='password'?'password':'text'}/>;
 }
 
 export default function FieldControl(props:WidgetProps){

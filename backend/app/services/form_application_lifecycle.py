@@ -5,7 +5,7 @@ from fastapi import HTTPException
 from sqlalchemy import select, text
 from app.core.principal import current_user_id
 from app.core.production_errors import coded_error
-from app.models.relational import AuditLog, DynamicRecord, Form, WorkflowBinding, WorkflowInstance, User
+from app.models.relational import AuditLog, DynamicRecord, Form, WorkflowBinding, WorkflowDef, WorkflowInstance, User
 
 
 APPROVAL_STATUS_FIELD = '_approval_status'
@@ -21,6 +21,18 @@ def approval_record_ids(form):
 
 async def has_approval_history(db, form):
     return bool(await db.scalar(select(approval_record_ids(form).exists())))
+
+
+async def runtime_approval_capabilities(db, form):
+    can_submit = bool(await db.scalar(
+        select(WorkflowBinding.id).join(WorkflowDef, WorkflowDef.id == WorkflowBinding.workflow_id)
+        .where(WorkflowBinding.tenant_id == form.tenant_id, WorkflowBinding.form_id == form.id,
+               WorkflowBinding.enabled.is_(True), WorkflowBinding.trigger_action == 'submit',
+               WorkflowDef.tenant_id == form.tenant_id, WorkflowDef.status.in_(['published', 'active']))
+        .limit(1)
+    ))
+    has_approval = (can_submit and form.code not in {'material-application', 'alert-center'}) or await has_approval_history(db, form)
+    return can_submit, has_approval
 
 
 def split_approval_filters(filters, *, error_code='RECORD_FILTER_INVALID'):

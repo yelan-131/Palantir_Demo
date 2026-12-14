@@ -16,6 +16,10 @@ function resetSettings(previous: PageWidget, next: PageWidget, hasOldSource: boo
   const newFilter = next.filterSettings;
   const settings: Array<[boolean, string]> = [
     [hasOldSource && changedText(previous.dimension, next.dimension), '分组字段'],
+    [changedSetting(previous.groupByFields, next.groupByFields), '分组层级'],
+    [changedText(previous.titleField, next.titleField), '记录标题字段'],
+    [changedText(previous.treeSettings?.manualTargetId, next.treeSettings?.manualTargetId), '自定义节点联动'],
+    [changedText(previous.treeSettings?.fieldTargetId, next.treeSettings?.fieldTargetId), '字段分组联动'],
     [changedText(previous.measure, next.measure) || (Boolean(previous.aggregate) && previous.aggregate !== 'count' && previous.aggregate !== next.aggregate), '统计口径'],
     [changedText(previous.expression, next.expression), '自定义公式'],
     [changedText(previous.sharedMetricId, next.sharedMetricId), '共享指标引用'],

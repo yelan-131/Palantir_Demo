@@ -21,6 +21,16 @@ export function formatServerDateTime(value?: string | number | Date | null, fall
   return date.toLocaleString('zh-CN', { hour12: false });
 }
 
+export function formatServerMinute(value?: string | number | Date | null, fallback = '-') {
+  const date = parseServerDate(value);
+  if (!date) return fallback;
+
+  const pad = (part: number) => String(part).padStart(2, '0');
+  const day = [date.getFullYear(), pad(date.getMonth() + 1), pad(date.getDate())].join('-');
+  const time = [pad(date.getHours()), pad(date.getMinutes())].join(':');
+  return day + ' ' + time;
+}
+
 export function formatServerShortDateTime(value?: string | number | Date | null, fallback = '-') {
   const date = parseServerDate(value);
   if (!date) return fallback;

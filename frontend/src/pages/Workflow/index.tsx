@@ -4,9 +4,15 @@ import {
   SearchOutlined,
   RightOutlined,
 } from '@/components/Icon/ant';
-import { Alert, Button, Drawer, Input, Modal, Select, Space, Tabs, Tag, Timeline, Typography, message, type InputRef } from 'antd';
+import { Alert, Button, Drawer, Input, Modal, Select, Space, Spin, Tabs, Tag, Typography, message, type InputRef } from 'antd';
 import { useAuthStore } from '../../stores/authStore';
 import RefreshButton from '@/components/RefreshButton';
+import { CanonThemeScope } from '@/theme/ThemeCardProvider';
+import ApprovalHistory, { type HistoryEntry } from '@/components/RecordDetail/ApprovalHistory';
+import DetailGrid from '@/components/RecordDetail/DetailGrid';
+import ReadOnlyRecordForm from '@/components/RecordDetail/ReadOnlyRecordForm';
+import { visibleDetailFields } from '@/components/RecordDetail/RecordFormFields';
+import { recordDetailWidth, useRecordDrawerReady, useRecordFormSchema } from '@/components/RecordDetail/useRecordFormSchema';
 import { useListMemory } from '@/hooks/useListMemory';
 import { StateBlock } from '@/components/StateBlock';
 import { deferEffect } from '@/utils/deferEffect';
@@ -14,11 +20,14 @@ import { canKeepPreviousResult, currentResult, type QueryResult } from '@/utils/
 import { createRef, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { getFormReferenceOptions, wfApproveOrReject, wfListBusinessItems } from '@/services/api';
-import { displayWorkflowValue } from './fieldDisplay';
+import {
+  currentAssigneeLabel, displayWorkflowValue, fieldNewValue, fieldOldValue, formatValue, isChangedField,
+  isMaskedWorkflowField, workflowFormData, type WorkflowAssignee, type WorkflowBusinessField,
+} from './fieldDisplay';
 import { uniqueWorkflowItems, workspaceStatus } from '../Workspace/workspaceData';
 import { APPROVAL_NOTIFICATIONS_CHANGED } from '@/components/NotificationCenter';
 import { WORKFLOW_VIEWS, normalizedWorkflowView as normalizedView } from '@/config/navigation';
-import { formatServerDateTime } from '@/utils/dateTime';
+import { formatServerMinute } from '@/utils/dateTime';
 import './workflow.css';
 
 export type WorkflowTab = 'draft' | 'pending' | 'running' | 'done' | 'returned' | 'rejected';
@@ -42,23 +51,6 @@ type WorkflowBusinessForm = {
   applications?: WorkflowBusinessApplication[];
 };
 
-type WorkflowBusinessField = {
-  field_name: string;
-  label: string;
-  value?: unknown;
-  field_type?: string;
-  control_type?: string | null;
-  required?: boolean;
-  enum_values?: Record<string, unknown> | null;
-  ui_config?: Record<string, unknown> | null;
-  value_labels?: Record<string, string>;
-  changed?: boolean;
-  old_value?: unknown;
-  previous_value?: unknown;
-  before_value?: unknown;
-  new_value?: unknown;
-};
-
 type WorkflowBusinessItem = {
   id: string;
   source: 'dynamic_record' | 'workflow_instance' | string;
@@ -80,11 +72,11 @@ type WorkflowBusinessItem = {
     current_node_id?: string;
     current_step?: number;
     approvals?: Array<{ id: number; node_id?: string | null; approver_id?: number | null; approver_name?: string | null; action?: string | null; comment?: string | null; acted_at?: string | null }>;
-    current_assignees?: Array<{ id: number; name: string; username?: string | null }>;
+    current_assignees?: WorkflowAssignee[];
   } | null;
   fields?: WorkflowBusinessField[];
   current_node?: string;
-  current_assignees?: Array<{ id: number; name: string; username?: string | null }>;
+  current_assignees?: WorkflowAssignee[];
   updated_at?: string | null;
   created_at?: string | null;
   route_path?: string | null;
@@ -107,7 +99,7 @@ const emptyTitles: Record<InboxTab, string> = {
 const emptyDataset: WorkflowBusinessDataset = { applications: [], forms: [], items: [], view_counts: {} };
 
 function actionLabel(action?: string | null) {
-  return ({ approve: '审批通过', reject: '驳回申请', return: '退回申请', cancel: '取消申请' } as Record<string, string>)[action || ''] || action || '等待处理';
+  return ({ approve: '审批通过', reject: '驳回申请', return: '退回申请', cancel: '取消申请', skipped: '已跳过' } as Record<string, string>)[action || ''] || action || '等待处理';
 }
 
 function actionError(error: unknown) {
@@ -131,36 +123,6 @@ function unwrapDataset(payload: unknown): WorkflowBusinessDataset {
   };
 }
 
-function formatValue(value: unknown) {
-  if (value === undefined || value === null || value === '') return '-';
-  if (typeof value === 'boolean') return value ? '是' : '否';
-  if (typeof value === 'object') return JSON.stringify(value);
-  return String(value);
-}
-
-function formatTime(value?: string | null) {
-  return formatServerDateTime(value);
-}
-
-function fieldOldValue(field: WorkflowBusinessField) {
-  if ('old_value' in field) return field.old_value;
-  if ('previous_value' in field) return field.previous_value;
-  if ('before_value' in field) return field.before_value;
-  return undefined;
-}
-
-function fieldNewValue(field: WorkflowBusinessField) {
-  if ('new_value' in field) return field.new_value;
-  return field.value;
-}
-
-function isChangedField(field: WorkflowBusinessField) {
-  const oldValue = fieldOldValue(field);
-  if (field.changed) return true;
-  if (oldValue === undefined) return false;
-  return formatValue(oldValue) !== formatValue(fieldNewValue(field));
-}
-
 function isChoiceField(field: WorkflowBusinessField) {
   const fieldType = String(field.field_type || '').toLowerCase();
   const controlType = String(field.control_type || field.ui_config?.controlType || field.ui_config?.control_type || '').toLowerCase();
@@ -172,8 +134,7 @@ function splitChoiceValues(value: unknown) {
   return [formatValue(value)];
 }
 
-function renderBusinessFieldValue(field: WorkflowBusinessField) {
-  const changed = isChangedField(field);
+function renderBusinessFieldValue(field: WorkflowBusinessField, changed: boolean) {
   const value = fieldNewValue(field);
   const content = isChoiceField(field) && formatValue(value) !== '-' ? (
     <span className="workflow-business-choice-values">
@@ -186,20 +147,14 @@ function renderBusinessFieldValue(field: WorkflowBusinessField) {
   );
 
   return (
-    <div className={changed ? 'workflow-business-sheet-value is-changed' : 'workflow-business-sheet-value'}>
+    <>
       {content}
       {changed && <details className="workflow-field-change">
         <summary aria-label={`查看${field.label}变更前的值`}>变更前</summary>
         <span>{displayWorkflowValue(field, fieldOldValue(field))}</span>
       </details>}
-    </div>
+    </>
   );
-}
-
-function currentAssigneeLabel(item: WorkflowBusinessItem) {
-  const assignees = item.current_assignees || item.workflow?.current_assignees || [];
-  if (!assignees.length) return item.status === 'done' ? '已完成' : '-';
-  return assignees.map((assignee) => assignee.name || assignee.username || `用户 #${assignee.id}`).join('、');
 }
 
 export default function WorkflowPage() {
@@ -246,6 +201,7 @@ export default function WorkflowPage() {
   const [selectedId, setSelectedId] = useListMemory<string | undefined>('workflow-selection', undefined);
   const [previousScope, setPreviousScope] = useListMemory('workflow-scope', scope);
   const [detailOpen, setDetailOpen] = useState(false);
+  const [closingDetail, setClosingDetail] = useState(false);
   const openedInstance = useRef<string | null>(null);
   const [instanceNotice, setInstanceNotice] = useState('');
   const [approvalLoading, setApprovalLoading] = useState<'approve' | 'reject' | null>(null);
@@ -277,7 +233,8 @@ export default function WorkflowPage() {
       next.items = uniqueWorkflowItems(next.items, sourceScoped ? { formId: sourceFormId, recordId: sourceRecordId } : undefined);
       const requests = new Map<string, Promise<Record<string, string>>>();
       await Promise.all(next.items.flatMap(item => (item.fields || []).map(async field => {
-        if (!item.form || field.value == null || field.value === '') return;
+        const value = fieldNewValue(field);
+        if (!item.form || field.visible === false || isMaskedWorkflowField(field) || value == null || value === '') return;
         let relation = field.ui_config?.relation_config;
         try { if (typeof relation === 'string') relation = JSON.parse(relation); } catch { return; }
         if (!relation || typeof relation !== 'object') return;
@@ -285,8 +242,9 @@ export default function WorkflowPage() {
         if (!source.target_model && !source.target_form_code && !source.source_kind) return;
         const settings = field.ui_config?.typeSettings as { search?: { filters?: Array<{ source?: string; sourceField?: string }> } } | undefined;
         const dependencies = (settings?.search?.filters || []).filter(filter => filter.source === 'field' && filter.sourceField).map(filter => filter.sourceField!);
-        const context = Object.fromEntries((item.fields || []).filter(candidate => dependencies.includes(candidate.field_name)).map(candidate => [candidate.field_name, candidate.value]));
-        const ids = Array.isArray(field.value) ? field.value : [field.value];
+        const context = Object.fromEntries((item.fields || []).filter(candidate => candidate.visible !== false && !isMaskedWorkflowField(candidate)
+          && dependencies.includes(candidate.field_name)).map(candidate => [candidate.field_name, fieldNewValue(candidate)]));
+        const ids = Array.isArray(value) ? value : [value];
         const labels = await Promise.all(ids.filter(value => ['string', 'number'].includes(typeof value) && !String(value).includes('*')).map(async selected => {
           const key = JSON.stringify([item.form!.id, field.field_name, selected, context]);
           if (!requests.has(key)) requests.set(key, getFormReferenceOptions(item.form!.id, field.field_name, context, { selected: selected as string | number })
@@ -294,7 +252,7 @@ export default function WorkflowPage() {
             .catch(() => ({})));
           return requests.get(key)!;
         }));
-        field.value_labels = Object.assign({}, ...labels);
+        field.value_labels = Object.assign({}, field.value_labels, ...labels);
       })));
       if (request !== loadRequestId.current) return;
       setResult({ key: scope, value: next });
@@ -369,6 +327,7 @@ export default function WorkflowPage() {
   }, [sourceItems, sourceScoped, activeTab, loading, loadError, searchParams, setSearchParams]);
 
   const closeWorkflowDetail = () => {
+    setClosingDetail(true);
     setDetailOpen(false);
     if (!searchParams.has('instance_id')) return;
     const next = new URLSearchParams(searchParams);
@@ -387,7 +346,7 @@ export default function WorkflowPage() {
     if (formFilter && item.form?.id !== formFilter) return false;
     if (!text) return true;
     return [item.title, item.summary, item.form?.name, item.form?.code, item.application?.name,
-      item.workflow?.id, item.record?.id, ...(item.fields || []).map(field => displayWorkflowValue(field, field.value))]
+      item.workflow?.id, item.record?.id, ...(item.fields || []).filter(field => field.visible !== false).map(field => displayWorkflowValue(field, fieldNewValue(field)))]
       .some(value => String(value || '').toLowerCase().includes(text));
   }), [sourceItems, hasFilters, formFilter, text]);
   // An item can belong to several views. Keep each authorized submission once in the summary.
@@ -399,6 +358,19 @@ export default function WorkflowPage() {
   const selectedItem = sourceItems.find((item) => item.id === selectedId);
   const selectedStatus = selectedItem && workspaceStatus(selectedItem, dataset.forms);
   const canApproveSelectedItem = Boolean(selectedItem?.can_approve && selectedItem.workflow?.id);
+  const objectAction = selectedItem?.route_path?.startsWith('/data-center/objects?');
+  const formId = !objectAction ? selectedItem?.form?.id : undefined;
+  // Keep the selected layout and width during the exit animation. Scope and
+  // selection changes must still invalidate the old form immediately.
+  const keepForm = detailOpen || closingDetail;
+  const formSource = useMemo(() => keepForm && formId ? { formId } : undefined,
+    [scope, keepForm, formId, selectedItem?.id, selectedItem?.workflow?.id]);
+  const { schema, retry } = useRecordFormSchema(formSource);
+  const formData = useMemo(() => schema?.fields && selectedItem
+    ? workflowFormData(visibleDetailFields(schema.fields), selectedItem.fields || [], selectedItem.record?.id)
+    : undefined, [schema, selectedItem]);
+  const drawerReady = useRecordDrawerReady(detailOpen && Boolean(selectedItem), !formId || Boolean(schema));
+  const drawerWidth = recordDetailWidth(formData?.fields, schema?.view, formData?.record._fieldStates);
 
   // A refresh can remove the action while keeping the same row and detail open.
   useLayoutEffect(() => {
@@ -487,30 +459,28 @@ export default function WorkflowPage() {
   const renderWorkflowDetail = () => {
     if (!selectedItem || !selectedStatus) return null;
 
-    const fields = selectedItem.fields || [];
     const saved = selectedStatus.key === 'saved';
-    const objectAction = selectedItem.route_path?.startsWith('/data-center/objects?');
-    const metaFields = [
-      ...(!objectAction ? [
-        { label: '所属应用', value: selectedItem.application?.name || '未绑定应用' },
-        { label: '业务表单', value: selectedItem.form?.name || '未绑定表单' },
-      ] : []),
-      { label: '发起人', value: initiatorLabel(selectedItem) || '—' },
-      objectAction ? { label: '申请编号', value: `#${selectedItem.workflow?.id}` }
-        : { label: '记录编号', value: selectedItem.record?.id ? `#${selectedItem.record.id}` : '-' },
-      ...(saved ? [
-        { label: '填报方式', value: selectedStatus.description },
-        { label: '保存时间', value: formatTime(selectedItem.updated_at || selectedItem.created_at) },
-      ] : [
-        { label: '当前节点', value: selectedItem.current_node || selectedStatus.description },
-        { label: '当前处理人', value: currentAssigneeLabel(selectedItem) },
-      ]),
-    ];
-    const detailFields = fields.map((field) => ({
-      ...field,
-      label: field.label || field.field_name,
-      value: fieldNewValue(field),
-    }));
+    // Object actions and stand-alone workflows have no published business form.
+    const detailFields = formId ? [] : (selectedItem.fields || []).filter(field => field.visible !== false).map(field => {
+      const changed = isChangedField(field);
+      return {
+        key: field.field_name, label: field.label || field.field_name,
+        required: field.required, changed, value: renderBusinessFieldValue(field, changed),
+      };
+    });
+    const formContent = formId ? (
+      schema?.error
+        ? <Alert type="error" showIcon message={schema.error} action={<Button size="small" onClick={retry}>重试</Button>} />
+        : formData && schema?.view
+          ? <CanonThemeScope>
+              <ReadOnlyRecordForm {...formData} formId={formId} formName={selectedItem.form?.name || selectedItem.title} view={schema.view} />
+            </CanonThemeScope>
+          : <Spin tip="正在加载表单"><div className="mf-detail-loading" /></Spin>
+    ) : (
+      <section className="workflow-business-sheet">
+        <DetailGrid fields={detailFields} />
+      </section>
+    );
     const approvals = selectedItem.workflow?.approvals || [];
     const currentNodeId = selectedItem.workflow?.current_node_id;
     const currentNodeName = selectedItem.current_node || selectedStatus.label;
@@ -520,73 +490,42 @@ export default function WorkflowPage() {
     const pendingNames = currentPendingApprovals.map(approval => approval.approver_name).filter(Boolean);
     const currentAssignees = currentAssigneeLabel(selectedItem);
     const waitingFor = currentAssignees === '-' ? pendingNames.join('、') : currentAssignees;
-    const timelineItems = saved ? [] : [
-      {
-        color: `var(--mf-${selectedStatus.tone})`,
-        children: (
-          <div className="workflow-step-item">
-            <strong>{currentNodeName}</strong>
-            {currentPendingApprovals.length > 0 && <span>{waitingFor ? `等待 ${waitingFor} 处理` : '等待处理'}</span>}
-          </div>
-        ),
-      },
-      ...approvals.filter(approval => !currentPendingApprovals.includes(approval)).map((approval) => ({
-        color: approval.action === 'reject' ? 'var(--mf-danger)' : approval.action ? 'var(--mf-success)' : 'var(--mf-muted)',
-        children: (
-          <div className="workflow-step-item">
-            <strong>{currentNodeId && approval.node_id === currentNodeId ? currentNodeName : approval.node_id || '审批节点'}</strong>
-            <span>{approval.action ? `${approval.approver_name || '处理人'} ${actionLabel(approval.action)} · ${formatTime(approval.acted_at)}` : `等待 ${approval.approver_name || '处理人'} 处理`}</span>
-            {approval.comment && <span>意见：{approval.comment}</span>}
-          </div>
-        ),
-      })),
-    ];
+    const history: HistoryEntry[] = approvals
+      .filter(approval => !currentPendingApprovals.includes(approval))
+      .map(approval => ({
+        title: actionLabel(approval.action),
+        actor: approval.approver_name || '处理人',
+        // Approval actions are local wall times. The instance timestamps use the server's UTC convention.
+        time: approval.acted_at ? formatServerMinute(Date.parse(approval.acted_at), '') : undefined,
+        comment: approval.comment || undefined,
+        tone: approval.action === 'approve' ? 'success' : approval.action === 'reject' ? 'danger' : 'neutral',
+        node: currentNodeId && approval.node_id === currentNodeId ? currentNodeName : approval.node_id || '审批节点',
+      }));
+    if (!history.length || ['pending', 'running', 'returned'].includes(selectedItem.status)) {
+      history.push({
+        title: currentNodeName, tone: selectedStatus.tone,
+        actor: waitingFor && waitingFor !== '已完成' ? `等待 ${waitingFor} 处理`
+          : currentPendingApprovals.length ? '等待处理' : undefined,
+      });
+    }
 
     return (
-      <div className="workflow-detail-content">
+      <div className="workflow-detail-content mf-detail-content">
         <Tabs
+          key={selectedItem.id}
           className="workflow-detail-tabs"
           items={[
             {
-              key: 'form',
-              label: objectAction ? '申请依据' : '表单数据',
-              children: (
-                <div className="workflow-tab-page">
-                  <section className="workflow-business-sheet">
-                    {detailFields.length > 0 && <div className="workflow-business-sheet-grid">
-                      {detailFields.map((field) => (
-                        <div className="workflow-business-sheet-cell" key={field.label}>
-                          <span className="workflow-business-sheet-label">
-                            {field.required ? <em>*</em> : null}
-                            {field.label}
-                          </span>
-                          {renderBusinessFieldValue(field)}
-                        </div>
-                      ))}
-                    </div>}
-                    <div className="workflow-business-sheet-grid">
-                      {metaFields.map(field => <div className="workflow-business-sheet-cell" key={field.label}>
-                        <span className="workflow-business-sheet-label">{field.label}</span>
-                        <div className="workflow-business-sheet-value"><strong>{field.value}</strong></div>
-                      </div>)}
-                    </div>
-                  </section>
-                </div>
-              ),
+              key: 'form', label: objectAction ? '申请依据' : '表单数据',
+              children: <>
+                {formContent}
+                {saved && <p className="workflow-saved-note">{selectedStatus.description}</p>}
+              </>,
             },
             ...(saved ? [] : [{
-              key: 'progress',
-              label: '流程进度',
-              children: (
-                <div className="workflow-tab-page">
-                  <div className="workflow-progress-card">
-                    <div className="workflow-form-section-title">审批记录</div>
-                    <p className="workflow-progress-updated">更新于 {formatTime(selectedItem.updated_at || selectedItem.created_at)}</p>
-                    <Timeline items={timelineItems} />
-                  </div>
-
-                </div>
-              ),
+              key: 'progress', label: '流程进度',
+              children: <ApprovalHistory title="审批记录" entries={history}
+                updated={formatServerMinute(selectedItem.updated_at || selectedItem.created_at, '')} />,
             }]),
           ]}
         />
@@ -683,7 +622,7 @@ export default function WorkflowPage() {
                 <span className="workflow-inbox-meta"><span>发起人</span>{initiator || '—'}</span>
                 <span className="workflow-inbox-meta workflow-inbox-time">
                   <span>{timeLabel}</span>
-                  {formatTime(showUpdateTime ? item.updated_at || item.created_at : item.created_at || item.updated_at)}
+                  {formatServerMinute(showUpdateTime ? item.updated_at || item.created_at : item.created_at || item.updated_at)}
                 </span>
                 <span className="workflow-inbox-status" data-status={status.key} data-tone={status.tone}>{status.label}</span>
                 <span className="workflow-inbox-action">
@@ -702,7 +641,9 @@ export default function WorkflowPage() {
       </section>
 
       <Drawer
-        className="workflow-detail-drawer workflow-approval-drawer"
+        className="workflow-detail-drawer workflow-approval-drawer mf-canon-form"
+        rootClassName="mf-canon-form-root"
+        destroyOnHidden
         closable={{ placement: 'end' }}
         title={selectedItem && selectedStatus ? (
           <div className="workflow-approval-drawer-heading">
@@ -712,14 +653,15 @@ export default function WorkflowPage() {
             </span>
           </div>
         ) : '流程详情'}
-        width="min(560px, calc(100vw - 12px))"
+        width={drawerWidth}
         placement="right"
-        open={detailOpen && Boolean(selectedItem)}
+        open={drawerReady}
         onClose={closeWorkflowDetail}
+        afterOpenChange={() => setClosingDetail(false)}
         extra={selectedItem ? (
           <Space size={6}>
             <Button size="small" disabled={!selectedItem.route_path} onClick={() => openSourceRecord(selectedItem)}>
-              {selectedItem.route_path?.startsWith('/data-center/objects?') ? '查看对象' : '打开表单'}
+              {objectAction ? '查看对象' : '打开表单'}
             </Button>
           </Space>
         ) : null}

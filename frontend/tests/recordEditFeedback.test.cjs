@@ -4,6 +4,7 @@ const path = require('node:path');
 const { test } = require('node:test');
 const vm = require('node:vm');
 const ts = require('typescript');
+const { publishedFormLayout } = require('./recordFormRuntime.cjs');
 const editModule = { exports: {} };
 vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '../src/utils/recordEdit.ts'), 'utf8'), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
@@ -69,7 +70,7 @@ function editor() {
       success: text => ctx.successes.push(text),
     },
     getPlatformForm: async () => response({ fields }),
-    mapPlatformField: field => field, normalizeFormAppearance: () => ({}),
+    mapPlatformField: field => field, publishedFormLayout,
     getPlatformDynamicRecord: async (_, id) => record(id),
     updatePlatformDynamicRecord: async (formId, id, data, expected, revision) => {
       ctx.writes.push({ formId, id, data: { ...data }, expected: { ...expected }, ...(revision && {revision}) });

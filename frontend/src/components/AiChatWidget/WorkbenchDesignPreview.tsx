@@ -17,7 +17,7 @@ const fieldControls: Record<string, string> = {
   boolean: 'switch', attachment: 'upload',
 };
 const widgetLabels: Record<string, string> = {
-  'record-list': '业务列表', 'record-filter': '筛选', metric: '指标卡', chart: '图表', workspace: '工作台',
+  'record-list': '业务列表', 'record-filter': '筛选', 'record-tree': '树状视图', metric: '指标卡', chart: '图表', workspace: '工作台',
 };
 
 function FormPreview({ preview }: { preview: Extract<DesignPreview, {kind: 'form'}> }) {
@@ -50,7 +50,7 @@ function PagePreview({ definition }: { definition: Extract<DesignPreview, {kind:
         style={widget.customWidth ? { flex: `0 0 ${widget.customWidth}px`, maxWidth: '100%' } : undefined}>
         <WidgetFrame heading={widget.title} description={widget.appearance?.subtitle}
           presentation={resolvePresentation(definition, widget)}
-          canon={widget.type === 'record-list' || widget.type === 'record-filter'}
+          canon={widget.type === 'record-list' || widget.type === 'record-filter' || widget.type === 'record-tree'}
           style={{ minHeight: widgetFrameHeight(widget) }}>
           {widget.type === 'record-list' && widget.listSettings?.columns?.length
             ? <Table size="small" pagination={false} dataSource={[]} locale={{ emptyText: '布局预览' }}

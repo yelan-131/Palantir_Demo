@@ -23,10 +23,11 @@ import {useReportWorkspaceReadiness} from '@/components/AiChatWidget/workspaceRe
 import {applyComponentOperations, newComponent, type AddableWidgetType} from './componentOperations';
 import {isWidgetAvailable, widgetRegistry} from './widgetRegistry';
 import type {ComponentPageAnalyticsData} from './widgetRenderers';
+import {treeListFilters, type TreeEditor, type TreeSelection} from './recordTree';
 import DynamicPage from '../DynamicPage';
 import type {RuntimeAnalyticsData} from '../AppPrograms/analyticsTypes';
 import {
-  businessDataComponent, canvasDataDefinition, componentQuery, contextSourceId, listFilters, mergeListFilters, moveWidget,
+  businessDataComponent, canvasDataDefinition, componentQuery, contextSourceId, isManualTree, listFilters, mergeListFilters, moveWidget,
   pageDataSignature, pageFilterState, pagePresentation, pendingDataCard, pendingSharedFilter, retainFilters, retainWidgetFilterQueries, widgetFilterSignature, widgetFrameHeight, widgetSourceId,
   widgetsById, type FilterContribution, type PageDefinition, type PageState, type PageWidget, type SubmittedFilter,
 } from './model';
@@ -119,6 +120,8 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
   const [editing, setEditing] = useState(false);
   const [previewing, setPreviewing] = useState(false);
   const [selected, setSelected] = useState<string>();
+  const [treeFocus, setTreeFocus] = useState<{widgetId: string; nodeId: string}>();
+  const [treeSelections, setTreeSelections] = useState<Record<string, TreeSelection[]>>({});
   const [panel,setPanel] = useState<Panel>('widget');
   const [widgetTab,setWidgetTab] = useState<WidgetTab>('basic');
   const [propertyTarget, setPropertyTarget] = useState<PropertyTarget>();
@@ -204,8 +207,11 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
   const source = sourceId ? sources[sourceId] : undefined;
   const needsPublishedSource = selectedWidget?.type==='record-list' && (widgetTab==='basic'||widgetTab==='data')
     || selectedWidget?.type==='record-filter' && widgetTab==='data' && Boolean(selectedWidget.targetWidgetIds?.length)
-    || widgetTab==='data' && (selectedWidget?.type==='metric' || selectedWidget?.type==='chart');
-  const publishedSourceId = admin && editing && panel==='widget' && !sourceActive && needsPublishedSource ? sourceId : undefined;
+    || widgetTab==='data' && (selectedWidget?.type==='metric' || selectedWidget?.type==='chart' || selectedWidget?.type==='record-tree');
+  const treeTarget = isManualTree(selectedWidget) ? active?.widgets.find(widget=>
+    widget.type==='record-list' && widget.id===selectedWidget?.treeSettings?.manualTargetId) : undefined;
+  const publishedSourceId = admin && editing && panel==='widget' && !sourceActive && needsPublishedSource
+    ? (treeTarget ? widgetSourceId(active, treeTarget) : sourceId) : undefined;
   const publishedSourceKey = publishedSourceId ? JSON.stringify([accountKey, publishedSourceId, refreshKey]) : undefined;
   const publishedSource = publishedSourceKey && publishedSourceState?.key === publishedSourceKey ? publishedSourceState : undefined;
   const globalSource = active?.sourceFormId ? sources[active.sourceFormId] : undefined;
@@ -224,6 +230,7 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
     if(resolvedIdentity.current===loadIdentity)return;
     resolvedIdentity.current=undefined;
     setChartTables({});
+    setTreeFocus(undefined);
     let current = true;
     setSourceEditor(undefined);sourceInitialTab.current=undefined;pendingWidgetTab.current=undefined;setWidgetTab('basic');setPropertyTarget(undefined);
     setVersionConflict(false);setReloadPrompt(false);
@@ -305,10 +312,13 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
 
   const sourceIds = new Set([active?.sourceFormId, ...(active?.widgets || []).map(item=>widgetSourceId(active,item))].filter((id): id is number=>Boolean(id)));
   const sourceIdsKey = JSON.stringify([...sourceIds].sort());
+  const treeSourceIdsKey = JSON.stringify([...new Set(active?.widgets.filter(widget=>widget.type==='record-tree')
+    .map(widget=>widgetSourceId(active,widget)).filter(id=>id!=null))].sort());
   useEffect(() => {
     if (!pageResolved) return;
     let current = true;
     const ids: number[] = JSON.parse(sourceIdsKey);
+    const treeSourceIds = new Set<number>(JSON.parse(treeSourceIdsKey));
     setSourceSnapshot(previous=>({
       scope: sourceScope,
       forms: previous?.scope === sourceScope
@@ -317,13 +327,13 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
     setSourceErrors({});
     Promise.all(ids.map(async id => {
       try {
-        const response = await getPlatformForm(id, designerSource ? {schema:'draft', scope:'designer'} : {schema:'published',scope:'list'});
+        const response = await getPlatformForm(id, designerSource ? {schema:'draft', scope:'designer'} : {schema:'published',scope:treeSourceIds.has(id)?'filters':'list'});
         if(current)setSourceSnapshot(previous=>previous?.scope === sourceScope
           ? {scope: sourceScope, forms: {...previous.forms, [id]: unwrap<PlatformForm>(response)}} : previous);
       } catch(failure) { if(current)setSourceErrors(previous=>({...previous,[id]:errorText(failure)})); }
     }));
     return ()=>{current=false;};
-  }, [pageResolved, sourceScope, sourceIdsKey, refreshKey, designerSource]);
+  }, [pageResolved, sourceScope, sourceIdsKey, treeSourceIdsKey, refreshKey, designerSource]);
 
   useEffect(() => {
     if (!publishedSourceId || !publishedSourceKey) return;
@@ -354,6 +364,15 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
     && (waitingForFilters || dataRequest?.key !== analyticsKey || dataRequest.loading));
   const dataForWidget = (id: string) => data ?? (loadingData && analyticsResult?.scope === scope
     && widgetKeys.has(id) && analyticsResult.widgetKeys.get(id) === widgetKeys.get(id) ? analyticsResult.value : undefined);
+  const treeFilterSignature = JSON.stringify([filters,visibleChartFilters,widgetFilters]);
+  // Tree selections are runtime state. Clear them before a new page or query can inherit an old selection.
+  useLayoutEffect(()=>{setTreeSelections({});},[loadIdentity,editing,previewing,publishedVersion]);
+  useLayoutEffect(()=>{
+    setTreeSelections(previous=>{
+      const keep = Object.entries(previous).filter(([id])=>isManualTree(active?.widgets.find(widget=>widget.id===id)));
+      return keep.length===Object.keys(previous).length ? previous : Object.fromEntries(keep);
+    });
+  },[treeFilterSignature,refreshKey,dataSignature]);
   useLayoutEffect(() => {
     if (!editingCanvas || !draft || saving || sourceActive) return;
     const {definition, merged} = mergeListFilters(draft);
@@ -673,9 +692,12 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
   const add = (type: AddableWidgetType) => {
     if (!draft || !isWidgetAvailable(type, workspace)) return;
     const id = `widget-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    const widget = newComponent(draft, id, type, fields[0]?.field_name);
+    const firstField = type === 'record-tree'
+      ? globalFields.find(field=>field.visible_in_list && field.field_type==='enum') ?? globalFields.find(field=>field.visible_in_list)
+      : fields[0];
+    const widget = newComponent(draft, id, type, firstField?.field_name);
     changeDraft({...draft, widgets:type==='record-filter'?[widget,...draft.widgets]:[...draft.widgets,widget]});
-    setSelected(id);setPanel('widget');setWidgetTab('data');setPropertyTarget(undefined);
+    setSelected(id);setPanel('widget');setWidgetTab(type==='record-tree'?'basic':'data');setPropertyTarget(undefined);
   };
   const move = (id: string, offset: number) => {
     if (!draft) return;
@@ -690,7 +712,7 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
     event.preventDefault(); event.stopPropagation();
     const type = event.dataTransfer.getData('component/type');
     if (isWidgetAvailable(type, workspace)) add(type);
-    else if (target) changeDraft(moveWidget(draft, event.dataTransfer.getData('component/id'), target));
+    else if (target && event.dataTransfer.getData('component/id')) changeDraft(moveWidget(draft, event.dataTransfer.getData('component/id'), target));
   };
   const leaveEditor = (discard = true) => {
     const blockedRoute = routeExit.current;
@@ -831,6 +853,28 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
     const pageFilters = formId===active.sourceFormId ? externalFilters : [];
     setDrilldown({formId,title:`${item.title} · 来源明细`,search:query.search,filters:[...pageFilters,...query.filters]});
   };
+  const treeEditorFor = (item?: PageWidget): TreeEditor | undefined => {
+    if (!editingCanvas || saving || sourceActive || !draft || item?.type !== 'record-tree') return;
+    const nodes = item.treeSettings?.nodes ?? [];
+    const activeId = treeFocus?.widgetId === item.id && nodes.some(node=>node.id===treeFocus.nodeId)
+      ? treeFocus.nodeId : nodes[0]?.id;
+    const focusNode = (id?: string, focusName = false) => {
+      setSelected(item.id);
+      setPanel('widget');
+      setWidgetTab('data');
+      setTreeFocus(id ? {widgetId:item.id, nodeId:id} : undefined);
+      setPropertyTarget(id && isManualTree(item) ? {section:'tree-node', focusName} : undefined);
+    };
+    return {
+      selectedId: selected===item.id && panel==='widget' && widgetTab==='data' ? activeId : undefined,
+      onSelect: focusNode,
+      onChange: (nextNodes, nextId) => {
+        changeDraft({...draft, widgets:draft.widgets.map(widget=>widget.id===item.id
+          ? {...widget, treeSettings:{...widget.treeSettings, nodes:nextNodes}} : widget)});
+        focusNode(nextId, nextNodes.length > nodes.length);
+      },
+    };
+  };
   const renderWidget = (item: PageWidget, fitTableHeight: boolean, chartAsTable: boolean, chartValue?: string) => {
     const registration = widgetRegistry[item.type];
     const Renderer = widgetRenderers.get(item.type);
@@ -838,7 +882,8 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
 
     let source: PlatformForm | undefined;
     let pageFilters: FilterContribution['filters'] = [];
-    if (registration.requiresForm) {
+    const usesQuery = registration.usesPageQuery && !isManualTree(item);
+    if (registration.requiresForm && !isManualTree(item)) {
       const pendingFilter = canvasUsesDraft && active ? pendingSharedFilter(active, item) : undefined;
       if (pendingFilter) return <Alert type="info" showIcon message={{
         source:'请选择联动组件', fields:'请选择筛选字段', targets:'请选择联动组件',
@@ -852,17 +897,23 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
       source = sources[boundId];
       if (!source) return <WidgetPending item={item} />;
       pageFilters = boundId === active?.sourceFormId ? externalFilters : [];
-      if (canvasUsesDraft && active && pendingDataCard(active, item) === 'dimension') {
-        return <Alert type="info" showIcon message="请选择分组字段" description="在组件属性的「数据」页签选择新来源的分组字段。" />;
+      const pendingCard = canvasUsesDraft && active ? pendingDataCard(active, item) : undefined;
+      if (pendingCard === 'dimension' || pendingCard === 'tree-fields') {
+        return <Alert type="info" showIcon message="请选择分组字段" description="在组件属性的「数据」页签配置分组。" />;
       }
     }
-    if (pendingTargets.has(item.id) && registration.usesPageQuery) return <WidgetPending item={item} />;
-    if (unavailableTargets.has(item.id) && registration.usesPageQuery) {
+    if (item.type === 'record-list' && !editingCanvas && active) {
+      const linked = treeListFilters(active.widgets, treeSelections, item.id);
+      if (linked.error) return <Alert type="warning" showIcon message={linked.error} />;
+      pageFilters = [...pageFilters, ...linked.filters];
+    }
+    if (pendingTargets.has(item.id) && usesQuery) return <WidgetPending item={item} />;
+    if (unavailableTargets.has(item.id) && usesQuery) {
       return <Alert type="warning" showIcon message="关联筛选暂不可用" description="请检查筛选栏的加载提示后重试。" />;
     }
-    const query = registration.usesPageQuery && dataDefinition
+    const query = usesQuery && dataDefinition
       ? componentQuery(dataDefinition, widgetFilters, visibleChartFilters, item.id) : undefined;
-    if (registration.usesPageQuery && !query?.ready) {
+    if (usesQuery && !query?.ready) {
       return <Alert type="info" showIcon message="请先填写必填筛选条件并查询" />;
     }
 
@@ -889,6 +940,8 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
       <Renderer key={item.type==='record-filter' ? filterSession : undefined}
         dashboardView={dashboardView} widget={item} definition={active} source={source} query={query} pageFilters={pageFilters}
         fitTableHeight={fitTableHeight} editing={editing} editingCanvas={editingCanvas} previewCanvas={previewCanvas}
+        treeEditor={treeEditorFor(item)} treeSelection={treeSelections[item.id]}
+        onTreeSelect={selection=>setTreeSelections(previous=>({...previous,[item.id]:selection}))}
         publishedVersion={publishedVersion} refreshKey={refreshKey} data={widgetData} dataError={widgetData ? '' : dataError}
         onFilterChange={filter=>setSubmittedFilters(previous=>{
           if (filter) return {...previous,[item.id]:{signature:widgetFilterSignature(active!,item,filterSession),query:filter}};
@@ -907,7 +960,9 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
   const selectWidget = (id:string) => {
     if(saving||sourceActive) return;
     if (id !== selected || panel !== 'widget') setPropertyTarget(undefined);
-    if (id !== selected && active?.widgets.find(widget=>widget.id===id)?.type==='record-list') setWidgetTab('data');
+    const type = active?.widgets.find(widget=>widget.id===id)?.type;
+    if (type==='record-tree') {setPropertyTarget(undefined);setWidgetTab('basic');}
+    else if (id !== selected && defaultInspectorTab(type)==='data') setWidgetTab('data');
     setSelected(id);setPanel('widget');
   };
   const widgetFrame = (id: string) => pageElement.current?.querySelector<HTMLElement>(`[data-component-widget-id="${CSS.escape(id)}"]`);
@@ -954,7 +1009,7 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
             && !presentation.header.divider && item.presentation?.header?.padding == null
             && active.style?.componentDefaults?.header?.padding == null;
           const titleAlign = appearance?.titleAlign ?? 'left';
-          const canonFrame = item.type==='record-list'||item.type==='record-filter';
+          const canonFrame = item.type==='record-list'||item.type==='record-filter'||item.type==='record-tree';
           const titleStyle: React.CSSProperties = {
             textAlign: titleAlign,
             fontSize: appearance?.titleFontSize,
@@ -1123,6 +1178,7 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
       </div>
       {editingCanvas&&draft&&<div className="analytics-settings-page">
         <Inspector workspace={workspace} panel={panel} tab={widgetTab} definition={draft} selected={selected} fields={fields} forms={forms} roles={roles} publishedSource={publishedSource} metricTrial={metricTrial}
+          treeEditor={treeEditorFor(selectedWidget)} treeTargetSource={treeTarget ? publishedSource : undefined}
           savedPageSource={state?.definition.sourceFormId != null || state?.publishedDefinition?.sourceFormId != null}
           savedPageAccess={Boolean(state?.definition.roleIds?.length || state?.publishedDefinition?.roleIds?.length)}
           approvalStatusAvailable={Boolean(source?.runtime_approval_available ?? source?.runtime_submission_available)}
@@ -1145,7 +1201,16 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
         {sectionBlockedReason && <Alert type="info" showIcon message={sectionBlockedReason} />}
         {(sectionError||versionConflict) && <Alert type="error" showIcon message={sectionError||'看板版本已更新'} description="本地草稿仍保留，可以关闭弹窗继续编辑。" action={versionConflict?reloadAction:undefined} />}
         {!sectionHistory?.items.length&&<Typography.Paragraph>暂无已发布版本</Typography.Paragraph>}
-        {sectionHistory?.items.map(item=><div key={item.pageVersion} style={{display:'flex',justifyContent:'space-between',padding:'10px 0',borderBottom:'1px solid var(--mf-border)'}}><span>版本 {item.version}</span><Button size="small" disabled={saving} onClick={()=>{if(!draft)return;changeDraft({...draft,widgets:draft.widgets.map(w=>w.id===sectionHistory.widgetId?{...w,...item.snapshot,filterSettings:{...w.filterSettings,...item.snapshot.filterSettings},listSettings:{...w.listSettings,...item.snapshot.listSettings}}:w)});setSectionHistory(undefined);message.success('已恢复当前页签到草稿');}}>恢复到草稿</Button></div>)}
+        {sectionHistory?.items.map(item=><div key={item.pageVersion} style={{display:'flex',justifyContent:'space-between',padding:'10px 0',borderBottom:'1px solid var(--mf-border)'}}><span>版本 {item.version}</span><Button size="small" disabled={saving} onClick={()=>{
+          if(!draft)return;
+          changeDraft({...draft,widgets:draft.widgets.map(w=>w.id===sectionHistory.widgetId?{
+            ...w,...item.snapshot,
+            filterSettings:{...w.filterSettings,...item.snapshot.filterSettings},
+            listSettings:{...w.listSettings,...item.snapshot.listSettings},
+            ...(w.type==='record-tree'?{treeSettings:{...w.treeSettings,...item.snapshot.treeSettings}}:{}),
+          }:w)});
+          setSectionHistory(undefined);message.success('已恢复当前页签到草稿');
+        }}>恢复到草稿</Button></div>)}
       </Modal>
     <RecordDrawer
       title={drilldown && <OverlayHeading icon={TableProperties} title={drilldown.title} context={compactSummary ? detailSummary : detailSource} />}

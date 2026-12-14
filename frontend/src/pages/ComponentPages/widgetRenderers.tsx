@@ -4,9 +4,11 @@ import type {PlatformForm} from '@/services/api';
 import type {RuntimeAnalyticsData} from '../AppPrograms/analyticsTypes';
 import FilterWidget from './FilterWidget';
 import RecordListWidget from './RecordListWidget';
+export {default as RecordTreeRenderer} from './RecordTreeRenderer';
 import StatisticalWidget from './StatisticalWidget';
 import type {FilterContribution, PageDefinition, PageWidget} from './model';
 import {resolvePresentation} from './presentation';
+import type {TreeEditor, TreeSelection} from './recordTree';
 
 export type ComponentPageAnalyticsData = RuntimeAnalyticsData & {
   widgetErrors?: Record<string, string[]>;
@@ -15,6 +17,9 @@ export type ComponentPageAnalyticsData = RuntimeAnalyticsData & {
 
 export interface WidgetRendererProps {
   widget: PageWidget;
+  treeEditor?: TreeEditor;
+  treeSelection?: TreeSelection[];
+  onTreeSelect?: (selection: TreeSelection[]) => void;
   definition?: PageDefinition;
   source?: PlatformForm;
   query?: FilterContribution;

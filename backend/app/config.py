@@ -8,7 +8,7 @@ from app.core.postgres_client import postgres_url
 
 class Settings(BaseSettings):
     APP_NAME: str = "ManuFoundry"
-    APP_VERSION: str = "0.3.29"
+    APP_VERSION: str = "0.3.30"
     APP_MODE: str = "demo"
     DEBUG: bool = True
     AUDIT_OPERATIONS_TIMEZONE: str = ""

@@ -1,6 +1,7 @@
 import type { ComponentType } from 'react';
 import type { FilterSettings } from './businessComponents';
 import type { WidgetRendererProps } from './widgetRenderers';
+import type { TreeSettings } from './recordTree';
 
 interface WidgetDefaultContext {
   filterFields: readonly string[];
@@ -11,6 +12,8 @@ interface WidgetDefaults {
   width: 6 | 8 | 12 | 18 | 24;
   showFilters?: boolean;
   dimension?: string;
+  groupByFields?: string[];
+  treeSettings?: Partial<TreeSettings>;
   standaloneFilter?: boolean;
   filterFields?: string[];
   targetWidgetIds?: string[];
@@ -67,6 +70,27 @@ export const widgetRegistry = {
       dimension: filterFields[0] || firstField,
     }),
     loadRenderer: () => import('./widgetRenderers').then(module => ({ default: module.StatisticalRenderer })),
+  },
+  'record-tree': {
+    title: '树状视图',
+    description: '自定义节点，或按业务字段分层展示记录',
+    icon: 'tree',
+    workspaceOnly: false,
+    requiresForm: true,
+    usesPageQuery: true,
+    aiAddable: false,
+    defaults: ({filterFields, firstField}: WidgetDefaultContext): WidgetDefaults => {
+      const group = filterFields[0] || firstField;
+      return {
+        width: 8, showFilters: false, groupByFields: group ? [group] : [],
+        treeSettings: {mode: 'manual', nodes: [
+          {id: 'root', parentId: null, name: '根节点', value: 'ROOT'},
+          {id: 'first', parentId: 'root', name: '子节点 1', value: 'NODE_1'},
+          {id: 'second', parentId: 'root', name: '子节点 2', value: 'NODE_2'},
+        ]},
+      };
+    },
+    loadRenderer: () => import('./widgetRenderers').then(module => ({ default: module.RecordTreeRenderer })),
   },
   'record-filter': {
     title: '联动筛选',

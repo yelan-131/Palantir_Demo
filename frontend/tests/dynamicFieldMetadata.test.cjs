@@ -6,10 +6,9 @@ const vm = require('node:vm');
 const ts = require('typescript');
 const source = fs.readFileSync(path.join(__dirname, '../src/pages/DynamicPage/index.tsx'), 'utf8');
 const ast = ts.createSourceFile('page.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-const fn = ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'mapPlatformField');
-const context = {};
+const { fieldWidgetType, mapPlatformField } = require('./recordFormRuntime.cjs');
+const context = {fieldWidgetType, mapPlatformField};
 vm.createContext(context);
-vm.runInContext(ts.transpileModule(fn.getText(ast), {}).outputText, context);
 
 test('conditional fixed defaults wait for server evaluation instead of prefilling unconditionally', () => {
   const input = {field_name:'target',field_type:'string',default_value:'RAW',ui_config:{defaultRule:{mode:'fixed',conditions:[{sourceField:'source',operator:'eq',value:'yes'}]}}};

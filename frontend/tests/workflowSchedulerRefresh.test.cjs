@@ -19,7 +19,7 @@ function load(file, imports = {}, globals = {}) {
 
 // Run the pages' actual handlers with controlled responses and replay the initial effects.
 function mount(name, api, { search = '', memory = new Map() } = {}) {
-  const window = new EventTarget();
+  const window = Object.assign(new EventTarget(), { setTimeout, clearTimeout });
   const user = { id: 1 };
   let params = new URLSearchParams(search), locationKey = 0;
   const writes = [];
@@ -33,10 +33,14 @@ function mount(name, api, { search = '', memory = new Map() } = {}) {
     useState(initial) {
       const i = cursor++;
       if (!(i in slots)) slots[i] = initial;
-      return [slots[i], value => { slots[i] = value; }];
+      return [slots[i], value => { slots[i] = typeof value === 'function' ? value(slots[i]) : value; }];
     },
     useRef: current => slots[cursor++] ??= { current },
-    useMemo: read => read(),
+    useMemo(read, deps) {
+      const i = cursor++;
+      if (!slots[i]?.deps.every((item, k) => Object.is(item, deps[k]))) slots[i] = { deps, value: read() };
+      return slots[i].value;
+    },
     useCallback(fn, deps) {
       const i = cursor++;
       if (!slots[i]?.deps.every((item, k) => Object.is(item, deps[k]))) slots[i] = { deps, fn };
@@ -49,7 +53,19 @@ function mount(name, api, { search = '', memory = new Map() } = {}) {
     },
   };
   react.useLayoutEffect = react.useEffect;
+  const runtime = require('./recordFormRuntime.cjs');
+  const formHooks = load('components/RecordDetail/useRecordFormSchema.ts', {
+    react,
+    '@/hooks/useRequestEffect': load('hooks/useRequestEffect.ts', {
+      react, '@/utils/deferEffect': load('utils/deferEffect.ts'),
+    }),
+    '@/services/api': { getPlatformForm: async id => ({ data: { id, fields: [] } }), ...api },
+    '@/utils/recordFormPresentation': load('utils/recordFormPresentation.ts'),
+    './RecordFormFields': runtime.formFields,
+  }, { window });
   const page = load(`pages/${name}/index.tsx`, {
+    '@/components/RecordDetail/useRecordFormSchema': formHooks,
+    '@/components/RecordDetail/RecordFormFields': runtime.formFields,
     '@/hooks/useListMemory': { useListMemory(key, initial) {
       const state = react.useState(memory.has(key) ? memory.get(key) : initial);
       react.useLayoutEffect(() => { memory.set(key, state[0]); }, [key, state[0]]);
@@ -73,7 +89,7 @@ function mount(name, api, { search = '', memory = new Map() } = {}) {
     '@/config/navigation': load('config/navigation.ts'),
     '../Workspace/workspaceData': load('pages/Workspace/workspaceData.ts'),
     './fieldDisplay': load('pages/Workflow/fieldDisplay.ts', { '@/utils/formControls': load('utils/formControls.ts') }),
-    '@/utils/dateTime': { formatServerDateTime: value => value },
+    '@/utils/dateTime': load('utils/dateTime.ts'),
     '@/utils/deferEffect': load('utils/deferEffect.ts'),
     '@/utils/refresh': load('utils/refresh.ts'),
     '@/services/api': api,
@@ -95,18 +111,24 @@ function mount(name, api, { search = '', memory = new Map() } = {}) {
 }
 
 const row = p => p.className === 'workflow-inbox-row';
-const drawer = p => p.className === 'workflow-detail-drawer workflow-approval-drawer';
+const drawer = p => p.className === 'workflow-detail-drawer workflow-approval-drawer mf-canon-form';
 const tabs = p => p.className === 'workflow-approval-tabs';
 const tabCounts = page => Object.fromEntries(page.find(tabs).items.map(item => [item.key, item.label.children[1].children]));
 const rowTitles = page => page.findAll(p => p.className === 'workflow-inbox-title').map(p => p.children);
 
 test('all is a local view of every authorized submission, including overlapping categories and prior instances', async () => {
   let calls = 0;
-  const shared = { form: { id: 1 }, record: { id: 5 }, created_at: '2026-09-14', updated_at: '2026-09-15' };
+  const shared = {
+    form: { id: 1 }, record: { id: 5 },
+    created_at: new Date(2026, 8, 14, 9, 5, 42).toISOString(),
+    updated_at: new Date(2026, 8, 15, 10, 6, 53).toISOString(),
+  };
   const items = [
     { id: 'new', title: '补交', ...shared, views: ['pending', 'initiated'], status: 'pending', can_approve: true, workflow: { id: 9 } },
     { id: 'old', title: '原申请', ...shared, views: ['initiated', 'processed'], status: 'returned', workflow: { id: 8 } },
-    { id: 'done', title: '已办', views: ['processed'], status: 'done', workflow: { id: 7 } },
+    { id: 'done', title: '已办', views: ['processed'], status: 'done', workflow: {
+      id: 7, approvals: [{ id: 1, action: 'approve', acted_at: '2026-09-15T10:06:53' }],
+    } },
     { id: 'other', title: '待办', views: ['pending'], status: 'running', can_approve: false, workflow: { id: 6 } },
   ];
   const page = mount('Workflow', { wfListBusinessItems: async () => { calls++; return { data: { data: { items } } }; } });
@@ -114,13 +136,13 @@ test('all is a local view of every authorized submission, including overlapping 
   page.render();
   assert.equal(page.find(tabs).activeKey, 'pending');
   assert.deepEqual(rowTitles(page), ['补交', '待办']);
-  assert.equal(page.find(row).children[2].children[1], shared.created_at);
+  assert.equal(page.find(row).children[2].children[1], '2026-09-14 09:05');
   page.find(tabs).onChange('all');
   page.render();
   assert.equal(page.params.get('tab'), 'all');
   assert.deepEqual(tabCounts(page), { all: 4, pending: 2, initiated: 2, processed: 2 });
   assert.deepEqual(rowTitles(page), ['补交', '原申请', '已办', '待办']);
-  assert.equal(page.find(row).children[2].children[1], shared.updated_at);
+  assert.equal(page.find(row).children[2].children[1], '2026-09-15 10:06');
   assert.equal(page.find(row).children[3]['data-tone'], 'info');
   page.find(row).onClick();
   page.render();
@@ -130,6 +152,8 @@ test('all is a local view of every authorized submission, including overlapping 
   page.render();
   page.render();
   assert.equal(page.find(drawer).title.children[0].children, '已办');
+  const timeline = page.find(p => p.title === '审批记录' && p.entries);
+  assert.equal(timeline.entries[0].time, '2026-09-15 10:06');
   assert.equal(page.find(p => p.children === '通过'), undefined);
   assert.equal(page.find(tabs).activeKey, 'all');
   page.find(drawer).onClose();
@@ -225,7 +249,10 @@ test('ordinary records show saved status in row and detail without a fictitious 
     id: 'record:1:4', title: '普通填报', status: 'draft', form: forms[0], views: ['initiated'], current_node: '未提交',
     fields: [{ field_name: 'quantity', label: '数量', old_value: 0, value: 10 }],
   };
-  const page = mount('Workflow', { wfListBusinessItems: async () => ({ data: { items: [item], forms } }) });
+  const page = mount('Workflow', {
+    wfListBusinessItems: async () => ({ data: { items: [item], forms } }),
+    getPlatformForm: async id => ({ data: { id, fields: [{ field_name: 'quantity', label: '数量', field_type: 'integer' }] } }),
+  });
   page.navigate('tab=all');
   await tick();
   page.render();
@@ -236,9 +263,12 @@ test('ordinary records show saved status in row and detail without a fictitious 
   assert.ok(page.find(p => p.children === '普通填报，无需审批'));
   assert.equal(page.find(p => p.children === '未提交' || p.children === '通过'), undefined);
   assert.equal(page.find(p => p.className === 'workflow-detail-tabs').items.length, 1);
-  const change = page.find(p => p.className === 'workflow-field-change');
-  assert.equal(change.children[0]['aria-label'], '查看数量变更前的值');
-  assert.equal(change.children[1].children, '0');
+  await tick();
+  page.render();
+  const props = page.find(p => p.previousValues && p.formId === 1);
+  const { readOnlyForm } = require('./recordFormRuntime.cjs');
+  const html = require('react-dom/server').renderToStaticMarkup(require('react').createElement(readOnlyForm.default, props));
+  assert.match(html, /aria-label="查看数量变更前的值".*<span>0<\/span>/s);
 });
 
 test('source links limit both the list and requested details, then clear on identity change or permission loss', async () => {
@@ -262,6 +292,8 @@ test('source links limit both the list and requested details, then clear on iden
   assert.ok(page.find(p => p.type === 'warning'));
   page.navigate('tab=all&source_form_id=2&source_record_id=3&instance_id=5');
   page.render();
+  page.render();
+  await tick(); // Wait for the selected form's layout before the drawer chooses its width.
   page.render();
   assert.equal(page.find(drawer).open, true);
   assert.equal(page.find(p => p.children === '通过'), undefined);
@@ -571,4 +603,106 @@ test('scheduled jobs load once, filter locally, and support an explicit refresh'
   assert.equal(page.find(p => p.dataSource).dataSource[0], job);
   finish({ data: { data: [] } });
   assert.equal(await refresh, true);
+});
+
+test('only the open workflow loads published layout and a stale response cannot change the active submission', async () => {
+  const pending = [];
+  const items = [7, 8].map(id => ({
+    id: 'approval-' + id, title: '申请' + id, status: 'done', views: ['processed'],
+    workflow: { id }, form: { id, name: '表单' + id }, record: { id: 1 },
+    fields: [{ field_name: 'name', value: '提交值' + id }],
+  }));
+  const page = mount('Workflow', {
+    wfListBusinessItems: async () => ({ data: { items } }),
+    getPlatformForm: (id, params) => new Promise(resolve => pending.push({ id, params, resolve })),
+  }, { search: 'tab=processed' });
+  await tick();
+  page.render();
+  assert.equal(pending.length, 0);
+  page.findAll(row)[0].onClick();
+  page.render();
+  await tick();
+  page.findAll(row)[1].onClick();
+  page.render();
+  await tick();
+  assert.deepEqual(pending.map(p => [p.id, p.params.schema, p.params.scope]), [[7, 'published', 'edit'], [8, 'published', 'edit']]);
+  const deliver = ({ id, resolve }) => resolve({ data: { data: {
+    id, fields: [{ field_name: 'name', label: '字段' + id, field_type: 'string' }],
+    config: { formLayout: { version: 2, nodes: [{ id: 'section', kind: 'group' }] } },
+  } } });
+  deliver(pending[1]);
+  await tick();
+  page.render();
+  const form = () => page.find(p => p.formId && p.previousValues);
+  assert.equal(form().record.name, '提交值8');
+  assert.equal(form().fields[0].label, '字段8');
+  assert.equal(page.find(drawer).width, 720);
+  deliver(pending[0]);
+  await tick();
+  page.render();
+  assert.equal(form().formId, 8);
+  assert.equal(form().fields[0].label, '字段8');
+  page.find(drawer).onClose();
+  page.render();
+  assert.equal(page.find(drawer).open, false);
+  assert.equal(page.find(drawer).width, 720);
+  assert.equal(form().record.name, '提交值8');
+  page.find(drawer).afterOpenChange(false);
+  page.render();
+  assert.equal(form(), undefined);
+  assert.equal(pending.length, 2);
+  page.unmount();
+});
+
+test('a failed workflow layout can retry without showing an unrelated form or replacing workflow values', async () => {
+  const item = {
+    id: 'approval-13', title: '审批单', status: 'pending', views: ['pending'],
+    workflow: { id: 13 }, form: { id: 7, name: '单据' }, record: { id: 3 },
+    fields: [{ field_name: 'name', value: '初次提交' }],
+  };
+  let requests = 0;
+  const page = mount('Workflow', {
+    wfListBusinessItems: async () => ({ data: { items: [item] } }),
+    getPlatformForm: async () => ({ data: {
+      id: ++requests === 1 ? 99 : 7, fields: [{ field_name: 'name', label: '名称', field_type: 'string' }],
+    } }),
+  }, { search: 'tab=pending' });
+  await tick();
+  page.render();
+  page.find(row).onClick();
+  page.render();
+  await tick();
+  page.render();
+  assert.equal(page.find(p => p.previousValues), undefined);
+  const alert = page.find(p => p.message === '详情字段配置加载失败');
+  assert.equal(alert.action.children, '重试');
+  alert.action.onClick();
+  page.render();
+  await tick();
+  page.render();
+  assert.equal(requests, 2);
+  assert.equal(page.find(p => p.previousValues).record.name, '初次提交');
+  assert.equal(page.find(drawer).width, 560);
+  page.unmount();
+});
+
+test('object approvals keep their submitted evidence without requesting a business form', async () => {
+  let forms = 0;
+  const item = {
+    id: 'object:7', title: '对象申请', status: 'pending', views: ['pending'], workflow: { id: 7 },
+    route_path: '/data-center/objects?object=7', fields: [{ field_name: 'key', label: '依据', value: '对象标签' }],
+  };
+  const page = mount('Workflow', {
+    wfListBusinessItems: async () => ({ data: { items: [item] } }),
+    getPlatformForm: () => { forms++; },
+  });
+  await tick();
+  page.render();
+  page.find(row).onClick();
+  page.render();
+  await tick();
+  assert.equal(page.find(p => p.className === 'workflow-detail-tabs').items[0].label, '申请依据');
+  assert.equal(page.find(p => p.children === '对象标签').children, '对象标签');
+  assert.equal(forms, 0);
+  page.unmount();
 });

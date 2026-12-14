@@ -12,6 +12,7 @@ from app.api import component_pages
 from app.core.request_diagnostics import install_request_diagnostics
 from app.models.relational import AuditLog, ComponentPageVersion, FormPermission, RolePermission
 from app.services.component_page_definitions import ListSettings
+from app.services.form_application_lifecycle import APPROVAL_STATUS_FIELD, audit as audit_approval
 
 
 @pytest_asyncio.fixture
@@ -39,6 +40,218 @@ async def create_publish(client, user, value=None):
         json={'definition': page['definition'], 'expectedRevision': page['revision']})
     assert response.status_code == 200, response.text
     return response.json()
+
+
+@pytest.mark.asyncio
+async def test_record_tree_data_section_preserves_group_order_and_can_clear_title(pages_environment):
+    db, form, user, client = pages_environment
+    record = await seed(db, 'A')
+    await audit_approval(db, form, record['id'], user, 'save_draft', status='draft')
+    await db.commit()
+    value = definition()
+    value['widgets'].extend([
+        {'id': 'tree', 'type': 'record-tree', 'title': '记录树',
+         'groupByFields': [APPROVAL_STATUS_FIELD, 'status'], 'titleField': 'title'},
+        {'id': 'filter', 'type': 'record-filter', 'title': '审批筛选',
+         'targetWidgetIds': ['tree'], 'filterFields': [APPROVAL_STATUS_FIELD]},
+    ])
+    value['widgets'][2]['targetWidgetIds'] = ['tree']
+    page = await create_publish(client, user, value)
+    url = f'/pages/{page["code"]}'
+    draft = copy.deepcopy(page['definition'])
+    tree = next(widget for widget in draft['widgets'] if widget['id'] == 'tree')
+    tree.update(groupByFields=['status', APPROVAL_STATUS_FIELD], titleField=None, title='未发布名称')
+    saved = await client.post(f'{url}/widgets/tree/data/publish', json={
+        'definition': draft, 'expectedRevision': page['revision'],
+    })
+    assert saved.status_code == 200, saved.text
+    snapshots = (await client.get(f'{url}/widgets/tree/data/versions')).json()['items']
+    assert [item['snapshot']['groupByFields'] for item in snapshots] == [
+        ['status', APPROVAL_STATUS_FIELD], [APPROVAL_STATUS_FIELD, 'status'],
+    ]
+    assert [item['snapshot']['titleField'] for item in snapshots] == [None, 'title']
+    assert len((await client.get(f'{url}/widgets/tree/basic/versions')).json()['items']) == 1
+
+    user['is_admin'] = False
+    public = (await client.get(url)).json()['definition']
+    tree = next(widget for widget in public['widgets'] if widget['id'] == 'tree')
+    assert tree['title'] == '记录树'
+    assert tree['groupByFields'] == ['status', APPROVAL_STATUS_FIELD]
+    assert tree.get('titleField') is None
+    response = await client.post(f'{url}/data', json={
+        'filter_queries': {'filter': {'filters': [{'field': APPROVAL_STATUS_FIELD, 'value': 'draft'}]}},
+        'chart_values': {'chart': 'A'},
+    })
+    assert response.status_code == 200, response.text
+    assert 'tree' not in response.json()['analyticsData']['metricValues']
+
+
+@pytest.mark.asyncio
+async def test_record_tree_keeps_incomplete_drafts_but_rejects_invalid_groups_on_publish(pages_environment):
+    _, _, user, client = pages_environment
+    user['is_admin'] = True
+    value = {'title': '记录页', 'sourceFormId': 1, 'widgets': [
+        {'id': 'tree', 'type': 'record-tree', 'title': '记录树'},
+    ]}
+    response = await client.post('/pages', json=value)
+    assert response.status_code == 200, response.text
+    page = response.json()
+    for fields in ([], ['title', 'title'], ['missing'], [APPROVAL_STATUS_FIELD]):
+        value['widgets'][0]['groupByFields'] = fields
+        response = await client.post(f'/pages/{page["code"]}/preview', json={'definition': value})
+        assert response.status_code == 422, response.text
+        assert response.json()['detail']['widgetTargets'] == {'tree': 'data'}
+
+
+def manual_tree():
+    return {'id': 'tree', 'type': 'record-tree', 'title': '分类', 'treeSettings': {
+        'mode': 'manual', 'height': 40, 'click': 'many',
+        'nodes': [
+            {'id': 'ball', 'parentId': 'valves', 'name': '球阀', 'value': 'BALL', 'icon': 'tag'},
+            {'id': 'valves', 'name': '阀门', 'value': 'VALVES', 'disabled': True},
+        ],
+    }}
+
+
+def test_record_tree_validates_node_structure_even_when_inactive():
+    def chain(count):
+        return [{'id': str(i), 'parentId': str(i - 1) if i else None, 'name': str(i)} for i in range(count)]
+
+    tree = manual_tree()
+    settings = tree['treeSettings']
+    settings.update(mode='fields', nodes=chain(12))
+    assert len(component_pages.PageWidget.model_validate(tree).treeSettings.nodes) == 12
+    for nodes in (chain(13), chain(2)[1:], chain(1) * 2, [{**chain(2)[1], 'parentId': '1'}],
+                  [{**chain(1)[0], 'parentId': '1'}, chain(2)[1]],
+                  [{'id': str(i), 'name': '根节点'} for i in range(501)]):
+        settings['nodes'] = nodes
+        with pytest.raises(ValidationError):
+            component_pages.PageWidget.model_validate(tree)
+
+
+@pytest.mark.asyncio
+async def test_record_tree_manual_without_a_form_and_hidden_inactive_configuration(pages_environment):
+    _, _, user, client = pages_environment
+    tree = manual_tree()
+    tree.update(dataBinding={'formId': 999}, titleField='retired', groupByFields=[APPROVAL_STATUS_FIELD])
+    tree['treeSettings']['fieldTargetId'] = 'obsolete'
+    value = {'title': '独立树', 'widgets': [tree]}
+    page = await create_publish(client, user, value)
+    url = f'/pages/{page["code"]}'
+    assert page['definition']['widgets'][0]['dataBinding'] == {'formId': 999}
+    assert page['publishedDefinition']['widgets'][0]['treeSettings']['fieldTargetId'] == 'obsolete'
+    preview = await client.post(f'{url}/preview', json={'definition': value})
+    assert preview.status_code == 200, preview.text
+    assert preview.json()['analyticsData']['datasetSources'] == {}
+    user['is_admin'] = False
+    runtime = (await client.get(url)).json()['definition']['widgets'][0]
+    assert not {'dataBinding', 'titleField', 'groupByFields'}.intersection(runtime)
+    assert 'fieldTargetId' not in runtime['treeSettings']
+    assert [node['id'] for node in runtime['treeSettings']['nodes']] == ['ball', 'valves']
+    assert runtime['treeSettings']['nodes'][1]['disabled']
+    assert (await client.post(f'{url}/data', json={})).json()['analyticsData']['datasetSources'] == {}
+
+
+@pytest.mark.asyncio
+async def test_record_tree_sections_switch_modes_and_preserve_unpublished_changes(pages_environment):
+    _, _, user, client = pages_environment
+    tree = manual_tree()
+    tree.update(dataBinding={'formId': 1}, groupByFields=['status'], titleField='title')
+    page = await create_publish(client, user, {'title': '组件页', 'widgets': [tree]})
+    url = f'/pages/{page["code"]}'
+    settings = tree['treeSettings']
+    settings.update(mode='fields', search=False, height=36, fieldTargetId=None)
+    settings['nodes'][0]['name'] = '新球阀'
+    draft = {'title': '组件页', 'widgets': [tree]}
+    data_release = await client.post(f'{url}/widgets/tree/data/publish', json={
+        'definition': draft, 'expectedRevision': page['revision']})
+    assert data_release.status_code == 200, data_release.text
+    live = data_release.json()['publishedDefinition']['widgets'][0]['treeSettings']
+    assert live['mode'] == 'fields' and live['nodes'][0]['name'] == '新球阀'
+    assert live['height'] == 40 and live['search']
+    settings.update(mode='manual')
+    basic_release = await client.post(f'{url}/widgets/tree/basic/publish', json={
+        'definition': draft, 'expectedRevision': data_release.json()['revision']})
+    assert basic_release.status_code == 200, basic_release.text
+    live = basic_release.json()['publishedDefinition']['widgets'][0]['treeSettings']
+    assert live['height'] == 36 and not live['search'] and live['mode'] == 'fields'
+    assert basic_release.json()['definition']['widgets'][0]['treeSettings']['mode'] == 'manual'
+    snapshots = (await client.get(f'{url}/widgets/tree/data/versions')).json()['items']
+    assert [snapshot['snapshot']['treeSettings']['mode'] for snapshot in snapshots] == ['fields', 'manual']
+    restored = component_pages.merge_widget_section(basic_release.json()['publishedDefinition']['widgets'][0],
+                                                    snapshots[1]['snapshot'], 'data')
+    assert restored['treeSettings']['mode'] == 'manual' and restored['treeSettings']['height'] == 36
+    assert restored['treeSettings']['nodes'][0]['name'] == '球阀'
+    user['is_admin'] = False
+    public = (await client.get(url)).json()['definition']['widgets'][0]
+    assert 'nodes' not in public['treeSettings']
+    assert public['groupByFields'] == ['status'] and public['titleField'] == 'title'
+
+
+@pytest.mark.asyncio
+async def test_record_tree_links_are_checked_against_the_active_mode_and_list_access(pages_environment):
+    _, _, user, client = pages_environment
+    tree = manual_tree()
+    tree.update(groupByFields=['title'], dataBinding={'formId': 2})
+    settings = tree['treeSettings']
+    settings.update(manualTargetId='list', matchField='title', fieldTargetId='list')
+    target = {'id': 'list', 'type': 'record-list', 'title': '业务列表', 'dataBinding': {'formId': 1},
+              'accessGroups': []}
+    value = {'title': '联动', 'widgets': [tree, target]}
+    page = await create_publish(client, user, value)
+    url = f'/pages/{page["code"]}'
+    for change in ({'nodes': []}, {'nodes': [{'id': 'a', 'name': ' '}]}, {'manualTargetId': 'missing'},
+                   {'manualTargetId': 'tree'}, {'matchField': None}, {'matchField': 'unavailable'},
+                   {'nodes': [{'id': 'a', 'name': '空值'}]}, {'mode': 'fields'}):
+        edited = copy.deepcopy(value)
+        edited['widgets'][0]['treeSettings'].update(change)
+        preview = await client.post(f'{url}/preview', json={'definition': edited})
+        assert preview.status_code == 422, preview.text
+        assert preview.json()['detail']['widgetTargets'] == {'tree': 'data'}
+    for kind in ('chart', 'record-filter'):
+        incoming = {'id': 'incoming', 'type': kind, 'title': '联动源', 'targetWidgetIds': ['tree'],
+                    'dimension': 'title', 'dataBinding': {'formId': 1}}
+        preview = await client.post(f'{url}/preview', json={'definition': {**value, 'widgets': [tree, target, incoming]}})
+        assert preview.status_code == 422, preview.text
+        assert 'incoming' in preview.json()['detail']['widgetTargets']
+    settings.update(mode='fields', matchField='inactive')
+    tree.update(dataBinding={'formId': 1})
+    assert (await client.post(f'{url}/preview', json={'definition': value})).status_code == 200
+    settings.update(mode='manual', click='toggle')
+    assert (await client.post(f'{url}/preview', json={'definition': value})).status_code == 200
+    settings.update(nodes=[])
+    saved = await client.put(f'{url}/draft', json={'definition': value, 'expectedRevision': page['revision']})
+    assert saved.status_code == 200, saved.text
+    user['is_admin'] = False
+    public = (await client.get(url)).json()['definition']['widgets']
+    assert len(public) == 1
+    assert not {'manualTargetId', 'matchField', 'fieldTargetId'}.intersection(public[0]['treeSettings'])
+
+
+@pytest.mark.asyncio
+async def test_record_tree_selected_records_filter_both_storage_modes_without_bypassing_row_access(pages_environment):
+    db, _, user, client = pages_environment
+    first = await seed(db, 'first')
+    await seed(db, 'unselected')
+    second = await seed(db, 'second', uid=2)
+    db.add(RolePermission(tenant_id=1, role_id=1, resource_type='form', resource_key='1',
+                          action='view', effect='allow', data_scope='self'))
+    await db.commit()
+
+    async def list_by_ids(ids):
+        filters = [{'field': '_record_id', 'op': 'in', 'value': ids}]
+        return await client.get('/forms/1/records', params={'filters': json.dumps(filters)})
+
+    for admin in (False, True):
+        user['is_admin'] = admin
+        response = await list_by_ids([first['id'], str(second['id']), first['id']])
+        assert response.status_code == 200, response.text
+        assert [record['id'] for record in response.json()['data']] == (
+            [second['id'], first['id']] if admin else [first['id']])
+    for invalid in ([], [True], [-1], [2**63], ['1,2'], [1] * 1001):
+        rejected = await list_by_ids(invalid)
+        assert rejected.status_code == 422, rejected.text
+        assert rejected.headers['X-Error-Code'] == 'RECORD_FILTER_INVALID'
 
 
 @pytest.mark.asyncio
@@ -608,7 +821,7 @@ async def test_detached_filters_publish_without_analytics_and_require_valid_targ
     assert 'standaloneFilter' not in page['publishedDefinition']['widgets'][0]
     for fields, targets, message in [
         ([], ['list'], '筛选组件至少需要一个筛选条件'),
-        (['title'], [], '筛选组件需要关联有效的列表、指标或图表'),
+        (['title'], [], '筛选组件需要关联有效的业务列表、树状视图、指标或图表'),
         (['title'], ['missing'], '组件联动目标不存在或指向自身'),
     ]:
         value['widgets'][0].update(

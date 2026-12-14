@@ -13,12 +13,14 @@ class ComponentType:
 
 COMPONENT_TYPES = MappingProxyType({
     'record-list': ComponentType(ai_addable=True),
+    'record-tree': ComponentType(),
     'record-filter': ComponentType(),
     'metric': ComponentType(ai_addable=True),
     'chart': ComponentType(ai_addable=True),
     'workspace': ComponentType(scope='workspace'),
 })
 
+RECORD_QUERY_COMPONENT_TYPES = frozenset({'record-list', 'record-tree'})
 PAGE_COMPONENT_TYPES = tuple(COMPONENT_TYPES)
 AI_ADDABLE_COMPONENT_TYPES = tuple(
     name for name, component in COMPONENT_TYPES.items() if component.ai_addable

@@ -6,12 +6,13 @@ function load(relative,resolve=require){const exports={};vm.runInNewContext(ts.t
 const {inspectorTabs,defaultInspectorTab}=load('../src/pages/ComponentPages/inspectorCapabilities.ts');
 const keys=(type,sourceAvailable,open)=>Array.from(inspectorTabs(type,sourceAvailable,open),tab=>tab.key);
 test('component tabs expose editing capabilities rather than irrelevant disabled entries',()=>{
- for(const type of ['metric','chart','record-filter'])assert.deepEqual(keys(type,true),['basic','data']);
+ for(const type of ['metric','chart','record-filter','record-tree'])assert.deepEqual(keys(type,true),['basic','data']);
  assert.deepEqual(keys('record-list',true),['basic','data','form','flow']);
  assert.deepEqual(Array.from(inspectorTabs('record-list',true),tab=>tab.label),['基本','列表','录入','流程']);
  assert.deepEqual(keys('record-list',true,true),['basic','data','form','flow']);
  assert.deepEqual(keys('record-list',false),['basic','data']);
  assert.equal(defaultInspectorTab('record-list'),'data');
+ assert.equal(defaultInspectorTab('record-tree'),'basic');
  assert.equal(inspectorTabs('record-list',false)[1].label,'列表');
  assert.equal(defaultInspectorTab('metric'),'basic');
  assert.equal(inspectorTabs('metric',false)[1].label,'数据');
@@ -102,6 +103,15 @@ test('a field override and its reset preserve inheritance for sibling appearance
 });
 
 const model=load('../src/pages/ComponentPages/model.ts');
+const recordTree=load('../src/pages/ComponentPages/recordTree.ts');
+const treeProperties=load('../src/pages/ComponentPages/TreeProperties.tsx', name=>{
+ if (name==='./model') return model;
+ if (name==='./recordTree') return recordTree;
+ if (name==='@/components/PropertyInspector') return inspector;
+ if (name==='@/components/Icon/ant') return icons;
+ if (name.endsWith('.css')) return {};
+ return require(name);
+});
 const widgetRegistry=load('../src/pages/ComponentPages/widgetRegistry.ts');
 const businessComponents=load('../src/pages/ComponentPages/businessComponents.ts');
 const widgetSourceImpact=load('../src/pages/ComponentPages/widgetSourceImpact.ts',name=>name==='./model'?model:require(name));
@@ -115,6 +125,8 @@ const {default:Inspector,pageSections}=load('../src/pages/ComponentPages/Inspect
  if (name==='@/components/Icon/ant') return icons;
  if (name==='./inspectorCapabilities') return {inspectorTabs};
  if (name==='./model') return model;
+ if (name==='./recordTree') return recordTree;
+ if (name==='./TreeProperties') return treeProperties;
  if (name==='./widgetRegistry') return widgetRegistry;
  if (name==='./businessComponents') return businessComponents;
  if (name==='./widgetSourceImpact') return widgetSourceImpact;
@@ -128,9 +140,11 @@ const {default:Inspector,pageSections}=load('../src/pages/ComponentPages/Inspect
  return require(name);
 });
 
-const collect = node => React.isValidElement(node)
- ? [node,...React.Children.toArray([node.props.children,node.props.actions,node.props.layout,node.props.contentSettings]).flatMap(collect)]
- : [];
+function collect(node) {
+ if (!React.isValidElement(node)) return [];
+ if (Object.values(treeProperties).includes(node.type)) return collect(node.type(node.props));
+ return [node,...React.Children.toArray([node.props.children,node.props.actions,node.props.layout,node.props.contentSettings]).flatMap(collect)];
+}
 
 test('the add panel offers registered components in order and applies workspace scope', () => {
  const added = [];
@@ -139,22 +153,182 @@ test('the add panel offers registered components in order and applies workspace 
   fields:[], forms:[], roles:[], disabled:false, sourceOpen:false, sourceAvailable:false,
   onAdd:type=>added.push(type),
  })).filter(node=>node.type==='button'&&node.props['aria-label']?.startsWith('添加'));
- assert.deepEqual(buttons(false).map(node=>node.props['aria-label']), ['添加业务列表','添加指标卡','添加分组图表','添加联动筛选']);
+ assert.deepEqual(buttons(false).map(node=>node.props['aria-label']), ['添加业务列表','添加指标卡','添加分组图表','添加树状视图','添加联动筛选']);
+ buttons(false).find(node=>node.props['aria-label']==='添加树状视图').props.onClick();
  const workspaceButton = buttons(true).at(-1);
  assert.equal(workspaceButton.props['aria-label'], '添加工作台模块');
  workspaceButton.props.onClick();
- assert.deepEqual(added, ['workspace']);
+ assert.deepEqual(added, ['record-tree','workspace']);
 });
 
-function widgetProperties(widget, {tab='basic', neighbors=[], sourceFormId=1, filterFields=[], publishedSource, forms=[], onChange, metricTrial, onPanel, onConfigureListFilter}={}) {
+function widgetProperties(widget, {tab='basic', neighbors=[], sourceFormId=1, filterFields=[], publishedSource, forms=[], onChange, metricTrial, onPanel, onConfigureListFilter, treeEditor, treeTargetSource}={}) {
  const tree = Inspector({
   panel:'widget', tab, selected:widget.id, definition:{sourceFormId,filterFields,roleIds:[],widgets:[widget,...neighbors]},
-  fields:[], forms, roles:[], disabled:false, sourceOpen:false, sourceAvailable:false, publishedSource, onChange, metricTrial, onPanel, onConfigureListFilter,
+  fields:[], forms, roles:[], disabled:false, sourceOpen:false, sourceAvailable:false, publishedSource, onChange, metricTrial, onPanel, onConfigureListFilter, treeEditor, treeTargetSource,
  });
  const properties = collect(tree);
  const editor = properties.find(node=>node.type===metricEditor);
  return editor ? [...properties,...collect(editor.props.renderSections(null,{}))] : properties;
 }
+
+test('record tree properties add and reorder distinct published fields without including approval status as a record title', () => {
+ let tree = {id:'tree', type:'record-tree', title:'巡检树', groupByFields:['area']};
+ const publishedSource = {form:{status:'published',runtime_approval_available:true,fields:[
+  {field_name:'area',label:'区域'},
+  {field_name:'shift',label:'班次'},
+  {field_name:'old',label:'旧字段',archived:true},
+ ]}};
+ const properties = () => widgetProperties(tree,{tab:'data',publishedSource,onChange:next=>{tree=next.widgets[0];}});
+ const select = label => properties().find(node=>node.props.label===label).props.children.props;
+ const values = label => Array.from(select(label).options,option=>option.value);
+
+ assert.deepEqual(values('分组字段'),['shift',businessComponents.APPROVAL_STATUS_FIELD]);
+ assert.deepEqual(values('记录标题'),['area','shift']);
+ select('分组字段').onChange('shift');
+ properties().find(node=>node.props['aria-label']==='上移第 2 层').props.onClick();
+ assert.deepEqual(Array.from(tree.groupByFields),['shift','area']);
+ select('记录标题').onChange('area');
+ assert.equal(tree.titleField,'area');
+ collect(properties().find(node=>node.props.label==='第 1 层'))
+  .find(node=>node.props['aria-label']==='第 1 层分组字段').props.onChange(undefined);
+ assert.deepEqual(Array.from(tree.groupByFields),['area']);
+});
+
+test('tree Basic keeps common presentation, then tree interaction and component access', () => {
+ let tree = {id:'tree',type:'record-tree',treeSettings:{mode:'manual',nodes:[]}};
+ const basic = () => widgetProperties(tree,{onChange:next=>{tree=next.widgets[0];}});
+ const field = label => basic().find(node=>node.props.label===label)?.props.children.props;
+ assert.deepEqual(basic().filter(node=>node.type===inspector.PropertyGroup).map(node=>node.props.title),['基本信息','树状交互','组件访问']);
+ const presentation = basic().find(node=>node.type===Settings);
+ const content = collect(Settings(presentation.props)).find(node=>node.props.title==='内容');
+ const options = collect(content).map(node=>node.props.label);
+ for (const label of ['搜索框','全部展开与收起','节点图标','层级连接线','显示节点值','直接子节点数','层级缩进','节点行高']) {
+  assert.ok(options.includes(label),label);
+ }
+ assert.equal(field('默认展开').value,'all');
+ field('默认展开').onChange('two');
+ field('层级缩进').onChange(28);
+ field('编辑时允许拖拽').onChange(false);
+ field('节点选择').onChange('toggle');
+ assert.equal(field('可选范围'),undefined);
+ assert.equal(tree.treeSettings.level,'two');
+ assert.equal(tree.treeSettings.draggable,false);
+ assert.equal(tree.treeSettings.indent,28);
+ assert.equal(tree.treeSettings.mode,'manual');
+ assert.ok(!widgetProperties(tree,{tab:'data'}).some(node=>node.props.label==='目标组件'));
+ tree.treeSettings.mode='fields';
+ assert.equal(field('编辑时允许拖拽'),undefined);
+ assert.equal(field('分组记录数').checked,true);
+});
+
+test('manual nodes can be built, reordered and moved without a source and survive switching modes', () => {
+ let tree = {id:'tree',type:'record-tree',groupByFields:['shift'],titleField:'code',treeSettings:{mode:'manual'}};
+ const treeEditor = {
+  onSelect(id){treeEditor.selectedId=id;},
+  onChange(nodes,id){tree.treeSettings.nodes=nodes;treeEditor.selectedId=id;},
+ };
+ const props = () => widgetProperties(tree,{tab:'data',sourceFormId:null,treeEditor,onChange:next=>{tree=next.widgets[0];}});
+ const field = label => props().find(node=>node.props.label===label)?.props.children.props;
+ const button = name => props().find(node=>node.props.children===name).props;
+ const mode = () => props().find(node=>node.props['aria-label']==='树状视图数据来源').props;
+ assert.equal(field('业务来源'),undefined);
+ assert.equal(mode().value,'manual');
+ button('添加根节点').onClick();
+ const root = treeEditor.selectedId;
+ field('节点名称').onChange({target:{value:'阀门'}});
+ button('子节点').onClick();
+ const child = treeEditor.selectedId;
+ field('节点名称').onChange({target:{value:'球阀'}});
+ field('节点值').onChange({target:{value:'BALL'}});
+ field('节点图标').onChange('package');
+ field('禁用此节点').onChange(true);
+ assert.equal(field('上级节点').value,root);
+ assert.equal(field('当前节点').options.find(option=>option.value===child).label,'阀门 / 球阀');
+ button('同级节点').onClick();
+ const sibling = treeEditor.selectedId;
+ assert.equal(button('下移').disabled,true);
+ button('上移').onClick();
+ assert.equal(button('上移').disabled,true);
+ field('当前节点').onChange(root);
+ assert.deepEqual(Array.from(field('上级节点').options,option=>option.value),['']);
+ field('当前节点').onChange(child);
+ assert.equal(field('节点值').value,'BALL');
+ assert.equal(field('节点图标').value,'package');
+ assert.equal(field('禁用此节点').checked,true);
+ field('上级节点').onChange('');
+ assert.equal(field('上级节点').value,'');
+ mode().onChange('fields');
+ assert.equal(mode().value,'fields');
+ assert.equal(field('节点名称'),undefined);
+ assert.ok(field('业务来源'));
+ assert.deepEqual(tree.groupByFields,['shift']);
+ assert.equal(tree.titleField,'code');
+ mode().onChange('manual');
+ assert.equal(field('节点名称').value,'球阀');
+ field('当前节点').onChange(root);
+ props().find(node=>node.props.title==='删除当前节点和 1 个下级节点？').props.onConfirm();
+ assert.deepEqual(Array.from(tree.treeSettings.nodes,n=>n.id),[child]);
+ assert.notEqual(treeEditor.selectedId,sibling);
+});
+
+test('tree links match queryable fields on a manual target and use same-source lists for field groups', () => {
+ const neighbors = [
+  {type:'record-list',id:'same',title:'明细'},
+  {type:'record-list',id:'other',title:'配件',dataBinding:{formId:2}},
+  {type:'chart',id:'chart',title:'趋势'},
+ ];
+ const fields = [
+  {field_name:'code',searchable:true},{field_name:'name',sortable:true},{field_name:'note'},
+  {field_name:'old',searchable:true,archived:true},{field_name:'file',sortable:true,control_type:'upload'},
+  {field_name:'flag',searchable:true,field_type:'boolean'},{field_name:'lookup',searchable:true,field_type:'relation'},
+  {field_name:'raw',searchable:true,field_type:'json'},
+ ];
+ let tree = {id:'tree',type:'record-tree',treeSettings:{mode:'manual',fieldTargetId:'same'}};
+ const properties = () => widgetProperties(tree,{tab:'data',neighbors,treeTargetSource:{form:{id:2,status:'published',fields}},
+  onChange:next=>{tree=next.widgets[0];}});
+ const field = label => properties().find(node=>node.props.label===label)?.props.children.props;
+ const values = label => Array.from(field(label).options,option=>option.value);
+ assert.deepEqual(values('目标组件'),['same','other']);
+ field('目标组件').onChange('other');
+ assert.deepEqual(values('匹配字段'),['code','name']);
+ field('匹配字段').onChange('code');
+ field('输出内容').onChange('name');
+ field('包含下级节点').onChange(false);
+ assert.equal(tree.treeSettings.include,false);
+ assert.equal(tree.treeSettings.matchField,'code');
+ assert.equal(tree.treeSettings.send,'name');
+ field('目标组件').onChange(undefined);
+ assert.equal(tree.treeSettings.manualTargetId,null);
+ assert.equal(tree.treeSettings.matchField,null);
+ tree.treeSettings.mode='fields';
+ assert.deepEqual(values('目标组件'),['same']);
+ assert.equal(field('目标组件').value,'same');
+ assert.equal(field('匹配字段'),undefined);
+});
+
+test('tree parent choices reject a branch that would exceed the depth limit', () => {
+ const nodes = Array.from({length:recordTree.treeMaxDepth},(_,i)=>({
+  id:'n'+i,parentId:i?'n'+(i-1):null,name:'层'+i,value:String(i),
+ }));
+ nodes.push({id:'branch',parentId:null,name:'分支',value:'a'},{id:'leaf',parentId:'branch',name:'叶子',value:'b'});
+ const props = id => widgetProperties({id:'tree',type:'record-tree',treeSettings:{mode:'manual',nodes}},
+  {tab:'data',treeEditor:{selectedId:id}});
+ const options = props('branch').find(node=>node.props.label==='上级节点').props.children.props.options;
+ assert.equal(options.at(-1).value,'n'+(recordTree.treeMaxDepth-3));
+ assert.equal(props('n'+(recordTree.treeMaxDepth-1)).find(node=>node.props.children==='子节点').props.disabled,true);
+});
+
+test('charts and filters offer only field-generated trees as targets', () => {
+ const neighbors = [
+  {id:'manual',type:'record-tree',treeSettings:{mode:'manual'}},
+  {id:'fields',type:'record-tree',groupByFields:['unit']},
+ ];
+ for (const [type,tab] of [['chart','basic'],['record-filter','data']]) {
+  const props = widgetProperties({id:'source',type},{neighbors,tab});
+  const targets = props.find(node=>node.props.label==='目标组件').props.children.props;
+  assert.deepEqual(Array.from(targets.options,option=>option.value),['fields']);
+ }
+});
 
 function pageProperties(definition, overrides={}) {
  return collect(Inspector({
@@ -237,7 +411,7 @@ test('a new filter offers in-page targets before showing the source and filter f
  assert.deepEqual(Array.from(updates[0].targetWidgetIds), ['quality']);
 });
 
-test('list-only filter fields stop a chart from being added by the target picker or bulk selection', () => {
+test('record-only filter fields allow a tree and stop a chart from being added by target picker or bulk selection', () => {
  const updates = [];
  const properties = widgetProperties({
   id:'filter',type:'record-filter',filterFields:[businessComponents.APPROVAL_STATUS_FIELD],targetWidgetIds:['details'],
@@ -245,14 +419,16 @@ test('list-only filter fields stop a chart from being added by the target picker
   tab:'data',neighbors:[
    {id:'details',type:'record-list',title:'明细'},
    {id:'also-details',type:'record-list',title:'另一张明细'},
+   {id:'tree',type:'record-tree',title:'巡检树'},
    {id:'chart',type:'chart',title:'产量图'},
   ],
   onChange:definition=>updates.push(definition.widgets[0]),
  });
  const targets = properties.find(node=>node.props.label==='目标组件').props.children.props;
+ assert.equal(targets.options.find(option=>option.value==='tree').disabled, false);
  assert.equal(targets.options.find(option=>option.value==='chart').disabled, true);
  properties.find(node=>node.props.children==='全选同源组件').props.onClick();
- assert.deepEqual(Array.from(updates[0].targetWidgetIds), ['details','also-details']);
+ assert.deepEqual(Array.from(updates[0].targetWidgetIds), ['details','also-details','tree']);
 });
 
 test('statistical data uses one editor and limits its choices to published fields', () => {

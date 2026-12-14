@@ -6,6 +6,8 @@ import ToolbarGroups, {PropertySubgroup} from './ToolbarGroups';
 import OptionPicker from '@/components/OptionPicker';
 import {listWidgets, type WidgetType} from './widgetRegistry';
 import BusinessProperties from './BusinessProperties';
+import {TreeContent, TreeInteraction, TreeLinks, TreeNodes} from './TreeProperties';
+import {treeSettings, type TreeEditor, type TreeSettings} from './recordTree';
 import FilterSchemes from './FilterSchemes';
 import MetricCalculationEditor from './MetricCalculationEditor';
 import MetricTrial, {type MetricTrialContext} from './MetricTrial';
@@ -13,12 +15,13 @@ import SharedMetricPicker from './SharedMetricPicker';
 import {useListConfigurationPreview} from './ListConfigurationPreview';
 import type {ViewConfig} from '@/utils/viewConfig';
 import React, {useLayoutEffect, useRef, useState} from 'react';
-import {Alert, Button, ConfigProvider, Empty, Input, InputNumber, Modal, Popconfirm, Segmented, Select, Switch, ColorPicker, Typography} from 'antd';
-import {BarChartOutlined, CopyOutlined, DatabaseOutlined, DeleteOutlined, FilterOutlined, NumberOutlined, PlusOutlined, SkinOutlined, TableOutlined} from '@/components/Icon/ant';
+import {Alert, Button, ConfigProvider, Empty, Input, InputNumber, Modal, Popconfirm, Segmented, Select, Space, Switch, ColorPicker, Typography} from 'antd';
+import {ApartmentOutlined, ArrowDownOutlined, ArrowUpOutlined, BarChartOutlined, CopyOutlined, DatabaseOutlined, DeleteOutlined, FilterOutlined, NumberOutlined, PlusOutlined, SkinOutlined, TableOutlined} from '@/components/Icon/ant';
 import {PropertyInspectorHeader, PropertyHelp, PropertyGroup, PropertyRow, PropertyAdvanced} from '@/components/PropertyInspector';
 import type {PlatformForm, PlatformFormField} from '@/services/api';
 import {APPROVAL_STATUS_FIELD, APPROVAL_STATUS_LABEL, isRecordMetadataField, RECORD_METADATA_FIELDS} from './businessComponents';
-import {bindWidgetSource, canvasDataDefinition, heightPercentStops, setSharedFilterTargets, sharedFilterTargetOptions, widgetSourceId, type PageDefinition, type PageWidget} from './model';
+import {bindWidgetSource, canvasDataDefinition, heightPercentStops, isManualTree, reconcileTreeLinks, setSharedFilterTargets,
+  sharedFilterTargetOptions, switchTreeMode, widgetSourceId, type PageDefinition, type PageWidget} from './model';
 import {planWidgetSourceChange, widgetSourceChangeImpact} from './widgetSourceImpact';
 import {widgetFontOptions, widgetPalettes} from '../AppPrograms/analyticsWidgetAppearance';
 import '../AppPrograms/analytics-editor-panel.css';
@@ -26,15 +29,19 @@ import '../AppPrograms/analytics-editor-panel.css';
 export type Panel = 'widget' | 'style' | 'filters' | 'add' | 'compatibility';
 export type BusinessTab = 'form' | 'flow';
 export type WidgetTab = 'basic' | 'data' | BusinessTab;
-export type PropertyTarget = {section:'appearance'|'interaction'|'filter-targets'|'global-filters'|'add-filter'};
-type SourceChangeRequest = {widgetId:string;formId:number;filterTargets?:string[]};
+export type PropertyTarget = {section:'appearance'|'interaction'|'filter-targets'|'global-filters'|'add-filter'|'tree-node';focusName?:boolean};
+type SourceChangeRequest = {widgetId:string;formId:number;filterTargets?:string[]} | {widgetId:string;treeMode:'manual'};
 const textAlignmentOptions = [
   {value:'left',label:'左对齐'},
   {value:'center',label:'居中'},
   {value:'right',label:'右对齐'},
 ] as const;
 
-function usesListOnlyFilterFields(widget: PageWidget) {
+function isRecordQueryWidget(widget: PageWidget) {
+  return widget.type==='record-list'||(widget.type==='record-tree'&&!isManualTree(widget));
+}
+
+function usesRecordOnlyFilterFields(widget: PageWidget) {
   const settings = widget.filterSettings;
   const selectedFields = settings?.schemes == null
     ? [...(widget.filterFields??[]),...(settings?.requiredFields??[])]
@@ -51,6 +58,7 @@ const componentIcons = {
   table: TableOutlined,
   number: NumberOutlined,
   chart: BarChartOutlined,
+  tree: ApartmentOutlined,
   filter: FilterOutlined,
   database: DatabaseOutlined,
 };
@@ -65,6 +73,8 @@ interface Props {
   fields: PlatformFormField[];
   forms: PlatformForm[];
   publishedSource?: {form?:PlatformForm; error?:string};
+  treeEditor?: TreeEditor;
+  treeTargetSource?: {form?:PlatformForm; error?:string};
   metricTrial?: MetricTrialContext;
   roles: Array<{id:number;name:string;label?:string}>;
   disabled: boolean;
@@ -101,11 +111,11 @@ export default function Inspector(props: Props) {
   const usesPageFilters = hasPageSource && widgetSource === definition.sourceFormId;
   const tabs = inspectorTabs(widget?.type, props.sourceAvailable, sourceOpen);
   const tab = tabs.some(item=>item.key===requestedTab) ? requestedTab : 'basic';
-  const listFilterSources = tab==='data' && widget?.type==='record-list' && widgetSource!=null ?
+  const recordFilterSources = tab==='data' && widget && isRecordQueryWidget(widget) && widgetSource!=null ?
     canvasDataDefinition(definition).widgets.filter(item=>item.id!==widget.id && item.targetWidgetIds?.includes(widget.id)
       && widgetSourceId(definition,item)===widgetSource && (item.type==='record-filter'
         || item.type==='chart' && item.dimension && (item.interaction??'filter')==='filter')) : [];
-  const listUsesGlobalFilters = widget?.type==='record-list' && usesPageFilters && definition.filterFields.length>0;
+  const recordUsesGlobalFilters = widget && isRecordQueryWidget(widget) && usesPageFilters && definition.filterFields.length>0;
   const panelKey = panel==='widget' ? `${widget?.id}:${tab}` : panel;
   const [sourceChangeRequest,setSourceChangeRequest] = useState<SourceChangeRequest>();
   const panelBody = useRef<HTMLDivElement>(null);
@@ -125,6 +135,20 @@ export default function Inspector(props: Props) {
     const target = group ?? match;
     visitedTarget.current = propertyTarget;
     if (group) group.open = true;
+    if (propertyTarget.section==='tree-node') {
+      const structure = body.querySelector<HTMLDetailsElement>('[data-property-section="tree-structure"]');
+      if (structure) structure.open = true;
+      const bounds = body.getBoundingClientRect();
+      const node = target.getBoundingClientRect();
+      if (node.top < bounds.top) body.scrollTop += node.top - bounds.top;
+      else if (node.bottom > bounds.bottom) body.scrollTop += node.bottom - bounds.bottom;
+      if (propertyTarget.focusName) {
+        const input = target.querySelector<HTMLInputElement>('input');
+        input?.focus({preventScroll:true});
+        input?.select();
+      }
+      return;
+    }
     body.scrollTop += target.getBoundingClientRect().top - body.getBoundingClientRect().top;
     (group?.querySelector('summary') ?? target).focus({preventScroll:true});
   },[panelKey,propertyTarget]);
@@ -139,6 +163,11 @@ export default function Inspector(props: Props) {
     : <Alert type={props.publishedSource?.error?'warning':'info'} showIcon message={props.publishedSource?.error?'加载来源表单失败':'正在读取来源表单'}
       description={props.publishedSource?.error} />;
   const update = (value: Partial<PageWidget>) => widget && onChange({...definition,widgets:definition.widgets.map(item=>item.id===widget.id?{...item,...value}:item)});
+  const tree = widget?.type==='record-tree' ? {
+    settings:treeSettings(widget),
+    onChange:(patch:Partial<TreeSettings>)=>update({treeSettings:{...widget.treeSettings,...patch}}),
+  } : undefined;
+  const manualTree = isManualTree(widget);
   const fixedWidth = widget?.customWidth != null;
   const fixedHeight = widget?.customHeight != null;
   const proportionalHeight = !fixedHeight && widget?.heightPercent != null;
@@ -159,7 +188,7 @@ export default function Inspector(props: Props) {
   const filterSourceId = widget?.type==='record-filter' ? widgetSourceId(definition, widget) : undefined;
   const filterTargets = widget?.type==='record-filter' ? sharedFilterTargetOptions(definition,widget) : [];
   const linkedFilterTargets = filterTargets.filter(item=>widget?.targetWidgetIds?.includes(item.id)&&widgetSourceId(definition,item)===filterSourceId);
-  const listOnlyFields = widget?.type==='record-filter' && usesListOnlyFilterFields(widget);
+  const recordOnlyFields = widget?.type==='record-filter' && usesRecordOnlyFilterFields(widget);
   const filterTargetSources = new Set(filterTargets.map(item=>widgetSourceId(definition,item)));
   const formName = (formId:number|undefined) => forms.find(form=>form.id===formId)?.name ?? (formId==null?'待选择目标':`来源 ${formId}`);
   const filterTargetOptions = filterTargets.map(item=>{
@@ -167,24 +196,75 @@ export default function Inspector(props: Props) {
     return {
       value:item.id,
       label:filterTargetSources.size>1 ? item.title+' · '+formName(formId) : item.title,
-      disabled:listOnlyFields&&item.type!=='record-list'&&formId===filterSourceId&&!widget?.targetWidgetIds?.includes(item.id),
+      disabled:recordOnlyFields&&!isRecordQueryWidget(item)&&formId===filterSourceId&&!widget?.targetWidgetIds?.includes(item.id),
     };
   });
   const canChooseAllTargets = filterTargetSources.size===1 && filterTargetOptions.some(option=>!option.disabled);
   const hasBlockedFilterTargets = filterTargetOptions.some(option=>option.disabled);
-  const onlyListTargets = linkedFilterTargets.length>0 && linkedFilterTargets.every(target=>target.type==='record-list');
+  const onlyRecordTargets = linkedFilterTargets.length>0 && linkedFilterTargets.every(isRecordQueryWidget);
   const approvalFilter = publishedForm && (publishedForm.runtime_approval_available ?? publishedForm.runtime_submission_available)
     ? [{value:APPROVAL_STATUS_FIELD,label:APPROVAL_STATUS_LABEL,system:true,choice:false}] : [];
+  const renderTreeFields = () => {
+    if (widget?.type!=='record-tree' || manualTree || widgetSource==null) return null;
+    if (publishedForm?.status!=='published') {
+      return <Alert type={props.publishedSource?.error?'warning':'info'} showIcon
+        message={props.publishedSource?.error?'读取已发布的业务来源失败':publishedForm?'请先发布业务数据来源':'正在读取已发布的业务来源'}
+        description={props.publishedSource?.error} />;
+    }
+    const groups = widget.groupByFields ?? [];
+    const titleOptions = publishedFields.map(field=>({value:field.field_name,label:field.label}));
+    const groupOptions = [...titleOptions,...approvalFilter];
+    const optionsForGroup = (selected?:string) => groupOptions.filter(option=>option.value===selected||!groups.includes(option.value));
+    const moveGroup = (index:number, offset:number) => {
+      const next = [...groups];
+      const [field] = next.splice(index,1);
+      next.splice(index+offset,0,field);
+      update({groupByFields:next});
+    };
+    return <PropertyGroup title="树状结构" hint="按此处顺序从外到内分组，最多设置六层。预览时可通过记录旁的按钮查看详情。">
+      {groups.map((field,index)=><PropertyRow key={field} label={'第 '+(index+1)+' 层'}>
+        <Space.Compact block>
+          <Select size="small" showSearch allowClear optionFilterProp="label" value={field} style={{flex:1,minWidth:0}}
+            aria-label={'第 '+(index+1)+' 层分组字段'} options={optionsForGroup(field)}
+            labelRender={option=>option.label??('（已失效）'+option.value)}
+            onChange={value=>update({groupByFields:value==null?groups.filter(item=>item!==field):groups.map(item=>item===field?value:item)})} />
+          <Button size="small" type="default" title="上移一层" aria-label={'上移第 '+(index+1)+' 层'} icon={<ArrowUpOutlined />} disabled={disabled||sourceOpen||index===0} onClick={()=>moveGroup(index,-1)} />
+          <Button size="small" type="default" title="下移一层" aria-label={'下移第 '+(index+1)+' 层'} icon={<ArrowDownOutlined />} disabled={disabled||sourceOpen||index===groups.length-1} onClick={()=>moveGroup(index,1)} />
+        </Space.Compact>
+      </PropertyRow>)}
+      {groups.length<6&&<PropertyRow label="分组字段" hint={groups.length===0?'发布前至少选择一个分组字段。':undefined}>
+        <Select<string | null> showSearch value={null} optionFilterProp="label" placeholder={groups.length?'添加下一层':'选择第一层'}
+          options={optionsForGroup()} notFoundContent="暂无可添加的字段" onChange={value=>{if(value!=null)update({groupByFields:[...groups,value]});}} />
+      </PropertyRow>}
+      <PropertyRow label="记录标题" hint="选择最末层记录显示的字段。留空时使用默认记录名称。">
+        <Select showSearch allowClear optionFilterProp="label" placeholder="使用默认名称" value={widget.titleField??undefined} options={titleOptions}
+          labelRender={option=>option.label??('（已失效）'+option.value)}
+          onChange={titleField=>update({titleField})} />
+      </PropertyRow>
+    </PropertyGroup>;
+  };
   const filterRemovalWarning = linkedFilterTargets.length > 0
     ? `发布页面后，${linkedFilterTargets.length} 个联动组件将不再接收此筛选条件。`
     : undefined;
   const updateFilter = (value: Partial<PageWidget>) => update({...value,standaloneFilter:true});
   const sourceChange = sourceChangeRequest && (() => {
+    if ('treeMode' in sourceChangeRequest) {
+      const {widgetId,treeMode} = sourceChangeRequest;
+      const next = switchTreeMode(definition,widgetId,treeMode);
+      return {definition:next,impacts:widgetSourceChangeImpact(definition,next,widgetId)};
+    }
     const {widgetId,formId,filterTargets} = sourceChangeRequest;
     if (!filterTargets) return planWidgetSourceChange(definition,widgetId,formId);
     const next = setSharedFilterTargets(definition,widgetId,filterTargets);
     return {definition:next,impacts:widgetSourceChangeImpact(definition,next,widgetId)};
   })();
+  const changeTreeMode = (mode:TreeSettings['mode']) => {
+    if (!widget || mode===tree?.settings.mode) return;
+    const next = switchTreeMode(definition,widget.id,mode);
+    if (mode==='manual' && widgetSourceChangeImpact(definition,next,widget.id).length) {
+      setSourceChangeRequest({widgetId:widget.id,treeMode:mode});
+    } else onChange(next);
+  };
   const changeWidgetSource = (formId:number) => {
     if (!widget) return;
     const plan = planWidgetSourceChange(definition,widget.id,formId);
@@ -212,7 +292,7 @@ export default function Inspector(props: Props) {
       const targetWidgetIds = item.targetWidgetIds.filter(target=>target!==id);
       return {...item,targetWidgetIds,...(item.type==='record-filter'&&item.targetWidgetIds.length>1?{standaloneFilter:true}:{})};
     });
-    onChange({...definition,widgets});
+    onChange(reconcileTreeLinks({...definition,widgets}));
   };
   const paletteNames = {manufacturing:'制造蓝绿', business:'经营彩色', warning:'风险预警', mono:'单色专业'};
   const paletteSetting = <PropertyRow label="组件配色">
@@ -345,6 +425,7 @@ export default function Inspector(props: Props) {
             </PropertyRow>
       </>} actionSettings={widget.type==='record-list'&&(publishedForm ? <BusinessProperties roles={roles} widget={widget} tab="toolbar"
         fields={publishedFields} view={listActionsView} onChange={update} disabled={disabled||sourceOpen} /> : listSourceNotice)} contentSettings={<>
+        {tree&&<TreeContent {...tree} />}
         {widget.type==='chart'&&<PropertySubgroup title="图表展示">
           <PropertyRow label="图表类型"><Select value={widget.chartType??'bar'} options={[{label:'对比柱状图',value:'bar'},{label:'趋势折线图',value:'line'},{label:'占比环形图',value:'pie'},{label:'排行表',value:'rank-table'}]} onChange={chartType=>update({chartType})} /></PropertyRow>
           {seriesChart&&<>
@@ -366,14 +447,15 @@ export default function Inspector(props: Props) {
       </>}/>
       {widget.type==='record-list'&&<div data-property-section="interaction"><BusinessProperties roles={roles} widget={widget} tab="interaction"
         fields={publishedFields} view={publishedView} onChange={update} disabled={disabled||sourceOpen||!publishedForm} /></div>}
-      {widget.type==='chart'&&<PropertyGroup title="图表交互" section="interaction" hint="图表可联动使用同一业务来源的列表、指标和其他图表。">
+      {tree&&<TreeInteraction {...tree} />}
+      {widget.type==='chart'&&<PropertyGroup title="图表交互" section="interaction" hint="图表可联动使用同一业务来源的列表、树状视图、指标和其他图表。">
         <PropertyRow label="点击图表">
           <Select value={widget.interaction??'filter'} options={[{label:'筛选数据',value:'filter'},{label:'打开业务明细',value:'drilldown'},{label:'进入来源表单',value:'navigate'},{label:'不触发联动',value:'none'}]} onChange={interaction=>update({interaction})} />
         </PropertyRow>
         {(!widget.interaction||widget.interaction==='filter')&&<>
-          <PropertyRow label="目标组件" hint={usesPageFilters?'可以指定同源组件。留空时使用本页的全局筛选。':'选择使用同一业务来源的列表、图表或指标。'}>
+          <PropertyRow label="目标组件" hint={usesPageFilters?'可以指定同源组件。留空时使用本页的全局筛选。':'选择使用同一业务来源的组件。'}>
             <Select mode="multiple" value={widget.targetWidgetIds||[]} options={definition.widgets
-              .filter(item=>item.id!==widget.id&&item.type!=='record-filter'&&widgetSourceId(definition,item)===widgetSourceId(definition,widget))
+              .filter(item=>item.id!==widget.id&&item.type!=='record-filter'&&!isManualTree(item)&&widgetSourceId(definition,item)===widgetSource)
               .map(item=>({label:item.title,value:item.id}))} onChange={targetWidgetIds=>update({targetWidgetIds})} />
           </PropertyRow>
           {usesPageFilters&&widget.dimension&&!widget.targetWidgetIds?.length&&!definition.filterFields.includes(widget.dimension)&&
@@ -387,19 +469,26 @@ export default function Inspector(props: Props) {
 
     </>}
     {tab === 'data' && widget.type !== 'workspace' && <>
-      {widget.type!=='record-filter'&&<PropertyGroup title="数据来源">
-        <PropertyRow label="业务来源" hint="来源统一在「应用配置 → 业务数据」中管理。也可右键组件，选择「业务配置 → 字段与录入」打开当前来源。">
+      {widget.type!=='record-filter'&&<PropertyGroup title="数据来源" hint={tree?'自定义节点无需绑定表单。切换方式时保留已配置的节点和分组字段。':undefined}>
+        {tree&&<div className="component-tree-source-mode">
+          <Segmented<TreeSettings['mode']> block aria-label="树状视图数据来源" value={tree.settings.mode}
+            options={[{value:'manual',label:'自定义节点'},{value:'fields',label:'按字段生成'}]} onChange={changeTreeMode} />
+        </div>}
+        {!manualTree&&<PropertyRow label="业务来源" hint="来源统一在「应用配置 → 业务数据」中管理。也可右键组件，选择「业务配置 → 字段与录入」打开当前来源。">
           <Select showSearch optionFilterProp="label" placeholder="选择业务数据来源" value={widgetSource}
             options={forms.map(form=>({label:form.name,value:form.id}))} onChange={changeWidgetSource} />
-        </PropertyRow>
-        {(listUsesGlobalFilters || listFilterSources.length>0)&&<PropertyRow label="筛选联动" hint="这些筛选会限制本列表的记录范围。列表内的查询条件可在下方单独配置。">
+        </PropertyRow>}
+        {(recordUsesGlobalFilters || recordFilterSources.length>0)&&<PropertyRow label="筛选联动" hint={widget.type==='record-list'?'这些筛选会限制本列表的记录范围。列表内的查询条件可在下方单独配置。':'这些筛选会限制树状视图中的记录范围。'}>
           <div className="component-list-filter-links">
-            {listUsesGlobalFilters&&<Button type="link" size="small" disabled={disabled||sourceOpen} onClick={()=>onPanel('filters')}>全局筛选</Button>}
-            {listFilterSources.map(item=><Button key={item.id} type="link" size="small" disabled={disabled||sourceOpen||!props.onConfigureListFilter}
+            {recordUsesGlobalFilters&&<Button type="link" size="small" disabled={disabled||sourceOpen} onClick={()=>onPanel('filters')}>全局筛选</Button>}
+            {recordFilterSources.map(item=><Button key={item.id} type="link" size="small" disabled={disabled||sourceOpen||!props.onConfigureListFilter}
               title={item.title} aria-label={`配置联动 ${item.title}`} onClick={()=>props.onConfigureListFilter?.(item)}>{item.title}</Button>)}
           </div>
         </PropertyRow>}
       </PropertyGroup>}
+      {tree&&manualTree&&<TreeNodes {...tree} editor={props.treeEditor} disabled={disabled||sourceOpen} />}
+      {renderTreeFields()}
+      {tree&&<TreeLinks {...tree} definition={definition} sourceId={widgetSource} targetSource={props.treeTargetSource} />}
       {statistical && (!widgetSourceId(definition,widget) ? renderMetricSections(<Alert type="info" message="请先选择业务来源" />)
         : !publishedMetricSource ? renderMetricSections(<Alert type={props.publishedSource?.error?'warning':'info'} showIcon
           message={props.publishedSource?.error?'读取已发布的业务来源失败':publishedForm?'请先发布业务数据来源':'正在读取已发布的业务来源'} description={props.publishedSource?.error} />)
@@ -414,7 +503,7 @@ export default function Inspector(props: Props) {
           <PropertyRow label="目标组件" stacked hint={hasBlockedFilterTargets?'当前筛选含审批状态或记录系统字段。移除这些字段后可联动指标卡和图表。':undefined}>
             <Select mode="multiple" showSearch optionFilterProp="label" value={widget.targetWidgetIds??[]}
               disabled={disabled||sourceOpen}
-              notFoundContent="请先在画布上为列表、指标卡或图表配置业务来源"
+              notFoundContent="请先在画布上为目标组件配置业务来源"
               placeholder="选择画布上的组件" options={filterTargetOptions} onChange={changeFilterTargets} />
           </PropertyRow>
           {canChooseAllTargets&&<PropertyRow label="批量选择">
@@ -432,7 +521,7 @@ export default function Inspector(props: Props) {
             <FilterSchemes settings={widget.filterSettings} names={widget.filterFields??[]}
               options={[
                 ...publishedFields.map(field=>({value:field.field_name,label:field.label,available:Boolean(field.searchable||field.sortable),choice:false})),
-                ...(onlyListTargets ? [
+                ...(onlyRecordTargets ? [
                   ...RECORD_METADATA_FIELDS.map(field=>({value:field.fieldName,label:field.label,system:true,choice:false,controlLabel:field.controlLabel})),
                   ...approvalFilter,
                 ] : []),
@@ -446,7 +535,7 @@ export default function Inspector(props: Props) {
                 options={[
                   ...publishedFields.filter(field=>field.searchable||field.sortable||widget.filterFields?.includes(field.field_name))
                     .map(field=>({value:field.field_name,label:field.label})),
-                  ...(onlyListTargets?approvalFilter:[]),
+                  ...(onlyRecordTargets?approvalFilter:[]),
                 ]}
                 onChange={filterFields=>updateFilter({filterFields,filterSettings:{...widget.filterSettings,
                   requiredFields:widget.filterSettings?.requiredFields?.filter(field=>filterFields.includes(field))}})} />
@@ -562,7 +651,8 @@ export default function Inspector(props: Props) {
       onScroll={event=>scrollPositions.current.set(panelKey,event.currentTarget.scrollTop)}>
       <div className="analytics-widget-properties">{content}</div>
     </div></ConfigProvider>
-    <Modal title="更换业务来源" open={Boolean(sourceChangeRequest&&sourceChange)} okText="确认更换" cancelText="取消"
+    <Modal title={sourceChangeRequest&&'treeMode' in sourceChangeRequest?'切换到自定义节点':'更换业务来源'}
+      open={Boolean(sourceChangeRequest&&sourceChange)} okText="确认更换" cancelText="取消"
       okButtonProps={{disabled:disabled||sourceOpen}}
       onCancel={()=>setSourceChangeRequest(undefined)} onOk={()=>{
         if (!sourceChange || disabled || sourceOpen) return;
@@ -570,7 +660,9 @@ export default function Inspector(props: Props) {
         setSourceChangeRequest(undefined);
       }}>
       {sourceChangeRequest&&sourceChange&&<>
-        <Typography.Paragraph>「{widget?.title}」将使用「{formName(sourceChangeRequest.formId)}」，并更新以下配置。</Typography.Paragraph>
+        <Typography.Paragraph>{'treeMode' in sourceChangeRequest
+          ? '自定义节点不接收筛选和图表条件。切换后会移除以下联动，若筛选组件没有其他目标，发布前需重新指定。'
+          : `「${widget?.title}」将使用「${formName(sourceChangeRequest.formId)}」，并更新以下配置。`}</Typography.Paragraph>
         <ul>{sourceChange.impacts.map(impact=><li key={impact}>{impact}</li>)}</ul>
       </>}
     </Modal>

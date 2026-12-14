@@ -34,6 +34,7 @@ from app.services.component_page_definitions import (  # noqa: F401  (re-exporte
     FilterToolbarGroup,
     PageDefinition,
     PageWidget,
+    TreeSettings,
     ToolbarGroup,
     WidgetAppearance,
     analytics_design,
@@ -309,6 +310,8 @@ _SECTION_DATA = {'dataBinding', 'dimension', 'measure', 'aggregate', 'expression
 _STATISTICAL_PRESENTATION_DEFAULTS = {'decimalPlaces': None, 'percentDisplay': 'number', 'percentTarget': None}
 _SECTION_STATISTICAL_DATA = {'format', 'unit', 'threshold', *_STATISTICAL_PRESENTATION_DEFAULTS}
 _SECTION_RECORD_FILTER_DATA = {'standaloneFilter', 'targetWidgetIds'}
+_SECTION_RECORD_TREE_DATA = {'groupByFields', 'titleField'}
+_TREE_SETTINGS_DATA = {'mode', 'nodes', 'send', 'manualTargetId', 'fieldTargetId', 'matchField', 'include'}
 _SECTION_LIST_DATA = {'sortableColumns', 'displayGroups', 'columns', 'pageSize', 'defaultSort', 'emptyText'}
 _SECTION_FILTER_DATA = {'showKeyword', 'expandAdvanced', 'requiredFields', 'schemes'}
 
@@ -318,11 +321,20 @@ def widget_section(widget, section):
     data_keys = _SECTION_DATA | _SECTION_RECORD_FILTER_DATA if widget_type == 'record-filter' else _SECTION_DATA
     if widget_type in {'metric', 'chart'}:
         data_keys = data_keys | _SECTION_STATISTICAL_DATA
-    result = {k: v for k, v in widget.items() if k not in {'id', 'type', 'listSettings', 'filterSettings'} and ((k in data_keys) == (section == 'data'))}
+    elif widget_type == 'record-tree':
+        data_keys = data_keys | _SECTION_RECORD_TREE_DATA
+    result = {k: v for k, v in widget.items() if k not in {'id', 'type', 'listSettings', 'filterSettings', 'treeSettings'} and ((k in data_keys) == (section == 'data'))}
+    if widget_type == 'record-tree':
+        # Old snapshots only carried groupByFields and titleField.
+        settings = {**TreeSettings().model_dump(), **(widget.get('treeSettings') or {})}
+        result['treeSettings'] = {k: v for k, v in settings.items() if ((k in _TREE_SETTINGS_DATA) == (section == 'data'))}
     if section == 'basic':
         result.setdefault('heightPercent', None)
     elif widget_type == 'record-filter':
         result.setdefault('standaloneFilter', False)
+    elif widget_type == 'record-tree':
+        result.setdefault('groupByFields', [])
+        result.setdefault('titleField', None)
     elif widget_type in {'metric', 'chart'}:
         result = {**_STATISTICAL_PRESENTATION_DEFAULTS, **result}
     result['listSettings'] = {k: v for k, v in (widget.get('listSettings') or {}).items() if ((k in _SECTION_LIST_DATA) == (section == 'data'))}
@@ -333,7 +345,10 @@ def widget_section(widget, section):
 
 def merge_widget_section(widget, snapshot, section):
     patch = widget_section({**snapshot, 'type': widget.get('type')}, section)
-    return {**widget, **patch, 'listSettings': {**(widget.get('listSettings') or {}), **patch['listSettings']}, 'filterSettings': {**(widget.get('filterSettings') or {}), **patch['filterSettings']}}
+    for key in ('listSettings', 'filterSettings', 'treeSettings'):
+        if key in patch:
+            patch[key] = {**(widget.get(key) or {}), **patch[key]}
+    return {**widget, **patch}
 
 
 @router.get('/{code}/versions')

@@ -1,0 +1,6 @@
+.component-tree-source-mode { padding: 8px 10px; }
+.component-tree-source-mode .ant-segmented { font-size: 12px; }
+.component-tree-node-tools { display: flex; align-items: center; gap: 6px; padding: 6px 10px 8px; }
+.component-tree-node-tools + .component-tree-node-tools { padding-top: 0; }
+.component-tree-node-tools > .ant-btn { flex: 1 1 0; font-size: 12px; }
+.component-tree-node-tools > .ant-btn-icon-only { flex: 0 0 28px; }

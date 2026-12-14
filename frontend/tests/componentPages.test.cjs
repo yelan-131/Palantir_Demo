@@ -143,6 +143,22 @@ test('component bindings override legacy defaults and reload their query',()=>{
  assert.notEqual(pageDataSignature(page),pageDataSignature(changed));
  assert.equal(widgetSourceId({widgets:[]}),undefined);
 });
+test('a record tree receives linked filters only while its source and grouping are configured',()=>{
+ const {bindWidgetSource,canvasDataDefinition,componentQuery,sharedFilterTargetOptions,pageDataSignature}=context.exports;
+ const tree={id:'tree',type:'record-tree',groupByFields:['status'],titleField:'name'};
+ const filter={id:'filter',type:'record-filter',standaloneFilter:true,targetWidgetIds:['tree']};
+ const page={sourceFormId:1,filterFields:[],widgets:[tree,filter]};
+ const values={filter:{search:'工单',filters:[{field:'status',op:'equals',value:'完成'}]}};
+ assert.equal(sharedFilterTargetOptions(page,filter)[0],tree);
+ assert.notEqual(pageDataSignature(page),pageDataSignature({...page,widgets:[{...tree,groupByFields:['area']},filter]}));
+ assert.notEqual(pageDataSignature(page),pageDataSignature({...page,widgets:[{...tree,titleField:'code'},filter]}));
+ assert.equal(componentQuery(page,values,{},'tree').search,'工单');
+ assert.equal(canvasDataDefinition(page),page);
+ const moved=bindWidgetSource({...page,sourceFormId:2},'tree');
+ assert.deepEqual(plain(moved.widgets[0].groupByFields),[]);
+ assert.equal(moved.widgets[0].titleField,null);
+ assert.deepEqual(plain(canvasDataDefinition(moved).widgets),[]);
+});
 test('canvas and widget business menus resolve different sources and reject a removed widget',()=>{
  const {contextSourceId}=context.exports;
  const page={sourceFormId:1,widgets:[{id:'chart',dataBinding:{formId:20}},{id:'list'}]};

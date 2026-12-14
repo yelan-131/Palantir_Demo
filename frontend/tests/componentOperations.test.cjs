@@ -25,8 +25,8 @@ const initial = () => ({
 
 test('the component catalog keeps its existing order and limits workspace modules to the workspace', () => {
   const { listWidgets, isWidgetAvailable } = widgetRegistry;
-  assert.deepEqual(Array.from(listWidgets(), widget => widget.type), ['record-list', 'metric', 'chart', 'record-filter']);
-  assert.deepEqual(Array.from(listWidgets(true), widget => widget.type), ['record-list', 'metric', 'chart', 'record-filter', 'workspace']);
+  assert.deepEqual(Array.from(listWidgets(), widget => widget.type), ['record-list', 'metric', 'chart', 'record-tree', 'record-filter']);
+  assert.deepEqual(Array.from(listWidgets(true), widget => widget.type), ['record-list', 'metric', 'chart', 'record-tree', 'record-filter', 'workspace']);
   assert.equal(isWidgetAvailable('workspace'), false);
   assert.equal(isWidgetAvailable('workspace', true), true);
   assert.equal(isWidgetAvailable('constructor', true), false);
@@ -35,6 +35,7 @@ test('the component catalog keeps its existing order and limits workspace module
 test('each registered type resolves its renderer through the plug-in loader', async () => {
   const renderers = {
     RecordListRenderer: () => null,
+    RecordTreeRenderer: () => null,
     FilterRenderer: () => null,
     StatisticalRenderer: () => null,
     WorkspaceRenderer: () => null,
@@ -44,12 +45,20 @@ test('each registered type resolves its renderer through the plug-in loader', as
     'record-list': renderers.RecordListRenderer,
     metric: renderers.StatisticalRenderer,
     chart: renderers.StatisticalRenderer,
+    'record-tree': renderers.RecordTreeRenderer,
     'record-filter': renderers.FilterRenderer,
     workspace: renderers.WorkspaceRenderer,
   };
   for (const [type, renderer] of Object.entries(expected)) {
     assert.equal((await registered[type].loadRenderer()).default, renderer);
   }
+});
+
+test('record trees start with a page filter or suggested field and stay configurable on a blank page', () => {
+  const add = (filterFields, firstField) => newComponent({...initial(), filterFields}, 'tree', 'record-tree', firstField);
+  assert.deepEqual(Array.from(add(['status'], 'unit').groupByFields), ['status']);
+  assert.deepEqual(Array.from(add([], 'unit').groupByFields), ['unit']);
+  assert.deepEqual(Array.from(add([]).groupByFields), []);
 });
 
 test('catalog factories retain defaults for metrics, charts, and the workspace', () => {

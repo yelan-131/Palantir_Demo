@@ -410,25 +410,12 @@ def _application_form_payload(binding) -> dict:
     }
 
 
-async def _runtime_submission_available(db, tenant_id, form_id, trigger_action="submit"):
-    from app.models.relational import WorkflowBinding, WorkflowDef
-    return bool(await db.scalar(
-        select(WorkflowBinding.id).join(WorkflowDef, WorkflowDef.id == WorkflowBinding.workflow_id)
-        .where(WorkflowBinding.tenant_id == tenant_id, WorkflowBinding.form_id == form_id,
-               WorkflowBinding.enabled.is_(True), WorkflowBinding.trigger_action == trigger_action,
-               WorkflowDef.tenant_id == tenant_id, WorkflowDef.status.in_(["published", "active"]))
-        .limit(1)
-    ))
-
-
 async def _set_runtime_approval_capabilities(db, form, payload):
-    from app.services.form_application_lifecycle import has_approval_history
+    from app.services.form_application_lifecycle import runtime_approval_capabilities
 
-    can_submit = await _runtime_submission_available(db, form.tenant_id, form.id)
-    payload["runtime_submission_available"] = can_submit
-    payload["runtime_approval_available"] = (
-        can_submit and form.code not in {"material-application", "alert-center"}
-    ) or await has_approval_history(db, form)
+    can_submit, has_approval = await runtime_approval_capabilities(db, form)
+    payload['runtime_submission_available'] = can_submit
+    payload['runtime_approval_available'] = has_approval
 
 
 async def _runtime_permission_summary(user: dict, form_id: int, db: AsyncSession) -> dict:

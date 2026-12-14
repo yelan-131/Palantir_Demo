@@ -9,6 +9,7 @@ const componentIcons = {
   table: Table2,
   number: Variable,
   chart: ChartColumn,
+  tree: Network,
   filter: ListFilter,
   database: Database,
 };

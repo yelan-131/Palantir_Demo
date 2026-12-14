@@ -3,6 +3,7 @@ import type {FilterSettings, ListSettings, ToolbarGroup} from './businessCompone
 import type {StructuredFilter} from './filterControls';
 import type {AnalyticsWidgetAppearance} from '../AppPrograms/analyticsWidgetAppearance';
 import type {WidgetType} from './widgetRegistry';
+import type {TreeSettings} from './recordTree';
 export type {WidgetType} from './widgetRegistry';
 export const heightPercentStops = [25, 33, 50, 75, 100] as const;
 export interface PageWidget {
@@ -28,6 +29,9 @@ export interface PageWidget {
   showFilters?: boolean;
   filterSettings?: FilterSettings;
   listSettings?: ListSettings;
+  groupByFields?: string[];
+  treeSettings?: Partial<TreeSettings>;
+  titleField?: string | null;
   filterFields?: string[] | null;
   targetWidgetIds?: string[];
   standaloneFilter?: boolean;
@@ -101,7 +105,7 @@ export function pageDataSignature(definition?: PageDefinition | null) {
   const widgets = widgetsById(definition.widgets);
   return JSON.stringify({sourceFormId: definition.sourceFormId, filterFields: definition.filterFields,
     sharedBindings:widgets.map(({id,sharedMetricId,sharedMetricVersion,sharedFields})=>({id,sharedMetricId,sharedMetricVersion,sharedFields})),
-    widgets: widgets.map(({id, type, dataBinding, dimension, aggregate, expression, measure, format, roleIds, accessGroups, targetWidgetIds, filterFields, filterSettings}) => ({id, type, dataBinding, dimension, aggregate, expression, measure, format, roleIds, accessGroups, targetWidgetIds, filterFields, filterSettings}))});
+    widgets: widgets.map(({id, type, dataBinding, dimension, groupByFields, titleField, treeSettings, aggregate, expression, measure, format, roleIds, accessGroups, targetWidgetIds, filterFields, filterSettings}) => ({id, type, dataBinding, dimension, groupByFields, titleField, treeMode:treeSettings?.mode, aggregate, expression, measure, format, roleIds, accessGroups, targetWidgetIds, filterFields, filterSettings}))});
 }
 
 export interface FilterContribution {schemeId?: string;ready?: boolean; unavailable?: boolean; search: string; filters: StructuredFilter[]}
@@ -113,13 +117,45 @@ export function linkedListQuery(widgets: PageWidget[], values: Record<string, Fi
   return {ready: !linked.some(widget=>values[widget.id]?.ready===false||(!values[widget.id]&&Boolean(widget.filterSettings?.requiredFields?.length))), search: contributions.map(value => value.search).filter(Boolean).join(' '), filters: contributions.flatMap(value => value.filters)};
 }
 
-/** Old definitions inherit the page source; explicit bindings always win. */
+export function isManualTree(widget?: PageWidget) {
+  return widget?.type === 'record-tree' && widget.treeSettings?.mode === 'manual';
+}
+
+/** A manual tree keeps its inactive binding for switching back, but never queries it. */
 export function widgetSourceId(definition: PageDefinition | undefined | null, widget?: PageWidget) {
+  if (isManualTree(widget)) return undefined;
   return widget?.dataBinding?.formId ?? definition?.sourceFormId ?? undefined;
 }
 
 function canReceiveSharedFilter(widget:PageWidget) {
-  return widget.type==='record-list'||widget.type==='metric'||widget.type==='chart';
+  return widget.type==='record-list'||(widget.type==='record-tree'&&!isManualTree(widget))||widget.type==='metric'||widget.type==='chart';
+}
+
+export function switchTreeMode(definition: PageDefinition, id: string, mode: TreeSettings['mode']): PageDefinition {
+  const tree = definition.widgets.find(widget => widget.id === id && widget.type === 'record-tree');
+  if (!tree || (tree.treeSettings?.mode ?? 'fields') === mode) return definition;
+  return {...definition, widgets: definition.widgets.map(widget => {
+    if (widget === tree) return {...widget, treeSettings: {...widget.treeSettings, mode}};
+    if (mode !== 'manual' || !widget.targetWidgetIds?.includes(id)) return widget;
+    return {...widget, targetWidgetIds: widget.targetWidgetIds.filter(target => target !== id),
+      ...(widget.type === 'record-filter' ? {standaloneFilter: true} : {})};
+  })};
+}
+
+export function reconcileTreeLinks(definition: PageDefinition, changedSourceId?: string): PageDefinition {
+  const lists = new Map(definition.widgets.filter(w => w.type === 'record-list').map(w => [w.id, widgetSourceId(definition, w)]));
+  const widgets = definition.widgets.map(widget => {
+    if (widget.type !== 'record-tree' || !widget.treeSettings) return widget;
+    const {manualTargetId, fieldTargetId} = widget.treeSettings;
+    const clearManual = manualTargetId && (manualTargetId === changedSourceId || !lists.get(manualTargetId));
+    const clearFields = fieldTargetId && (!lists.get(fieldTargetId)
+      || lists.get(fieldTargetId) !== (widget.dataBinding?.formId ?? definition.sourceFormId));
+    if (!clearManual && !clearFields) return widget;
+    return {...widget, treeSettings: {...widget.treeSettings,
+      ...(clearManual ? {manualTargetId: null, matchField: null} : {}),
+      ...(clearFields ? {fieldTargetId: null} : {})}};
+  });
+  return {...definition, widgets};
 }
 
 export function sharedFilterTargetOptions(definition:PageDefinition, filter:PageWidget):PageWidget[] {
@@ -164,10 +200,11 @@ export function pendingSharedFilter(definition: PageDefinition, widget: PageWidg
     && widgetSourceId(definition,target)===sourceId))) return 'targets';
 }
 
-export function pendingDataCard(definition:PageDefinition, widget:PageWidget): 'source' | 'dimension' | undefined {
+export function pendingDataCard(definition:PageDefinition, widget:PageWidget): 'source' | 'dimension' | 'tree-fields' | undefined {
   if (!canReceiveSharedFilter(widget)) return;
   if (widgetSourceId(definition,widget)==null) return 'source';
   if (widget.type==='chart' && !widget.dimension) return 'dimension';
+  if (widget.type==='record-tree' && !widget.groupByFields?.length) return 'tree-fields';
 }
 
 /** Components still being configured stay in the draft and out of the canvas query. */
@@ -264,8 +301,9 @@ export function bindWidgetSource(definition: PageDefinition, id: string, formId?
     listSettings: {...item.listSettings, columns: null, displayGroups:null, sortableColumns:null, defaultSort: null}, aggregate: 'count' as const, expression: null, sharedMetricId:null, sharedMetricVersion:null, sharedFields:[],
     targetWidgetIds: item.type==='record-filter' ? item.targetWidgetIds : [],
     ...(item.id===id && item.type==='record-filter' ? {standaloneFilter:true} : {}),
+    ...(item.type==='record-tree' ? {groupByFields:[],titleField:null} : {}),
   })};
-  return {...next, widgets: next.widgets.map(item => {
+  return reconcileTreeLinks({...next, widgets: next.widgets.map(item => {
     const sourceId = widgetSourceId(next, item);
     const targetWidgetIds = item.targetWidgetIds?.filter(targetId => {
       const target = next.widgets.find(candidate => candidate.id === targetId);
@@ -275,7 +313,7 @@ export function bindWidgetSource(definition: PageDefinition, id: string, formId?
       ...item, targetWidgetIds,
       ...(item.type==='record-filter' && (item.targetWidgetIds?.length??0)>1 ? {standaloneFilter:true} : {}),
     };
-  })};
+  })}, id);
 }
 
 /** Move a filter into its sole list when doing so preserves its source and audience. */

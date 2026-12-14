@@ -13,8 +13,9 @@ from app.core.principal import current_tenant_id
 from app.core.production_errors import coded_error
 from app.core.permissions import get_user_role_ids, has_form_permission
 from app.models.relational import ComponentPage, ComponentPageVersion, Form, Role, User, OrgUnit
-from app.services.component_registry import PageComponentType
-from app.services.form_application_lifecycle import APPROVAL_STATUS_FIELD
+from app.services.component_registry import PageComponentType, RECORD_QUERY_COMPONENT_TYPES
+from app.services.form_application_lifecycle import APPROVAL_STATUS_FIELD, runtime_approval_capabilities
+from app.services.form_engine import _queryable_field_names
 from app.services.records import RECORD_LIST_METADATA_FIELDS, runtime_fields
 from app.services.analytics_runtime import source_errors, design_errors
 
@@ -215,6 +216,61 @@ class ComponentPresentation(BaseModel):
         return result
 
 
+TreeFieldName = Annotated[str, Field(min_length=1, max_length=200)]
+TreeNodeId = Annotated[str, Field(min_length=1, max_length=80, pattern=r'\S')]
+
+
+class TreeNode(BaseModel):
+    id: TreeNodeId
+    parentId: TreeNodeId | None = None
+    name: str = Field(max_length=100)
+    value: str = Field(default='', max_length=200)
+    icon: Literal['auto', 'folder', 'tag', 'package', 'layers', 'settings'] = 'auto'
+    disabled: bool = False
+
+
+class TreeSettings(BaseModel):
+    mode: Literal['manual', 'fields'] = 'fields'
+    nodes: list[TreeNode] = Field(default_factory=list, max_length=500)
+    search: bool = True
+    lines: bool = True
+    icons: bool = True
+    counts: bool = True
+    keys: bool = False
+    folder: bool = True
+    level: Literal['all', 'none', 'one', 'two'] = 'all'
+    click: Literal['one', 'many', 'toggle'] = 'one'
+    scope: Literal['all', 'leaf'] = 'all'
+    draggable: bool = True
+    indent: int = Field(default=22, ge=12, le=40)
+    height: int = Field(default=34, ge=28, le=56)
+    send: Literal['value', 'name', 'path'] = 'value'
+    manualTargetId: str | None = Field(default=None, min_length=1, max_length=100)
+    fieldTargetId: str | None = Field(default=None, min_length=1, max_length=100)
+    matchField: TreeFieldName | None = None
+    include: bool = True
+
+    @model_validator(mode='after')
+    def validate_hierarchy(self):
+        # Parent IDs may point forward. Array order determines sibling order.
+        parents = {node.id: node.parentId for node in self.nodes}
+        if len(parents) != len(self.nodes):
+            raise ValueError('树状视图的节点 ID 不能重复')
+        for node in self.nodes:
+            path = set()
+            current = node.id
+            while current is not None:
+                if current not in parents:
+                    raise ValueError('树状视图的上级节点不存在')
+                if current in path:
+                    raise ValueError('树状视图的节点不能循环引用')
+                path.add(current)
+                if len(path) > 12:
+                    raise ValueError('树状视图的自定义节点最多支持 12 层')
+                current = parents[current]
+        return self
+
+
 class PageWidget(BaseModel):
     accessGroups: list[ToolbarGroup] | None = Field(default=None, max_length=20)
     id: str = Field(min_length=1, max_length=100)
@@ -239,6 +295,9 @@ class PageWidget(BaseModel):
     standaloneFilter: bool | None = Field(default=None, exclude_if=lambda enabled: not enabled)
     filterSettings: FilterSettings = Field(default_factory=FilterSettings)
     listSettings: ListSettings = Field(default_factory=ListSettings)
+    groupByFields: list[TreeFieldName] = Field(default_factory=list, max_length=6, exclude_if=lambda fields: not fields)
+    titleField: TreeFieldName | None = Field(default=None, exclude_if=lambda field: field is None)
+    treeSettings: TreeSettings | None = Field(default=None, exclude_if=lambda value: value is None)
     filterFields: list[str] | None = Field(default=None, max_length=30)
     targetWidgetIds: list[str] = Field(default_factory=list, max_length=30)
     interaction: Literal['filter', 'none', 'drilldown', 'navigate'] = 'filter'
@@ -251,6 +310,10 @@ class PageWidget(BaseModel):
     threshold: str = Field(default='', max_length=200)
     appearance: WidgetAppearance = Field(default_factory=WidgetAppearance)
     presentation: ComponentPresentation | None = None
+
+    @property
+    def manual_tree(self):
+        return self.type == 'record-tree' and self.treeSettings is not None and self.treeSettings.mode == 'manual'
 
 
 class PageStyle(BaseModel):
@@ -327,6 +390,8 @@ async def check_audience(db, user, definition):
 
 
 def widget_source_id(definition, widget):
+    if widget.manual_tree:
+        return None
     # Missing binding inherits the old page-level source without rewriting records.
     return widget.dataBinding.formId if widget.dataBinding else definition.sourceFormId
 
@@ -352,7 +417,7 @@ def _publish_target(widget_ids: list[str], target: Literal['data', 'interaction'
 def source_definitions(definition):
     groups = {}
     for widget in definition.widgets:
-        if widget.type == 'workspace':
+        if widget.type == 'workspace' or widget.manual_tree:
             continue
         source_id = widget_source_id(definition, widget)
         if source_id is None:
@@ -370,7 +435,7 @@ def source_definitions(definition):
 
 
 async def validate_draft_sources(db, user, definition):
-    source_ids = {definition.sourceFormId} | {w.dataBinding.formId for w in definition.widgets if w.dataBinding}
+    source_ids = {definition.sourceFormId} | {widget_source_id(definition, w) for w in definition.widgets}
     for source_id in source_ids - {None}:
         await source_form(db, user, definition.model_copy(update={'sourceFormId': source_id}))
 
@@ -393,7 +458,7 @@ def analytics_design(definition):
     dimensions = set(definition.filterFields)
     measures, metrics, widgets = set(), [], []
     for widget in definition.widgets:
-        if widget.type in {'record-list', 'record-filter'}:
+        if widget.type not in {'metric', 'chart'}:
             continue
         if widget.dimension:
             dimensions.add(widget.dimension)
@@ -422,6 +487,31 @@ async def validate_toolbar_audiences(db, tenant_id, groups):
             raise HTTPException(422, '适用对象不存在或不属于当前租户')
 
 
+def _validate_tree_target(definition, widget, by_id):
+    settings = widget.treeSettings
+    if not settings:
+        return None
+    if widget.manual_tree:
+        if not settings.nodes:
+            raise HTTPException(422, '树状视图请至少添加一个自定义节点')
+        if any(not node.name.strip() for node in settings.nodes):
+            raise HTTPException(422, '树状视图的节点名称不能为空')
+    target_id = settings.manualTargetId if widget.manual_tree else settings.fieldTargetId
+    if not target_id or settings.click == 'toggle':
+        return None
+    target = by_id.get(target_id)
+    if not target or target.type != 'record-list' or widget_source_id(definition, target) is None:
+        raise HTTPException(422, '树状视图的联动目标需要选择有业务来源的列表')
+    if widget.manual_tree:
+        if not settings.matchField:
+            raise HTTPException(422, '树状视图请指定目标列表的匹配字段')
+        if settings.send == 'value' and any(not node.value.strip() for node in settings.nodes):
+            raise HTTPException(422, '使用节点值联动时，树状视图的节点值不能为空')
+    elif widget_source_id(definition, target) != widget_source_id(definition, widget):
+        raise HTTPException(422, '按字段生成的树状视图只能联动同一业务来源的列表')
+    return target
+
+
 def widget_permission_groups(widget):
     legacy_filter_groups = widget.filterSettings.toolbarGroups if widget.type != 'record-list' else None
     return [*(widget.accessGroups or []), *(group for scheme in (widget.filterSettings.schemes or []) for group in scheme.groups),
@@ -437,21 +527,28 @@ async def validate_publish(db, user, definition):
         Role.tenant_id == tenant_id, Role.id.in_(requested_roles)))).all())
     if roles != requested_roles:
         raise HTTPException(422, '页面角色不属于当前租户')
-    # Current interactions require the same source; cross-source mapping is a later feature.
     by_id = {w.id: w for w in definition.widgets}
+    # Manual trees have no source. Validate their match fields against the receiving list.
+    manual_links = {}
     for widget in definition.widgets:
         with _publish_target([widget.id], 'interaction' if widget.type == 'chart' else 'data'):
+            if widget.type == 'record-tree':
+                target = _validate_tree_target(definition, widget, by_id)
+                if target and widget.manual_tree:
+                    manual_links.setdefault(widget_source_id(definition, target), []).append(widget)
             for target_id in widget.targetWidgetIds:
                 target = by_id.get(target_id)
                 if target is None or target.id == widget.id:
                     raise HTTPException(422, '组件联动目标不存在或指向自身')
+                if target.manual_tree:
+                    raise HTTPException(422, '自定义节点的树状视图不接收业务筛选条件')
                 if widget_source_id(definition, target) != widget_source_id(definition, widget):
                     raise HTTPException(422, '当前联动仅支持相同业务数据来源的组件')
     for group in source_definitions(definition):
-        await validate_source_publish(db, user, group)
+        await validate_source_publish(db, user, group, manual_links.get(group.sourceFormId, ()))
 
 
-async def validate_source_publish(db, user, definition):
+async def validate_source_publish(db, user, definition, manual_links=()):
     with _publish_target([widget.id for widget in definition.widgets]):
         form = await source_form(db, user, definition)
         if (form.config or {}).get('assemblyKind') in {'analysis', 'analytics', 'dashboard', 'report'} and not (form.config or {}).get('analyticsDesign'):
@@ -460,6 +557,12 @@ async def validate_source_publish(db, user, definition):
             raise HTTPException(422, '请先发布业务数据来源')
     fields = await runtime_fields(db, form)
     available = {f.field_name: f for f in fields if not f.archived}
+    if manual_links:
+        queryable = _queryable_field_names(fields)
+        for tree in manual_links:
+            with _publish_target([tree.id]):
+                if tree.treeSettings.matchField not in queryable:
+                    raise HTTPException(422, '树状视图的匹配字段不存在、已归档或未启用查询')
     from app.services.form_runtime import _latest_form_version
     from app.services.form_published_payload import _published_form_payload
     version = await _latest_form_version(db, form.tenant_id, form.id)
@@ -470,12 +573,19 @@ async def validate_source_publish(db, user, definition):
     configured_columns = {item.get('fieldName') for current in views for item in current.get('table', {}).get('columns', []) if item.get('enabled', True)}
     references = set(definition.filterFields)
     target_ids = {widget.id for widget in definition.widgets if widget.type != 'record-filter'}
-    list_ids = {widget.id for widget in definition.widgets if widget.type == 'record-list'}
+    record_ids = {widget.id for widget in definition.widgets if widget.type in RECORD_QUERY_COMPONENT_TYPES}
+    approval_trees = [widget.id for widget in definition.widgets
+                      if widget.type == 'record-tree' and APPROVAL_STATUS_FIELD in widget.groupByFields]
+    if approval_trees:
+        _, has_approval = await runtime_approval_capabilities(db, form)
+        if not has_approval:
+            with _publish_target(approval_trees):
+                raise HTTPException(422, '业务数据来源未提供审批状态')
     published_columns = configured_columns | SYSTEM_DISPLAY_COLUMNS if view else None
     references_by_widget = {}
     for widget in definition.widgets:
         with _publish_target([widget.id]):
-            widget_references = _widget_publish_references(widget, target_ids, list_ids, published_columns, available)
+            widget_references = _widget_publish_references(widget, target_ids, record_ids, published_columns, available)
         references.update(widget_references)
         references_by_widget[widget.id] = widget_references
 
@@ -504,11 +614,11 @@ async def validate_source_publish(db, user, definition):
             raise HTTPException(422, {'message': '页面数据配置无效', 'errors': errors})
 
 
-def _widget_publish_references(widget, target_ids, list_ids, published_columns, available):
+def _widget_publish_references(widget, target_ids, record_ids, published_columns, available):
     references = set()
     if widget.type in {'record-filter', 'record-list'}:
         filter_system_fields = {APPROVAL_STATUS_FIELD} if (
-            widget.type == 'record-list' or set(widget.targetWidgetIds) <= list_ids
+            widget.type == 'record-list' or set(widget.targetWidgetIds) <= record_ids
         ) else set()
         schemes = widget.filterSettings.schemes
         if schemes is not None:
@@ -532,13 +642,22 @@ def _widget_publish_references(widget, target_ids, list_ids, published_columns, 
                     references.update(set(group.columns) - filter_system_fields)
 
         if widget.type == 'record-filter' and (not widget.targetWidgetIds or set(widget.targetWidgetIds) - target_ids):
-            raise HTTPException(422, '筛选组件需要关联有效的列表、指标或图表')
+            raise HTTPException(422, '筛选组件需要关联有效的业务列表、树状视图、指标或图表')
         if schemes is None:
             references.update((set(widget.filterFields or []) | set(widget.filterSettings.requiredFields)) - filter_system_fields)
         if schemes is None and widget.filterFields is not None and set(widget.filterSettings.requiredFields) - set(widget.filterFields):
             raise HTTPException(422, '必填筛选条件必须包含在组件筛选字段中')
         if schemes is None and not widget.filterSettings.showKeyword and widget.filterFields == []:
             raise HTTPException(422, '筛选组件至少需要一个筛选条件')
+    if widget.type == 'record-tree':
+        group_fields = set(widget.groupByFields)
+        if not group_fields or len(group_fields) != len(widget.groupByFields):
+            raise HTTPException(422, '树状视图需要选择至少一个分组字段，字段不能重复')
+        references.update(group_fields - {APPROVAL_STATUS_FIELD})
+        if widget.titleField:
+            if widget.titleField not in available:
+                raise HTTPException(422, '树状视图的记录标题字段不存在或已归档')
+            references.add(widget.titleField)
     if widget.type == 'record-list':
         columns = widget.listSettings.columns
         if columns is not None and len(set(columns)) != len(columns):

@@ -8,13 +8,15 @@ import { selectionCountError } from '@/utils/selectOptions';
 import FormImport from '@/components/FormImport';
 import FieldProtection, {protectCopy, type FieldPolicy} from '@/components/FieldProtection';
 import FieldControl from '@/components/FormWidgets/FieldControl';
-import { enumOptions, choiceLabel, type ControlSettings } from '@/utils/formControls';
-import FormLayout from '@/components/FormLayout';
+import { enumOptions, choiceLabel } from '@/utils/formControls';
+import RecordFormFields, { fieldWidgetType, mapPlatformField, publishedFormLayout, visibleDetailFields, type FieldDef } from '@/components/RecordDetail/RecordFormFields';
+import { recordDetailWidth, useRecordDrawerReady, useRecordFormSchema } from '@/components/RecordDetail/useRecordFormSchema';
 import { StateBlock } from '@/components/StateBlock';
-import { FormAppearanceHeader, normalizeFormAppearance, type FormAppearance } from '@/components/FormLayout/formAppearance';
+import { FormAppearanceHeader, type FormAppearance } from '@/components/FormLayout/formAppearance';
 import type { FormLayoutNode } from '@/utils/formLayout';
 import {createPortal} from 'react-dom';
-import { FilePlus2, FileText, SquarePen } from 'lucide-react';
+import { FilePlus2, SquarePen } from 'lucide-react';
+import RecordDetail from './RecordDetail';
 import OverlayHeading from '@/components/OverlayHeading';
 import RecordDrawer from '@/components/RecordDrawer';
 import RefreshButton from '@/components/RefreshButton';
@@ -34,8 +36,8 @@ import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import { businessDataDesignPath, formPermissionsPath } from '@/config/navigation';
 import {
   Table, Button, Space, Input, Modal, Form, type FormInstance, Tag, Spin, message,
-  Popconfirm, Typography, Select, InputNumber, DatePicker, Switch,
-  Timeline, Tabs, Alert, Progress, Dropdown, theme,
+  Popconfirm, Select, InputNumber, DatePicker, Switch,
+  Tabs, Alert, Progress, Dropdown, theme,
   Tooltip,
 } from 'antd';
 import {
@@ -59,12 +61,10 @@ import {
   updatePlatformDynamicRecord,
   deletePlatformDynamicRecord,
   type PlatformForm,
-  type PlatformFormField,
   evaluateFormRules,
   exportPlatformDynamicRecords,
-  downloadFormFile,
 } from '@/services/api';
-import { formatServerDateTime, parseServerDate } from '@/utils/dateTime';
+import { formatServerDateTime } from '@/utils/dateTime';
 import RelationPicker from '@/components/FormWidgets/RelationPicker';
 import {
   makeDefaultViewConfig,
@@ -76,7 +76,6 @@ import {
 import '../AppPrograms/style.css';
 import './style.css';
 import './canon-list.css';
-import './canon-form.css';
 
 const AlertRecordPanel = lazy(() => import('../AlertCenter'));
 type WorkspaceEditorTab = 'form' | 'data' | 'flow' | 'permission';
@@ -107,26 +106,6 @@ const approvalTableColumn = {
   className: 'mf-cell-approval',
   render: (_: unknown, record: Record<string, any>) => renderApprovalStatus(record._approval),
 };
-
-interface FieldDef {
-  field_name: string;
-  label: string;
-  field_type: string;
-  required: boolean;
-  searchable: boolean;
-  sortable: boolean;
-  visible_in_list: boolean;
-  visible_in_form: boolean;
-  enum_values?: string | string[] | Record<string, unknown> | null;
-  relation_config?: string;
-  defaultValue?: unknown;
-  generated_code?: boolean;
-  skipOnCopy?: boolean;
-  controlType?: string;
-  typeSettings?: ControlSettings;
-  placeholder?: string;
-  helpText?: string;
-}
 
 interface PageConfig {
   id: number;
@@ -271,7 +250,7 @@ function renderFormFieldControl(field: FieldDef, runtime: FieldRuntime) {
       extra="保存时按编码规则自动生成"><Input disabled placeholder="保存后自动生成" /></Form.Item>;
   }
   if (field.field_type !== 'relation') {
-    const type = field.controlType || ({enum:'select',boolean:'switch',date:'datetime',datetime:'datetime',text:'textarea',int:'number',integer:'number',float:'number',decimal:'number',number:'number'} as Record<string,string>)[field.field_type] || 'text';
+    const type = fieldWidgetType(field);
     const prompt = type === 'datetime' || type === 'select' ? '请选择' : '请输入';
     return <Form.Item key={field.field_name} name={field.field_name} label={field.label} extra={field.helpText}
       rules={[{required:field.required,message:`${prompt}${field.label}`}, {validator: (_, value) => { const error = type === 'select' ? selectionCountError(value, field.typeSettings) : undefined; return error ? Promise.reject(new Error(error)) : Promise.resolve(); }}]}>
@@ -352,42 +331,12 @@ function recordErrorMessage(error: any, fallback: string) {
   return typeof detail === 'string' && detail.trim() ? detail : fallback;
 }
 
-function isWideFormField(field: FieldDef) {
-  return ['text', 'json'].includes(field.field_type) || ['textarea', 'upload', 'editable-table', 'readonly-table'].includes(field.controlType || '')
-    || field.field_name.toLowerCase().includes('remark');
-}
-
 function withCanonTheme(children: React.ReactNode) {
   return <CanonThemeScope>{children}</CanonThemeScope>;
 }
 /** Content portaled into a component-page header lives outside the list root and needs its own scope. */
 function canonPortal(children: React.ReactNode) {
   return withCanonTheme(<span className="mf-canon mf-canon-portal">{children}</span>);
-}
-
-function mapPlatformField(field: PlatformFormField): FieldDef {
-  const ui = (field.ui_config || {}) as Record<string, any>;
-  const encoding = (field as any).encoding_rule || ui.encodingRule || {};
-  const codeField = (field as any).business_type === 'code' || (field as any).control_type === 'code'
-    || field.field_type === 'code' || ui.businessType === 'code' || ui.controlType === 'code' || ui.encodingRule;
-  const autoNumbered = Boolean(codeField && encoding.enabled !== false && encoding.generationMode !== 'manual');
-  return {
-    field_name: field.field_name,
-    label: field.label,
-    field_type: ui.controlType === 'relation' ? 'relation' : field.field_type,
-    required: field.required,
-    searchable: field.searchable,
-    sortable: field.sortable,
-    visible_in_list: field.visible_in_list,
-    visible_in_form: field.visible_in_form,
-    defaultValue: ui.defaultRule?.enabled === false || ui.defaultRule?.conditions?.length ? undefined : field.default_value,
-    enum_values: field.enum_values,
-    controlType: ui.controlType==='field'?undefined:ui.controlType, typeSettings: ui.typeSettings, placeholder: ui.placeholder, helpText: ui.helpText,
-    relation_config: typeof ui.relation_config === 'object' ? JSON.stringify(ui.relation_config) : ui.relation_config,
-    generated_code: autoNumbered && !(encoding.allowManualOverride || encoding.allow_manual_override),
-    skipOnCopy: autoNumbered || Boolean(ui.rules?.unique?.enabled || ui.computed || ui.controlType === 'upload'
-      || field.business_type === 'attachment' || ui.businessType === 'attachment'),
-  };
 }
 
 function unwrapApiData<T>(payload: unknown): T | null {
@@ -546,33 +495,13 @@ export default function DynamicPage({formSlug, embedded = false, publishedListSo
 
   const [detailRecord, setDetailRecord] = useState<Record<string, any> | null>(null);
   const [detailOrigin, setDetailOrigin] = useState<{ id: number; query: string; entry: HTMLElement }>();
-  const [detailRevision, setDetailRevision] = useState(0);
   const detailSource = useMemo(() => platformFormId && detailRecord?.id && platformForm?.code !== 'alert-center'
     ? {formId: platformFormId, recordId: detailRecord.id} : undefined,
-  [platformFormId, detailRecord?.id, platformForm?.code, platformForm?.published_version, platformForm?.config?.publishedSchemaVersion, detailRevision]);
-  const [detailSchema, setDetailSchema] = useState<{source: NonNullable<typeof detailSource>; fields?: FieldDef[]; error?: string}>();
-  const currentSchema = detailSchema?.source === detailSource ? detailSchema : undefined;
-  const detailFields = useMemo(() => currentSchema?.fields?.filter(field => {
-    const states = detailRecord?._fieldStates;
-    return !field.field_name.startsWith('_') && (!states || (field.field_name in states && states[field.field_name]?.visible !== false));
-  }), [currentSchema, detailRecord]);
-  useEffect(() => {
-    if (!detailSource) {
-      setDetailSchema(undefined);
-      return;
-    }
-    let active = true;
-    // Show the authorized detail fields once, without first painting the reduced list schema.
-    getPlatformForm(detailSource.formId, { schema: 'published', scope: 'edit' }).then(response => {
-      if (!active) return;
-      const detail = unwrapApiData<PlatformForm>(response);
-      if (!Array.isArray(detail?.fields)) throw new Error('详情字段配置加载失败');
-      setDetailSchema({source: detailSource, fields: detail.fields.filter(field => !field.archived).map(mapPlatformField)});
-    }).catch(() => {
-      if (active) setDetailSchema({source: detailSource, error: '详情字段配置加载失败'});
-    });
-    return () => { active = false; };
-  }, [detailSource]);
+  [platformFormId, detailRecord?.id, platformForm?.code, platformForm?.published_version, platformForm?.config?.publishedSchemaVersion]);
+  const { schema: currentSchema, retry: retryDetailSchema } = useRecordFormSchema(detailSource);
+  const detailFields = useMemo(() =>
+    currentSchema?.fields && visibleDetailFields(currentSchema.fields, detailRecord?._fieldStates),
+  [currentSchema, detailRecord]);
   const referenceLabels = useReferenceLabels(platformFormId, fields, data);
   const detailRows = useMemo(() => detailRecord && detailFields ? [detailRecord] : undefined, [detailRecord, detailFields]);
   const detailLabels = useReferenceLabels(platformFormId, detailFields, detailRows);
@@ -589,6 +518,9 @@ export default function DynamicPage({formSlug, embedded = false, publishedListSo
   const typedFields = useRef(new Set<string>());
   const editorBody = useRef<HTMLDivElement>(null);
   const lastEditorInput = useRef<HTMLElement | null>(null);
+  const requestingDetail = detailRecord ? platformForm?.code !== 'alert-center' : recordOnly;
+  const drawerReady = useRecordDrawerReady(requestingDetail || drawerEditing,
+    Boolean(currentSchema || recordLinkError || configError || editorOpen));
   const drawerContent = useRef<HTMLDivElement>(null);
   const restoreDetailFocus = useRef(false);
   const [alertCreateOpen, setAlertCreateOpen] = useState(false);
@@ -1406,11 +1338,10 @@ export default function DynamicPage({formSlug, embedded = false, publishedListSo
       if (request !== editRequest.current) return null;
       const detail = unwrapApiData<PlatformForm>(schema);
       if (!Array.isArray(detail?.fields)) throw new Error('表单配置加载失败');
-      const nodes = (detail?.config?.formLayout as { version?: number; nodes?: FormLayoutNode[] } | undefined);
-      const layout = nodes?.version === 2 && Array.isArray(nodes.nodes) ? nodes.nodes : null;
-      setMutationGap(Number((detail?.config?.canvasSettings as any)?.gap)||12);
+      const { layout, gap, appearance } = publishedFormLayout(detail.config);
+      setMutationGap(gap);
       setMutationLayout(layout);
-      setMutationAppearance(normalizeFormAppearance(detail?.config?.formAppearance));
+      setMutationAppearance(appearance);
       return {
         layout,
         fields: (detail?.fields ?? []).filter(field=>!field.archived).map(mapPlatformField),
@@ -1607,34 +1538,6 @@ export default function DynamicPage({formSlug, embedded = false, publishedListSo
     } catch (error: any) { message.error(error?.response?.data?.detail || '删除失败'); }
   };
 
-  const renderDetailValue=(field:FieldDef)=>{
-    const value=detailRecord?.[field.field_name];const policy=detailRecord?._fieldStates?.[field.field_name]||{};
-    if (!policy.masked && value != null && (field.controlType === 'select' || field.field_type === 'enum')) {
-      const label = choiceLabel(value, field.enum_values);
-      const isStatus = field.field_name === 'status' || tableConfigColumns.some(column => column.fieldName === field.field_name && column.renderType === 'tag');
-      return <FieldProtection {...policy}>{isStatus ? statusDot(label, value) : label}</FieldProtection>;
-    }
-    if (!policy.masked && typeof value === 'boolean') return <FieldProtection {...policy}>{value ? field.typeSettings?.checkedText || '是' : field.typeSettings?.uncheckedText || '否'}</FieldProtection>;
-    if (!policy.masked && field.controlType === 'upload') {
-      const files = Array.isArray(value) ? value.filter(item => item && typeof item === 'object') : [];
-      return <FieldProtection {...policy}>{files.length ? <ul className="mf-detail-files">{files.map((file: any, index: number) => <li key={String(file.id ?? index)}>
-        {platformForm && file.id != null && !String(file.id).startsWith('pending-')
-          ? <button type="button" className="mf-link-btn" onClick={() => void downloadDetailFile(field.field_name, file)}>{file.name || '附件'}</button>
-          : <span>{file.name || '附件'}</span>}
-      </li>)}</ul> : <span className="mf-empty-mark">暂无附件</span>}</FieldProtection>;
-    }
-    const empty = value == null || value === '' || (Array.isArray(value) && !value.length);
-    return <FieldProtection {...policy}>{!policy.masked&&detailLabels[field.field_name]?.[String(value)]?detailLabels[field.field_name][String(value)]:['editable-table','readonly-table'].includes(field.controlType||'')&&!policy.masked?<FieldControl disabled type={field.controlType!} value={value} settings={field.typeSettings} formId={platformForm?.id} fieldName={field.field_name} recordId={detailRecord?.id} label={field.label}/>:empty?<span className="mf-empty-mark">—</span>:typeof value==='object'?JSON.stringify(value):String(value)}</FieldProtection>;
-  };
-  const downloadDetailFile = async (fieldName: string, file: { id: string | number; name?: string }) => {
-    if (!platformForm) return;
-    try {
-      const response = await downloadFormFile(platformForm.id, fieldName, String(file.id), detailRecord?.id);
-      const url = URL.createObjectURL(response.data);
-      const anchor = document.createElement('a'); anchor.href = url; anchor.download = file.name || '附件'; anchor.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-    } catch { message.error('附件下载失败或无访问权限'); }
-  };
   const renderDynamicFilterControl = (filter: ViewFilterConfig) => {
     const field = fields.find((item) => item.field_name === filter.fieldName);
     // The label already names the field, so placeholders only say what to do.
@@ -1681,16 +1584,24 @@ export default function DynamicPage({formSlug, embedded = false, publishedListSo
     return <Input allowClear prefix={filter.controlType === 'keyword' ? <SearchOutlined /> : undefined} placeholder={placeholder} />;
   };
 
-  const recordLoading = <Spin delay={150} tip="正在加载记录"><div /></Spin>;
+  const recordLoading = <Spin tip="正在加载记录"><div className="mf-detail-loading" /></Spin>;
   const renderDetailDrawer = (contents: React.ReactNode, title?: string, actions?: React.ReactNode) => (
-    <RecordDrawer key="record" title={<OverlayHeading icon={FileText} title={title || '记录详情'} context={recordContext(detailRecord)} />}
-      open={(Boolean(detailRecord) && platformForm?.code !== 'alert-center') || (recordOnly && !detailRecord)} onClose={closeDetail} width={560}
+    <RecordDrawer key="record" title={
+      <div className="workflow-approval-drawer-heading">
+        <span title={recordContext(detailRecord)}>{title || '记录详情'}</span>
+        {detailRecord?._approval && <span className="workflow-approval-status"
+          data-tone={approvalTones[detailRecord._approval.status] || 'neutral'}>
+          {approvalStatusLabels[detailRecord._approval.status] || detailRecord._approval.status}
+        </span>}
+      </div>}
+      open={requestingDetail && drawerReady} onClose={closeDetail}
+      width={recordDetailWidth(detailFields, currentSchema?.view, detailRecord?._fieldStates)}
       onRequestClose={() => !editorOpen} keyboard={!editorOpen} maskClosable={!editorOpen}
       destroyOnHidden
-      className="mf-canon-drawer" rootClassName="mf-canon-form-root"
+      className="mf-canon-drawer mf-canon-form workflow-approval-drawer" rootClassName="mf-canon-form-root"
       extra={actions && <div className="mf-canon-drawer-actions">{actions}</div>}
       footer={actions && <div className="mf-canon-drawer-actions">{actions}</div>}>
-      <div className="mf-detail-content" ref={drawerContent}>{contents}</div>
+      <div className="mf-detail-content workflow-detail-content" ref={drawerContent}>{contents}</div>
     </RecordDrawer>
   );
   if (recordOnly && (configError || !pageConfig || !viewConfig)) {
@@ -1781,18 +1692,16 @@ export default function DynamicPage({formSlug, embedded = false, publishedListSo
         checkFields();
       }}
     >
-      {mutationLayout ? <FormLayout gap={mutationGap} nodes={mutationLayout} isFieldVisible={name => formFields.some(field => field.field_name === name) && ruleStates?.[name]?.visible !== false} renderField={node => {
-        const field = formFields.find(item => item.field_name === node.fieldName);
-        if (!field || ruleStates?.[field.field_name]?.visible === false) return null;
-        const states = { ...ruleStates, [field.field_name]: { visible: true, required: field.required, ...ruleStates?.[field.field_name], readonly: ruleStates?.[field.field_name]?.readonly ?? Boolean(node.readonly) } };
-        return renderFormField(field, { formId: platformForm?.id, recordId: editingRecord?.id, editor: editingRecord?._editor, data: ruleData, states });
-      }} /> : <div className="mf-canon-form-grid">
-        {formFields.filter(f => ruleStates?.[f.field_name]?.visible !== false).map(f => (
-          <div key={f.field_name} className={isWideFormField(f) ? 'is-wide' : undefined}>
-            {renderFormField(f, { formId: platformForm?.id, recordId: editingRecord?.id, editor: editingRecord?._editor, data: ruleData, states: ruleStates })}
-          </div>
-        ))}
-      </div>}
+      <RecordFormFields layout={mutationLayout} gap={mutationGap}
+        fields={formFields.filter(field => ruleStates?.[field.field_name]?.visible !== false)}
+        renderField={(field, node) => {
+          const state = ruleStates?.[field.field_name];
+          const states = node ? { ...ruleStates, [field.field_name]: {
+            visible: true, required: field.required, ...state, readonly: state?.readonly ?? Boolean(node.readonly),
+          } } : ruleStates;
+          return renderFormField(field, { formId: platformForm?.id, recordId: editingRecord?.id, editor: editingRecord?._editor, data: ruleData, states });
+        }}
+      />
     </Form>
   </div>;
 
@@ -2029,15 +1938,10 @@ export default function DynamicPage({formSlug, embedded = false, publishedListSo
       onOk: () => runBulk(rows, row => deletePlatformDynamicRecord(platformForm.id, row.id, row._rowVersion), '删除'),
     });
   };
-  const detailTitle = recordIdentity(detailRecord);
-  const formatHistoryTime = (value: unknown) => {
-    const date = parseServerDate(value as string);
-    return date ? dayjs(date).format('YYYY-MM-DD HH:mm') : String(value);
-  };
+  const detailTitle = detailRecord ? `${pageConfig.title} - ${recordIdentity(detailRecord)}` : undefined;
   const detailButtons = [
-    platformForm && detailRecord?._approval && <Button key="flow" onClick={() => navigate(`/workflow?tab=initiated&source_form_id=${platformForm.id}&source_record_id=${detailRecord.id}`)}>查看流程</Button>,
-    detailRecord && canEditRecord(detailRecord) && <Button key="edit" className="mf-record-edit" icon={<EditOutlined />} loading={openingEditId != null && openingEditId === detailRecord?.id ? { delay: 160 } : false} onClick={() => detailRecord && openEditRecord(detailRecord)}>编辑</Button>,
-    !readOnly && detailRecord?._approval?.can_submit && <Button key="submit" type="primary" loading={submittingApproval} onClick={submitApproval}>{detailRecord._approval.status === 'rejected' ? '重新提交' : '提交审批'}</Button>,
+    detailRecord && canEditRecord(detailRecord) && <Button key="edit" size="small" className="mf-record-edit" icon={<EditOutlined />} loading={openingEditId != null && openingEditId === detailRecord?.id ? { delay: 160 } : false} onClick={() => detailRecord && openEditRecord(detailRecord)}>编辑</Button>,
+    !readOnly && detailRecord?._approval?.can_submit && <Button key="submit" size="small" type="primary" loading={submittingApproval} onClick={submitApproval}>{detailRecord._approval.status === 'rejected' ? '重新提交' : '提交审批'}</Button>,
   ].filter(Boolean);
   const detailActions = detailFields && detailButtons.length ? detailButtons : null;
 
@@ -2164,26 +2068,18 @@ export default function DynamicPage({formSlug, embedded = false, publishedListSo
           action={Number.isSafeInteger(Number(linkedRecordId)) && Number(linkedRecordId) > 0 && <Button size="small"
             onClick={() => { setRecordLinkError(''); void openDetail({id: Number(linkedRecordId)}); }}>重试</Button>} /> : recordLoading)}
         {detailRecord && !detailFields && (currentSchema?.error
-          ? <Alert type="error" showIcon message={currentSchema.error} action={<Button size="small" onClick={() => setDetailRevision(value => value + 1)}>重试</Button>} />
+          ? <Alert type="error" showIcon message={currentSchema.error} action={<Button size="small" onClick={retryDetailSchema}>重试</Button>} />
           : recordLoading)}
-        {detailRecord && detailFields && <>
-          {detailRecord._approval && <p className="mf-canon-drawer-status">{APPROVAL_STATUS_LABEL}{renderApprovalStatus(detailRecord._approval)}</p>}
-          {!detailFields.length && <p>暂无可查看的详情字段</p>}
-          <dl className="mf-record-fields">
-            {detailFields.map(field => <div key={field.field_name} className={isWideFormField(field) ? 'is-wide' : undefined}
-              data-saved={savedFields && savedFields.id === detailRecord.id && savedFields.names.includes(field.field_name) || undefined}>
-                <dt>{field.label}</dt>
-                <dd>{renderDetailValue(field)}</dd>
-              </div>)}
-          </dl>
-          {detailRecord._approval && <>
-            <Typography.Title level={5}>审批与修改记录</Typography.Title>
-            <Timeline items={(detailRecord._approval.history || []).map((entry: Record<string, unknown>) => ({ children: <Space direction="vertical" size={0}>
-              <Typography.Text>{({ draft: '保存草稿', edit: '修改草稿', create: '保存草稿', update: '修改草稿', submit: '提交审批', approve: '审批通过', reject: '驳回' } as Record<string, string>)[String(entry.action)] || String(entry.action || '审批记录')}</Typography.Text>
-              <Typography.Text type="secondary">{[entry.actor_name, entry.comment, entry.created_at && formatHistoryTime(entry.created_at)].filter(Boolean).map(String).join(' · ')}</Typography.Text>
-            </Space> }))} />
-          </>}
-        </>}
+        {detailRecord && detailFields && currentSchema?.view && platformForm && <RecordDetail
+          key={`${platformForm.id}:${detailRecord.id}:${detailRecord._approval?.workflow_id ?? ''}`}
+          formId={platformForm.id}
+          formName={pageConfig.title}
+          record={detailRecord}
+          fields={detailFields}
+          view={currentSchema.view}
+          labels={detailLabels}
+          saved={savedFields?.id === detailRecord.id ? savedFields?.names : undefined}
+        />}
       </>, detailTitle, detailActions)}
       {editorSession?.surface === 'modal' && <Modal
         className="dynamic-business-modal mf-canon-form"
