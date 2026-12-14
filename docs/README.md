@@ -1,10 +1,10 @@
 # ManuFoundry 文档索引
 
-更新日期 2026-12-02。
+更新日期 2026-12-14。
 
-最近一次生产部署对应 [0.3.27](releases/release-0.3.27.md)，日期为 2026-12-01。
+最近一次生产部署对应 [0.3.28](releases/release-0.3.28.md)，日期为 2026-12-06。
 
-当前开发草稿为 [0.3.28](releases/release-0.3.28.md)。
+当前开发草稿为 [0.3.29](releases/release-0.3.29.md)。
 
 版本编号与发布流程见[版本策略](operations/version-policy.md)。
 
@@ -39,6 +39,7 @@
 | [系统架构总览](architecture/overview.md) | 系统定位、技术栈、分层、主要数据流、运行模式、当前边界 |
 | [代码框架](architecture/current-framework.md) | 前后端目录与模块清单、页面与路由对应、改代码后该更新哪份文档 |
 | [数据模型](architecture/data-model.md) | ORM 表分组、表单存储方式、Neo4j 图模型、迁移历史与种子数据 |
+| [数据库分域与优化设计](design/database/README.md) | 11 个模块的表归属、审批查询和主从表设计、[旧库与租户升级](design/database/tenant-upgrade.md)、迁移与回退、隔离验证结果 |
 | [身份与权限体系](architecture/permissions.md) | 认证与会话、租户、管理员与平台管理员、应用与菜单可见性、表单权限、记录范围与字段限制 |
 | [后端开发指南](development/backend.md) | 本地运行、配置项、分层规则、新增接口检查项、迁移与 AI 约定 |
 | [前端开发指南](development/frontend.md) | 命令、环境变量、路由与页面解析、菜单、接口调用、页面约定 |
@@ -78,6 +79,7 @@
 | 文档 | 内容 |
 | --- | --- |
 | [0.4.0 阶段规划](design/roadmap-0.4.0.md) | 建议方案与截至 0.3.22 的进展对照，不是发布承诺 |
+| [数据库分域与优化设计](design/database/README.md) | [0061 分域与回退](design/database/schema-migration.md)、[0062 配置回填与追溯](design/database/config-documents.md)、[业务明细启用与回退](design/database/detail-storage.md)、[附件存储与恢复](design/database/storage.md)、[审计月度归档与版本盘点](design/database/audit-history.md)、[冷热分层和自动归档](design/database/retention.md)、[数据库运维中心](design/database/operations-center.md)、[健康监控与备份恢复](design/database/health.md)、[趋势告警与异地容灾](design/database/continuity.md)、[SQL 诊断与主备切换](design/database/observability.md)、[跨服务器集群与整站恢复](design/database/cluster.md)，附[表归属清单](design/database/catalog.md)和[验证记录](design/database/verification.md)。当前业务库未迁移 |
 | [对象与关系结构调整方案](design/ontology-relations-redesign.md) | 记录来源入表、多对多关系实例、稳定记录标识、表单关联字段对应、Neo4j 派生索引、推断关系改为后端候选；版本归属待确认 |
 | [SaaS 产品化第一阶段](design/saas-phase-1.md) | 首个 SaaS 边界、已实现的守卫、模块成熟度、上线检查清单 |
 | [配置资产生命周期](design/low-code/configuration-lifecycle.md) | 应用、表单等可配置资产的草稿、发布、停用、归档规则 |

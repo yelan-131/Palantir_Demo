@@ -4,26 +4,38 @@ from typing import Optional
 
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     DateTime,
     Enum,
+    FetchedValue,
     Float,
-    ForeignKey,
     Integer,
     JSON,
+    MetaData,
     String,
+    Table,
     Text,
     UniqueConstraint,
     Index,
     false,
     func,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
+from app.core.database_domains import TABLE_DOMAINS, domains_enabled, mapped_foreign_key as ForeignKey
 from app.core.audit_context import current_audit_ip_address, current_audit_run_id, current_audit_source
 
 
 class Base(DeclarativeBase):
-    pass
+    # Preserve existing index names across ALTER TABLE SET SCHEMA.
+    metadata = MetaData(naming_convention={"ix": "ix_%(table_name)s_%(column_0_name)s"})
+
+    @classmethod
+    def __table_cls__(cls, name, metadata, *columns, **options):
+        if domains_enabled():
+            options["schema"] = TABLE_DOMAINS[name]
+        return Table(name, metadata, *columns, **options)
 
 
 class TimestampMixin:
@@ -36,7 +48,7 @@ class SystemSetting(TimestampMixin, Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     key: Mapped[str] = mapped_column(String(120), unique=True, index=True)
-    value: Mapped[dict] = mapped_column(JSON, default=dict)
+    value: Mapped[dict] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), default=dict)
     description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     updated_by: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
 
@@ -769,10 +781,16 @@ class Form(TimestampMixin, Base):
     __tablename__ = "forms"
     __table_args__ = (
         UniqueConstraint("tenant_id", "code", name="uq_forms_tenant_code"),
+        Index("uq_forms_tenant_table_name", "tenant_id", "table_name", unique=True),
+        CheckConstraint(
+            "octet_length(table_name) <= 63 AND (table_name !~ '^t[0-9]+_' "
+            "OR split_part(table_name, '_', 1) = 't' || tenant_id::text)",
+            name="ck_forms_table_owner",
+        ).ddl_if(dialect="postgresql"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    tenant_id: Mapped[Optional[int]] = mapped_column(ForeignKey("tenants.id"), nullable=True, index=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), nullable=False, index=True)
     name: Mapped[str] = mapped_column(String(200))
     code: Mapped[str] = mapped_column(String(100))
     description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
@@ -1204,11 +1222,21 @@ class WorkflowDefVersion(TimestampMixin, Base):
 
 class WorkflowInstance(TimestampMixin, Base):
     __tablename__ = "workflow_instances"
+    __table_args__ = (
+        CheckConstraint("record_id IS NULL OR form_id IS NOT NULL", name="ck_workflow_instance_source"),
+        Index("ix_workflow_instances_source_status", "tenant_id", "record_id", "form_id", "status"),
+    )
+    # During the 0057 -> 0058 rollout ordinary loads and INSERT RETURNING
+    # must not reference the new columns before the migration is installed.
+    __mapper_args__ = {"eager_defaults": False}
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     tenant_id: Mapped[Optional[int]] = mapped_column(ForeignKey("tenants.id"), nullable=True, index=True)
     workflow_id: Mapped[int] = mapped_column(ForeignKey("workflow_defs.id"))
     workflow_version: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    # No FK on record_id: every physical form has its own ID sequence.
+    form_id: Mapped[Optional[int]] = mapped_column(Integer, deferred=True, server_default=FetchedValue())
+    record_id: Mapped[Optional[int]] = mapped_column(Integer, deferred=True, server_default=FetchedValue())
     title: Mapped[str] = mapped_column(String(200))
     initiator_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id"), nullable=True)
     status: Mapped[str] = mapped_column(String(50), default="pending")
@@ -1221,6 +1249,7 @@ class WorkflowInstance(TimestampMixin, Base):
 
 class WorkflowApproval(TimestampMixin, Base):
     __tablename__ = "workflow_approvals"
+    __table_args__ = (Index("ix_workflow_approvals_instance_id_id", "instance_id", "id"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     instance_id: Mapped[int] = mapped_column(ForeignKey("workflow_instances.id"))

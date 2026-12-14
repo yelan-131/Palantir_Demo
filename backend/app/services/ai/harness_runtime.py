@@ -574,7 +574,7 @@ def harness_options(settings: dict[str, Any], user: dict[str, Any], *, token: st
     compaction = native.get("compaction") or {}
     return {
         "provider": "manufoundry", "model": selected, "profile": "sdk-minimal",
-        "patches": (str(PATCH.resolve()),), "dsh_home": str(home.resolve()), "cwd": str(home.resolve()),
+        "patches": (str(PATCH.resolve()),), "dsh_home": str(home.resolve()),
         "max_tokens": params["maxTokens"],
         "reasoning_effort": effort,
         "initialize_timeout_seconds": params["initializeTimeoutSeconds"],
@@ -650,17 +650,17 @@ async def run_sdk(settings: dict[str, Any], user: dict[str, Any], prompt: str | 
     from deepseek_harness import DeepSeekHarness
     options = harness_options(settings, user, token=token, bridge_url=bridge_url, model=model, purpose=purpose)
     if isolated_home:
-        options.update(dsh_home=isolated_home, cwd=isolated_home)
+        options.update(dsh_home=isolated_home)
     if event_sink:
         stream_patch = Path(__file__).with_name("harness-text-stream.patch.yml").resolve()
         options["patches"] = (*options.get("patches", ()), str(stream_patch))
     bridge = BRIDGES.get(token)
-    skill_directories = ExitStack()
+    run_directories = ExitStack()
     staged_skills = {}
     try:
         if bridge and bridge.native_skills:
             try:
-                directory = skill_directories.enter_context(_temporary_skill_directory(options['dsh_home']))
+                directory = run_directories.enter_context(_temporary_skill_directory(options['dsh_home']))
                 staged_skills = stage_native_skills(
                     directory, user, settings, bridge.context,
                     allow_form_designer=not designer_permission_error(user, settings),
@@ -670,9 +670,12 @@ async def run_sdk(settings: dict[str, Any], user: dict[str, Any], prompt: str | 
                 raise HarnessSkillDirectoryError(f'{CATALOG[code][0]}（{code}）') from exc
             options['patches'] += (str(SKILLS_PATCH.resolve()),)
             options['env']['MF_DSH_SKILL_DIR'] = str(directory)
+        # The SDK's required working-directory service adds cwd to the model context.
+        # Keep the actor's persistent home, session logs and skills out of that path.
+        options["cwd"] = run_directories.enter_context(tempfile.TemporaryDirectory(prefix="mf-run-"))
         harness = DeepSeekHarness(**options)
     except BaseException:
-        skill_directories.close()
+        run_directories.close()
         raise
     physical_session = hashlib.sha256(session_id.encode()).hexdigest() + "-" + uuid.uuid4().hex
     loop = asyncio.get_running_loop()
@@ -785,7 +788,7 @@ async def run_sdk(settings: dict[str, Any], user: dict[str, Any], prompt: str | 
             if emitter:
                 emitter.cancel()
                 await asyncio.gather(emitter, return_exceptions=True)
-            skill_directories.close()
+            run_directories.close()
 
 
 def run_document_sdk(settings: dict, content: list[dict]):

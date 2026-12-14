@@ -91,13 +91,20 @@ export function retainFilters(filters: Record<string, string>, fields: string[])
   return Object.fromEntries(Object.entries(filters).filter(([field]) => fields.includes(field)));
 }
 /** Presentation edits keep current results; source, formula or filter changes reload them. */
-export function pageDataSignature(definition?: PageDefinition | null) {
-  return JSON.stringify(definition && {sourceFormId: definition.sourceFormId, filterFields: definition.filterFields,
-    sharedBindings:definition.widgets.map(({id,sharedMetricId,sharedMetricVersion,sharedFields})=>({id,sharedMetricId,sharedMetricVersion,sharedFields})),
-    widgets: definition.widgets.map(({id, type, dataBinding, dimension, aggregate, expression, measure, format, roleIds, accessGroups, targetWidgetIds, filterFields, filterSettings}) => ({id, type, dataBinding, dimension, aggregate, expression, measure, format, roleIds, accessGroups, targetWidgetIds, filterFields, filterSettings}))});
+// Queries and results are keyed by widget ID. Moving a tile only changes its position.
+export function widgetsById(widgets: PageWidget[]) {
+  return [...widgets].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 }
 
-export interface FilterContribution {schemeId?: string;ready?: boolean; search: string; filters: StructuredFilter[]}
+export function pageDataSignature(definition?: PageDefinition | null) {
+  if (!definition) return JSON.stringify(definition);
+  const widgets = widgetsById(definition.widgets);
+  return JSON.stringify({sourceFormId: definition.sourceFormId, filterFields: definition.filterFields,
+    sharedBindings:widgets.map(({id,sharedMetricId,sharedMetricVersion,sharedFields})=>({id,sharedMetricId,sharedMetricVersion,sharedFields})),
+    widgets: widgets.map(({id, type, dataBinding, dimension, aggregate, expression, measure, format, roleIds, accessGroups, targetWidgetIds, filterFields, filterSettings}) => ({id, type, dataBinding, dimension, aggregate, expression, measure, format, roleIds, accessGroups, targetWidgetIds, filterFields, filterSettings}))});
+}
+
+export interface FilterContribution {schemeId?: string;ready?: boolean; unavailable?: boolean; search: string; filters: StructuredFilter[]}
 export interface SubmittedFilter {signature:string;query:FilterContribution}
 /** Only explicitly linked lists receive a filter component's conditions. */
 export function linkedListQuery(widgets: PageWidget[], values: Record<string, FilterContribution>, target: string) {
@@ -183,17 +190,47 @@ export function canvasDataDefinition(definition: PageDefinition): PageDefinition
   return {...definition,widgets};
 }
 
-export function widgetFilterSignature(definition:PageDefinition, widget:PageWidget):string {
-  return JSON.stringify([widgetSourceId(definition,widget),widget.filterFields,widget.filterSettings]);
+export function widgetFilterSignature(definition:PageDefinition, widget:PageWidget, session = ''):string {
+  return JSON.stringify([session,widgetSourceId(definition,widget),widget.filterFields,widget.filterSettings]);
 }
 
-export function retainWidgetFilterQueries(definition:PageDefinition|undefined, entries:Record<string,SubmittedFilter>):Record<string,SubmittedFilter> {
+export function retainWidgetFilterQueries(definition:PageDefinition|undefined, entries:Record<string,SubmittedFilter>, session = ''):Record<string,SubmittedFilter> {
   const submitted = Object.entries(entries);
   const retained = submitted.filter(([id,entry])=>{
     const widget = definition?.widgets.find(item=>item.id===id && item.type==='record-filter');
-    return definition && widget && widgetFilterSignature(definition,widget)===entry.signature;
+    return definition && widget && widgetFilterSignature(definition,widget,session)===entry.signature;
   });
   return retained.length===submitted.length ? entries : Object.fromEntries(retained);
+}
+
+/** The published view can supply defaults, even for an optional filter. Wait for
+ * its first contribution before querying linked targets. A missing/unavailable
+ * source or an empty set of accessible schemes will never mount a filter form. */
+export function pageFilterState(
+  definition: PageDefinition | undefined, entries: Record<string, SubmittedFilter>, session: string,
+  sources: Record<number, {status?: string}>, sourceErrors: Record<number, string>,
+) {
+  const queries: Record<string, FilterContribution> = {};
+  const pendingTargets = new Set<string>();
+  const unavailableTargets = new Set<string>();
+  if (definition) {
+    const retained = retainWidgetFilterQueries(definition, entries, session);
+    for (const widget of widgetsById(definition.widgets)) {
+      if (widget.type !== 'record-filter' || !widget.targetWidgetIds?.length) continue;
+      const submitted = retained[widget.id];
+      if (submitted) {
+        const {unavailable, ...query} = submitted.query;
+        queries[widget.id] = query;
+        if (unavailable) for (const target of widget.targetWidgetIds) unavailableTargets.add(target);
+        continue;
+      }
+      const id = widgetSourceId(definition, widget);
+      if (!id || sourceErrors[id] || widget.filterSettings?.schemes?.length === 0) continue;
+      if (sources[id] && sources[id].status !== 'published') continue;
+      for (const target of widget.targetWidgetIds) pendingTargets.add(target);
+    }
+  }
+  return {queries, pendingTargets, unavailableTargets};
 }
 
 export function contextSourceId(definition: PageDefinition | undefined | null, widgetId?: string) {

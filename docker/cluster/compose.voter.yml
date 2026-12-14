@@ -1,0 +1,27 @@
+# Only the three primary-site members vote. Each has a local writer endpoint.
+x-service: &service
+  image: ${CLUSTER_IMAGE:?Set the immutable tested cluster image}
+  network_mode: host
+  restart: unless-stopped
+  read_only: true
+  security_opt: ["no-new-privileges:true"]
+  tmpfs: [/tmp, /etc/cluster, /run/cluster, /var/run/postgresql]
+
+services:
+  etcd:
+    <<: *service
+    command: ["etcd"]
+    environment:
+      MF_INITIALIZE_DCS: ${MF_INITIALIZE_DCS:-no}
+    volumes:
+      - ${CLUSTER_BUNDLE:?Select the private node directory}:/bundle:ro
+      - type: bind
+        source: ${CLUSTER_DCS_VOLUME:?New private etcd volume}
+        target: /var/lib/etcd
+        bind:
+          create_host_path: false
+  proxy:
+    <<: *service
+    command: ["proxy"]
+    volumes:
+      - ${CLUSTER_BUNDLE:?Select the private node directory}:/bundle:ro

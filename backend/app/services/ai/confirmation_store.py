@@ -8,9 +8,13 @@ The store is selected via the `persistConfirmations` safety policy flag.
 """
 from __future__ import annotations
 
+import json
 import time
 import uuid
+from datetime import datetime, timezone
 from typing import Any, Protocol, runtime_checkable
+
+from app.core.database_domains import fixed_table_sql
 
 
 @runtime_checkable
@@ -68,22 +72,18 @@ class DatabaseConfirmationStore:
         payload["token"] = token
         payload.setdefault("status", "pending")
 
-        from datetime import datetime, timezone
-
         from sqlalchemy import text
 
         from app.core.db import db_session
 
         ttl = payload.pop("ttl", 1800)
-        import time as _time
-
-        expires_at = datetime.fromtimestamp(_time.time() + ttl, tz=timezone.utc)
+        expires_at = datetime.fromtimestamp(time.time() + ttl, tz=timezone.utc)
 
         async with db_session() as session:
             await session.execute(
                 text(
-                    """
-                    INSERT INTO ai_confirmation_tokens
+                    f"""
+                    INSERT INTO {fixed_table_sql("ai_confirmation_tokens")}
                         (token, status, user_key, risk_level, actions_json, expires_at)
                     VALUES
                         (:token, 'pending', :user_key, :risk_level, :actions_json, :expires_at)
@@ -93,22 +93,16 @@ class DatabaseConfirmationStore:
                     "token": token,
                     "user_key": payload.get("user_key", ""),
                     "risk_level": payload.get("risk_level", "low"),
-                    "actions_json": __import__("json").dumps(
-                        payload.get("actions", []), ensure_ascii=False
-                    ),
+                    "actions_json": json.dumps(payload.get("actions", []), ensure_ascii=False),
                     "expires_at": expires_at,
                 },
             )
+            await session.commit()
 
-        payload["expires_at"] = _time.time() + ttl
+        payload["expires_at"] = expires_at.timestamp()
         return payload
 
     async def verify(self, token: str, user_key: str | None = None) -> dict[str, Any]:
-        import json
-        import time
-
-        from datetime import datetime, timezone
-
         from sqlalchemy import text
 
         from app.core.db import db_session
@@ -118,8 +112,8 @@ class DatabaseConfirmationStore:
                 (
                     await session.execute(
                         text(
-                            "SELECT token, status, user_key, actions_json, expires_at "
-                            "FROM ai_confirmation_tokens WHERE token = :token"
+                            "SELECT token, status, user_key, risk_level, actions_json, expires_at "
+                            f"FROM {fixed_table_sql('ai_confirmation_tokens')} WHERE token = :token"
                         ),
                         {"token": token},
                     )
@@ -133,8 +127,14 @@ class DatabaseConfirmationStore:
         if row["status"] != "pending":
             return {"valid": False, "reason": f"Token is {row['status']}"}
         expires = row["expires_at"]
-        if expires and datetime.now(timezone.utc) > expires:
-            return {"valid": False, "reason": "Token expired"}
+        if expires is not None:
+            # SQLite returns ISO text for raw SQL and may omit the UTC offset.
+            if isinstance(expires, str):
+                expires = datetime.fromisoformat(expires)
+            if expires.tzinfo is None:
+                expires = expires.replace(tzinfo=timezone.utc)
+            if datetime.now(timezone.utc) >= expires:
+                return {"valid": False, "reason": "Token expired"}
         if user_key and row["user_key"] and row["user_key"] != user_key:
             return {"valid": False, "reason": "User mismatch"}
 
@@ -145,7 +145,7 @@ class DatabaseConfirmationStore:
                 "status": row["status"],
                 "user_key": row["user_key"],
                 "actions": json.loads(row["actions_json"]) if row["actions_json"] else [],
-                "risk_level": row.get("risk_level", "low"),
+                "risk_level": row["risk_level"],
             },
         }
 
@@ -153,8 +153,6 @@ class DatabaseConfirmationStore:
         verification = await self.verify(token, user_key)
         if not verification.get("valid"):
             return verification
-
-        from datetime import datetime, timezone
 
         from sqlalchemy import text
 
@@ -166,14 +164,20 @@ class DatabaseConfirmationStore:
             # passing the earlier verify() read.
             result = await session.execute(
                 text(
-                    "UPDATE ai_confirmation_tokens "
+                    f"UPDATE {fixed_table_sql('ai_confirmation_tokens')} "
                     "SET status = 'confirmed', confirmed_at = :now "
-                    "WHERE token = :token AND status = 'pending'"
+                    "WHERE token = :token AND status = 'pending' AND user_key = :user_key "
+                    "AND (expires_at IS NULL OR expires_at > :now)"
                 ),
-                {"now": datetime.now(timezone.utc), "token": token},
+                {
+                    "now": datetime.now(timezone.utc),
+                    "token": token,
+                    "user_key": verification["payload"]["user_key"],
+                },
             )
-            if getattr(result, "rowcount", 0) == 0:
+            if result.rowcount != 1:
                 return {"valid": False, "reason": "Token has already been used"}
+            await session.commit()
 
         verification["payload"]["status"] = "confirmed"
         return verification

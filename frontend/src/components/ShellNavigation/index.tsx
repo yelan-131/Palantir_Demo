@@ -1,7 +1,9 @@
+import ShortFormDrawer from '@/components/ShortFormDrawer';
+import { useFormChanges } from '@/hooks/useDiscardChanges';
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { BookOpen, Ellipsis, History, House, Workflow } from 'lucide-react';
-import { Button, Card, ConfigProvider, Empty, Form, Input, Modal, Select, Space, Switch, Tag, Tooltip, Typography } from 'antd';
+import { Button, Card, ConfigProvider, Empty, Form, Input, Select, Space, Switch, Tag, Tooltip, Typography } from 'antd';
 import AccountMenu, { type AccountMenuUser } from '../AccountMenu';
 import { AppIcon, Icon, type IconSize } from '../Icon';
 import { useShellPreferences } from '../../hooks/useShellPreferences';
@@ -70,10 +72,10 @@ export function ApplicationRail({ library, onOpen, activeKey, user, onLogout, on
       placement="right"
       align={{ offset: [12, 0] }}
       trigger={['hover', 'focus']}
-      mouseEnterDelay={1}
+      mouseEnterDelay={0.25}
+      mouseLeaveDelay={0}
       arrow={false}
-      color="#000"
-      classNames={{ body: 'shell-rail-tooltip' }}
+      classNames={{ root: 'shell-rail-hint', body: 'shell-rail-tooltip' }}
     >
       <button type="button" className={`shell-rail-button ${activeKey === id ? 'is-active' : ''}`} aria-label={name} aria-current={activeKey === id ? 'page' : undefined} onClick={onClick}>
         <span className="shell-rail-icon" aria-hidden="true">{icon}</span>
@@ -84,6 +86,7 @@ export function ApplicationRail({ library, onOpen, activeKey, user, onLogout, on
     <span className="shell-rail-brand" title="ManuFoundry" aria-hidden="true">MF</span>
     <div className="shell-rail-scroll">
       {fixedShellApps.filter(app => app.id !== 'more').map(app => railButton(app.id, app.name, fixedIcons[app.id], () => app.id === 'home' ? onHome() : navigate(app.path)))}
+      {(library.length > 0 || user?.is_admin) && <span className="shell-rail-divider" aria-hidden="true" />}
       {library.slice().sort((a, b) => Number(b.pinned) - Number(a.pinned)).map(app => railButton(app.id, app.name, shellIcon(app.icon, 20), () => onOpen(app)))}
       {user?.is_admin && railButton('knowledge', '知识库', <Icon icon={BookOpen} size={20} />, () => navigate('/data-center/knowledge'))}
       {fixedShellApps.filter(app => app.id === 'more').map(app => railButton(app.id, app.name, fixedIcons[app.id], () => navigate(app.path)))}
@@ -98,7 +101,12 @@ export function ApplicationLibrary({ library, onOpen }: { library: LibraryApp[];
   const [editing, setEditing] = useState<LibraryApp>();
   const [query, setQuery] = useState('');
   const [form] = Form.useForm();
-  useEffect(() => { if (editing) form.setFieldsValue({ label: editing.name, icon: editing.icon && shellIcons[editing.icon] ? editing.icon : 'AppstoreOutlined', pinned: editing.pinned }); }, [editing, form]);
+  const { dirty, track, capture } = useFormChanges();
+  useEffect(() => {
+    if (!editing) return;
+    form.setFieldsValue({ label: editing.name, icon: editing.icon && shellIcons[editing.icon] ? editing.icon : 'AppstoreOutlined', pinned: editing.pinned });
+    capture(form.getFieldsValue(true));
+  }, [editing, form, capture]);
   const filtered = library.filter(app => `${app.name} ${app.description || ''}`.toLowerCase().includes(query.toLowerCase()));
   const save = async () => {
     if (!editing) return;
@@ -110,10 +118,10 @@ export function ApplicationLibrary({ library, onOpen }: { library: LibraryApp[];
   return <section className="shell-library-page">
     <p className="page-intro">从左侧主菜单切换业务应用，常用应用优先显示。</p>
     <Input.Search aria-label="搜索应用" placeholder="搜索应用名称或用途" value={query} onChange={event => setQuery(event.target.value)} allowClear className="shell-library-search" />
-    {filtered.length ? <div className="shell-library-grid">{filtered.map(app => <Card key={app.id} className="shell-library-card"><div className="shell-library-card-top"><span className="shell-library-icon">{shellIcon(app.icon, 20)}</span><Tag>{app.pinned ? '常用应用' : '业务应用'}</Tag></div><Typography.Title level={4}>{app.name}</Typography.Title><Typography.Paragraph type="secondary">{app.description}</Typography.Paragraph><div className="shell-library-actions"><Button onClick={() => setEditing({ ...app, pinned: true })}>{app.pinned ? '自定义' : '设为常用'}</Button><Button type="text" onClick={() => onOpen(app)}>打开 →</Button></div></Card>)}</div> : <Empty description="没有匹配的应用" />}
-    <Modal title="自定义应用入口" open={Boolean(editing)} onCancel={() => setEditing(undefined)} onOk={save} okText="保存" cancelText="取消" destroyOnClose>
-      <Form form={form} layout="vertical"><Form.Item name="label" label="显示名称" rules={[{ required: true, whitespace: true, message: '请输入应用名称' }, { max: 32 }]}><Input maxLength={32} /></Form.Item><Form.Item name="icon" label="应用图标"><Select options={Object.entries(shellIcons).map(([value, label]) => ({ value, label: <Space>{shellIcon(value)}{label}</Space> }))} /></Form.Item><Form.Item name="pinned" label="在主菜单优先显示" valuePropName="checked"><Switch /></Form.Item></Form>
+    {filtered.length ? <div className="shell-library-grid">{filtered.map(app => <Card key={app.id} className="shell-library-card"><div className="shell-library-card-top"><span className="shell-library-icon">{shellIcon(app.icon, 20)}</span><Tag>{app.pinned ? '常用应用' : '业务应用'}</Tag></div><Typography.Title level={4}>{app.name}</Typography.Title><Typography.Paragraph type="secondary">{app.description}</Typography.Paragraph><div className="shell-library-actions"><Button aria-label={`${app.pinned ? '自定义' : '设为常用'} · ${app.name}`} onClick={() => setEditing({ ...app, pinned: true })}>{app.pinned ? '自定义' : '设为常用'}</Button><Button type="text" aria-label={`打开${app.name}`} onClick={() => onOpen(app)}>打开 →</Button></div></Card>)}</div> : <Empty description="没有匹配的应用" />}
+    <ShortFormDrawer title="自定义应用入口" open={Boolean(editing)} dirty={dirty} onClose={() => setEditing(undefined)} onSubmit={save}>
+      <Form form={form} layout="vertical" onValuesChange={(_, values) => track(values)}><Form.Item name="label" label="显示名称" rules={[{ required: true, whitespace: true, message: '请输入应用名称' }, { max: 32 }]}><Input maxLength={32} /></Form.Item><Form.Item name="icon" label="应用图标"><Select options={Object.entries(shellIcons).map(([value, label]) => ({ value, label: <Space>{shellIcon(value)}{label}</Space> }))} /></Form.Item><Form.Item name="pinned" label="在主菜单优先显示" valuePropName="checked"><Switch /></Form.Item></Form>
       <Typography.Text type="secondary">仅调整你的应用入口显示，业务应用配置与权限仍沿用现有设置。</Typography.Text>
-    </Modal>
+    </ShortFormDrawer>
   </section>;
 }

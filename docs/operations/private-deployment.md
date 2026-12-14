@@ -50,7 +50,7 @@
 除上表外，还有两项要求需要特别注意：
 
 - **`SMTP_HOST` 必须填写。** 后端镜像以 `APP_MODE=production` 运行，启动时会校验 `SECRET_KEY`、`CORS_ORIGINS` 和 `SMTP_HOST`。环境变量模板将 `SMTP_HOST` 留空，`doctor.py` 的静态检查也不会发现该项缺失。未填写时后端进程会退出。
-- **全新安装需要 `PALANTIR_SEED_ADMIN_PASSWORD`。** 迁移 `0010` 创建缺失的 `admin` 账号时从该环境变量读取初始密码。release Compose 未转发该变量，因此按第 4 节在一次性迁移容器中单独传入。
+- **全新安装需要 `PALANTIR_SEED_ADMIN_PASSWORD`。** 迁移 `0010` 创建缺失的 `admin` 账号时从该环境变量读取初始密码。按第 4 节传给一次性迁移容器。日常服务无需此密码。
 
 默认部署跳过演示账号和制造业演示业务数据。空租户可以在「应用与菜单」点击「创建第一个应用」。[业务表单配置指南](../guides/low-code/business-form-guide.md#91-创建应用和菜单页面)
 
@@ -77,7 +77,7 @@ Linux Bash 中读取密码并启动一次性迁移容器。
   printf '\n' >&2
   export PALANTIR_SEED_ADMIN_PASSWORD
   docker compose --env-file .env -f docker/docker-compose.release.yml \
-    run --rm --no-deps --pull never -e PALANTIR_SEED_ADMIN_PASSWORD backend alembic upgrade head
+    run --rm --no-deps --pull never -e PALANTIR_SEED_ADMIN_PASSWORD migrate
 )
 ```
 
@@ -87,7 +87,7 @@ Windows PowerShell 使用相同的 Compose 服务。
 $adminPassword = Read-Host '初始管理员密码' -AsSecureString
 $env:PALANTIR_SEED_ADMIN_PASSWORD = [Net.NetworkCredential]::new('', $adminPassword).Password
 try {
-  docker compose --env-file .env -f docker/docker-compose.release.yml run --rm --no-deps --pull never -e PALANTIR_SEED_ADMIN_PASSWORD backend alembic upgrade head
+  docker compose --env-file .env -f docker/docker-compose.release.yml run --rm --no-deps --pull never -e PALANTIR_SEED_ADMIN_PASSWORD migrate
   if ($LASTEXITCODE -ne 0) { throw '数据库迁移失败' }
 } finally {
   Remove-Item Env:PALANTIR_SEED_ADMIN_PASSWORD -ErrorAction SilentlyContinue
@@ -105,7 +105,7 @@ python scripts/doctor.py --env .env --compose docker/docker-compose.release.yml 
 
 ### 已有环境升级
 
-先按第 7 节备份，查看[版本说明](../releases)中的升级要求，然后在 `.env` 更新 `IMAGE_TAG`。部署脚本会拉取应用镜像、执行静态诊断、启动服务、在后端运行迁移，再执行部署后诊断。配置了 `GHCR_USERNAME` 和 `GHCR_TOKEN` 时，在线脚本会先登录 `ghcr.io`。
+先按第 7 节备份，查看[版本说明](../releases)中的升级要求，然后在 `.env` 更新 `IMAGE_TAG`。部署脚本会拉取应用镜像、执行静态诊断、等待数据库健康、运行一次性迁移任务、启动后端和前端，再执行部署后诊断。普通安装使用 `public` 并停在 `0060`。切换至 `domains` 前按[分域操作](../design/database/schema-migration.md)离线迁移并授权，再为后端设置 `APP_DB_USER` 和 `APP_DB_PASSWORD`。配置了 `GHCR_USERNAME` 和 `GHCR_TOKEN` 时，在线脚本会先登录 `ghcr.io`。
 
 ```bash
 bash scripts/deploy-private.sh
@@ -153,7 +153,7 @@ python scripts/doctor.py --env .env --compose docker/docker-compose.release.yml
 - `.env` 中的必填项：`IMAGE_NAMESPACE`、`IMAGE_TAG`、`APP_PUBLIC_URL`、`CORS_ORIGINS`、`SECRET_KEY`、`POSTGRES_PASSWORD`、`NEO4J_PASSWORD`。`SECRET_KEY` 必须至少 32 位，且不能包含 `change-me` 或 `replace`。
 - 前端、后端、PostgreSQL、Neo4j 端口是否在监听。这一项只做报告，不会判定失败。
 - 运行时检查：后端 `http://127.0.0.1:<BACKEND_PORT>/health`，以及通过前端反向代理访问 `/api/v1/release/current`。
-- 在后端容器运行 `alembic current`，结果只作提示。应另外将其输出与 `docker exec manufoundry-backend alembic heads` 比对，确认数据库已用上目标镜像的迁移。
+- 在一次性迁移容器运行 `alembic current`。按 `DATABASE_SCHEMA_MODE` 核对部署目标，`public` 对应 `0060`，`domains` 对应 `0061` 或已显式应用[配置投影](../design/database/config-documents.md)的 `0062`。
 
 `doctor.py` 不校验 `SMTP_HOST` 和 `PALANTIR_SEED_ADMIN_PASSWORD`。后端容器启动失败时，用 `docker compose --env-file .env -f docker/docker-compose.release.yml ps -a` 和 `docker logs manufoundry-backend` 查找原因。部署后还应通过对外入口检查 `/api/v1/system/readiness` 的 JSON 正文和 `/api/v1/release/current` 的版本。若只有 `postgresRequired` 为 `false`，检查 release Compose 是否在 `services.backend.environment` 显式传入了 `DATABASE_BACKEND: postgresql`。仓库默认未设置该项，应用仍通过 PostgreSQL 运行，但就绪配置检查要求显式声明。
 
@@ -169,11 +169,9 @@ docker exec manufoundry-postgres sh -c 'exec pg_dump -U "$POSTGRES_USER" "$POSTG
 
 该命令读取容器内的 `POSTGRES_USER` 和 `POSTGRES_DB`。只有 `pg_dump` 成功且文件非空时才保留为可用备份。
 
-表单附件保存在 `form_files` 卷中，Neo4j 数据保存在 `neo4j_data` 卷中，需一并备份。卷的实际名称带有 Compose 项目名前缀，可用 `docker volume ls` 查看。知识库上传原始文件默认保存在后端容器的 `/app/storage/knowledge_assets`。release Compose 没有为该路径挂载卷。重建容器前，如果使用了知识库上传，从当前容器复制文件并为该目录配置持久化存储。
+备份 `form_files`、`knowledge_assets` 和 `neo4j_data` 卷，实际名称可能带 Compose 项目前缀。即使启用 S3 读取，仍须备份两个文件卷中的原件、描述与校验记录，并单独备份远程对象。
 
-```bash
-docker cp manufoundry-backend:/app/storage/knowledge_assets './knowledge-assets-backup'
-```
+**从旧版首次增加知识卷时，先[导出旧容器原件并核验新卷](../design/database/storage.md)，再执行部署脚本。** 新卷挂载到 `/app/storage/knowledge_assets`，不会自动搬迁旧容器中的文件。保留旧数据库引用使用的绝对路径。
 
 **警告：恢复操作会覆盖现有数据。** 先在独立环境演练数据库和数据卷的恢复并核对数据。正式恢复前停止 `backend` 和 `frontend`，避免恢复过程中有新写入。
 

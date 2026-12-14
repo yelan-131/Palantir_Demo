@@ -1,10 +1,10 @@
 """Published object instances and scoped links over business records."""
 
+import hashlib
 import hmac
 import json
 import math
-from dataclasses import dataclass
-from pathlib import Path
+from dataclasses import dataclass, replace
 from typing import Any
 
 from fastapi import HTTPException
@@ -19,6 +19,7 @@ from app.models.relational import (
     OntologyRecordLink, OntologyRecordMetadata, OntologyRelation, OntologyRelationRule, OntologySourceProperty,
 )
 from app.services import field_uniqueness, form_files, form_rules, records
+from app.services.asset_storage import Asset
 from app.services.designer_permissions import field_settings, require_action
 from app.services.form_application_lifecycle import guard_edit
 from app.services.form_rules import config as field_config
@@ -26,6 +27,10 @@ from app.services.form_runtime import _field_proxy_from_payload, _latest_form_ve
 from app.services.form_schemas import DynamicRecordUpdate
 from app.services.form_workflow_start import _protect_pending_form_record
 from app.services.ontology_record_filters import OntologyRecordFilter, compile_record_filters
+from app.services.ontology_interfaces import MAX_CATALOG_ID, business_date
+from app.services.ontology_link_policy import (
+    check_cardinality, check_relations_for, effective, link_proofs, new_proof, public_proof, single_target,
+)
 from app.services.ontology_service import log_ontology_action, record_bindings, record_link
 from app.services.static_options import parse_options
 from app.services.workflow_field_policy import current_policy
@@ -55,6 +60,8 @@ class RecordView:
     fields: list
     key_field: str
     properties: dict[str, str]
+    mode: str = "union"
+    supplements: tuple["RecordView", ...] = ()
 
     @property
     def key_properties(self) -> set[str]:
@@ -66,6 +73,8 @@ class RecordView:
 
 
 async def _published_type(db, tenant_id, *, object_id=None, code=None) -> OntologyObject:
+    if object_id is not None and not 0 < object_id <= MAX_CATALOG_ID:
+        raise HTTPException(404, "未找到已发布的对象类型")
     obj = await db.scalar(select(OntologyObject).options(selectinload(OntologyObject.fields)).where(
         OntologyObject.tenant_id == tenant_id,
         OntologyObject.status == "published",
@@ -102,7 +111,7 @@ async def _view_for_binding(db, user, obj, binding, *, require_view=True) -> Rec
         raise HTTPException(422, "对象属性映射包含未发布或不存在的字段")
     if key_field.field_name not in properties.values():
         raise HTTPException(422, "请把表单主键映射到对象属性")
-    return RecordView(obj, form, version.version, fields, key_field.field_name, properties)
+    return RecordView(obj, form, version.version, fields, key_field.field_name, properties, binding.get("mode") or "union")
 
 
 async def _active_views(db, user, obj, *, require_view=True) -> list[RecordView]:
@@ -118,9 +127,11 @@ async def _active_views(db, user, obj, *, require_view=True) -> list[RecordView]
             if exc.status_code != 403 or len(bindings) == 1:
                 raise
             denied = exc
-    if not views:
-        raise denied
-    return views
+    primary = [view for view in views if view.mode == "union"]
+    if not primary:
+        raise denied or HTTPException(409, "请绑定可提供对象实例的记录来源")
+    additional = tuple(view for view in views if view.mode == "supplement")
+    return [replace(view, supplements=additional) for view in primary] if additional else primary
 
 
 async def _saved_sync_forms(db, tenant_id, obj) -> set[int]:
@@ -163,7 +174,7 @@ async def _require_links_kept(db, user, obj, view: RecordView, others: list[Reco
             try:
                 target_type = await _published_type(db, obj.tenant_id, code=rel.target_object_code)
                 targets = [await _view_for_binding(db, user, target_type, binding, require_view=False)
-                           for binding in record_bindings(target_type)]
+                           for binding in record_bindings(target_type) if binding.get("mode") != "supplement"]
             except HTTPException:
                 continue
         if not all(_valid_link(view, target, link) for target in targets):
@@ -179,7 +190,9 @@ async def _save_source(db, user, obj, view: RecordView, source: OntologyObjectSo
     saved_forms = await _saved_sync_forms(db, tenant_id, obj)
     if saved_forms - {view.form.id} - {item.form_id for item in other_sources}:
         raise HTTPException(409, "对象的已保存同步配置使用了其他来源表单")
-    current = record_bindings(obj)[obj.sources.index(source)] if source is not None else None
+    current = next((item for item in record_bindings(obj) if source and item["id"] == source.id), None)
+    if current and current.get("mode", "union") != view.mode:
+        raise HTTPException(409, "已有来源不能直接切换用途，请先核对依赖并移除来源")
     if current and current["form_id"] in saved_forms and (current["key_field"] != view.key_field or any(
         view.properties.get(code) != field for code, field in current["property_fields"].items()
     )):
@@ -189,8 +202,20 @@ async def _save_source(db, user, obj, view: RecordView, source: OntologyObjectSo
               for binding in record_bindings(obj) if source is None or binding["id"] != source.id]
     if any(other.key_properties != view.key_properties or _key_kind(other) != _key_kind(view) for other in others):
         raise HTTPException(422, "同一对象的记录来源须把主键映射到相同的对象属性，且主键类型一致")
-    await _require_links_kept(db, user, obj, view, others)
-    await _require_distinct_keys(db, view, others)
+    primary = [other for other in others if other.mode == "union"]
+    if view.mode == "supplement":
+        if not primary:
+            raise HTTPException(422, "请先添加提供对象记录的来源")
+        if not (view.properties.keys() - view.key_properties):
+            raise HTTPException(422, "补充来源至少需要一个主键以外的属性")
+    else:
+        await _require_links_kept(db, user, obj, view, primary)
+        await _require_distinct_keys(db, view, primary)
+    for other in others:
+        if "supplement" in {view.mode, other.mode}:
+            conflicts = (view.properties.keys() & other.properties.keys()) - view.key_properties
+            if conflicts:
+                raise HTTPException(409, f"属性「{'、'.join(sorted(conflicts))}」已有来源，不能重复提供")
 
     fields = {field.code: field for field in obj.fields}
     if source is None:
@@ -210,7 +235,20 @@ async def _save_source(db, user, obj, view: RecordView, source: OntologyObjectSo
         else:
             source.properties.append(OntologySourceProperty(field=fields[code], form_field=form_field))
     await db.flush()
+    _set_source_mode(obj, source, view.mode)
+    await check_relations_for(db, user, {obj.code})
     return source
+
+
+def _set_source_mode(obj, source, mode):
+    metadata = obj.metadata_json or {}
+    mapping = dict(metadata.get("supplement_sources") or {})
+    if mode == "supplement":
+        mapping[str(source.id)] = source.form_id
+    else:
+        mapping.pop(str(source.id), None)
+    if mapping != (metadata.get("supplement_sources") or {}):
+        obj.metadata_json = {**metadata, "supplement_sources": mapping}
 
 
 async def _log_sources(db, user, obj, action):
@@ -254,6 +292,8 @@ async def update_record_source(db, user, object_id, source_id, body) -> Ontology
     await field_uniqueness.lock(db, tenant_id)
     obj = await _published_type(db, tenant_id, object_id=object_id)
     source = _object_source(obj, source_id)
+    if not body.get("mode"):
+        body = {**body, "mode": next(item.get("mode") for item in record_bindings(obj) if item["id"] == source_id)}
     await _save_source(db, user, obj, await _view_for_binding(db, user, obj, body), source)
     await _log_sources(db, user, obj, "update_record_source")
     return obj
@@ -266,6 +306,18 @@ async def delete_record_source(db, user, object_id, source_id) -> OntologyObject
     source = _object_source(obj, source_id)
     if source.form_id in await _saved_sync_forms(db, tenant_id, obj):
         raise HTTPException(409, "该来源表单仍被已保存的同步配置使用，请先处理该配置")
+    remaining = [item for item in record_bindings(obj) if item["id"] != source.id]
+    if remaining and all(item.get("mode") == "supplement" for item in remaining):
+        raise HTTPException(409, "请先移除补充属性来源，保留至少一个提供实例的来源")
+    if not remaining:
+        constrained = await db.scalar(select(OntologyRelation.id).where(
+            OntologyRelation.tenant_id == tenant_id, OntologyRelation.status == "published",
+            or_(OntologyRelation.source_object_code == obj.code, OntologyRelation.target_object_code == obj.code),
+            OntologyRelation.metadata_json["cardinality"].as_string().in_(("one_to_one", "one_to_many", "many_to_one")),
+        ).limit(1))
+        if constrained:
+            raise HTTPException(409, "最后一个来源仍用于关系基数校验，请先移除限制或添加其他来源")
+    _set_source_mode(obj, source, "union")
     obj.sources.remove(source)
     await db.flush()
     await _log_sources(db, user, obj, "delete_record_source")
@@ -306,6 +358,7 @@ async def set_record_link(db, user, relation_id, link) -> OntologyRelation:
         rel.rules.append(rule)
     rule.source_field, rule.target_field = source_field, target_field
     await db.flush()
+    await check_cardinality(db, user, rel)
     await log_ontology_action(
         db, tenant_id=tenant_id, action="set_record_link", resource_type="ontology_relation",
         resource_id=rel.id, actor_id=current_user_id(user), detail=link,
@@ -319,14 +372,24 @@ def _key(value: Any) -> str | None:
     return str(value) if isinstance(value, int) and not isinstance(value, bool) else None
 
 
-async def _iter_instances(db, user, view, *, filter_field=None, filter_value=None):
+async def _iter_instances(db, user, view, *, filter_field=None, filter_value=None, on_incomplete=None):
     cache = {}
+    if view.supplements and filter_field is None:
+        # A page or a set search may scan many rows. Index each secondary source once.
+        for other in view.supplements:
+            index = {}
+            async for record, hidden, _ in _iter_instances(db, user, other, on_incomplete=on_incomplete):
+                key = record["key"]
+                index[key] = (record, hidden) if key not in index else None
+            cache[("supplements", other.form.id)] = index
     equals = (filter_field, filter_value) if filter_field else None
     async for raw in records.iter_raw(db, view.form, fields=view.fields, equals=equals):
         projected = await _project_instance(db, user, view, raw, cache, filter_field=filter_field, filter_value=filter_value)
         if projected is not None:
             item, masked = projected
             yield item, masked, raw
+        elif on_incomplete and raw.get("status") not in {"draft", "archived"}:
+            on_incomplete("部分来源记录无法核对，结果仅覆盖当前可读范围。")
 
 
 async def _project_instance(db, user, view, raw, cache, *, filter_field=None, filter_value=None):
@@ -338,23 +401,53 @@ async def _project_instance(db, user, view, raw, cache, *, filter_field=None, fi
     if not await records.record_allowed(db, user, view.form, "view", raw, cache=cache):
         return None
     projected = await records.project_record(db, user, view.form, raw, view.fields, cache=cache)
-    masked = {field for field, state in projected.get("field_states", {}).items() if state.get("masked")}
-    data = projected["data"]
+    states = projected.get("field_states", {})
+    masked = {field for field, state in states.items() if state.get("masked")}
+    hidden_fields = {name for name in view.properties.values() if not states.get(name, {}).get("visible", False)}
+    data = {name: value for name, value in projected["data"].items() if name not in hidden_fields}
     if (_key(data.get(view.key_field)) != key or view.key_field in masked
             or (filter_field and (filter_field in masked or _key(data.get(filter_field)) != filter_value))):
         return None
     values = {code: data[field] for code, field in view.properties.items() if field in data}
     masked_codes = {code for code, field in view.properties.items() if field in masked}
-    item = {"instance_id": f"{view.object_type.id}:{key}", "key": key, "values": values, "updated_at": projected.get("updated_at")}
-    if masked_codes:
-        item["masked_fields"] = sorted(masked_codes)
+    item = {"instance_id": stable_identity(view, raw), "key": key, "values": values, "updated_at": projected.get("updated_at")}
+    for other in view.supplements:
+        index = cache.get(("supplements", other.form.id))
+        if index is None:
+            matches = [(record, hidden) async for record, hidden, _ in _iter_instances(
+                db, user, other, filter_field=other.key_field, filter_value=key,
+            )]
+            match = matches[0] if len(matches) == 1 else None
+            ambiguous = len(matches) > 1
+        else:
+            match = index.get(key)
+            ambiguous = key in index and match is None
+        if ambiguous:
+            raise HTTPException(409, "同一补充来源存在重复主键，请核对后再读取对象")
+        if match is None:
+            continue
+        record, hidden = match
+        masked_codes.update(hidden - other.key_properties)
+        for code in other.properties.keys() - other.key_properties:
+            if code in hidden and code not in record["values"]:
+                continue
+            if code in values:
+                raise HTTPException(409, "对象属性存在多个权威来源，请核对属性映射")
+            values[code] = record["values"].get(code)
+            if code not in hidden:
+                item.setdefault("supplemental_sources", {})[code] = other.form_info
+    if masked_codes & values.keys():
+        item["masked_fields"] = sorted(masked_codes & values.keys())
+    # Internally distinguish a hidden field from a readable, empty optional reference.
+    # Hidden property names must not be added to the public list of masked fields.
+    masked_codes.update(code for code, field in view.properties.items() if field in hidden_fields)
     return item, masked_codes
 
 
-async def _iter_object_instances(db, user, views, *, key=None):
+async def _iter_object_instances(db, user, views, *, key=None, on_incomplete=None):
     for view in views:
         filters = {"filter_field": view.key_field, "filter_value": key} if key is not None else {}
-        async for item, masked, raw in _iter_instances(db, user, view, **filters):
+        async for item, masked, raw in _iter_instances(db, user, view, on_incomplete=on_incomplete, **filters):
             yield view, item, masked, raw
 
 
@@ -416,14 +509,20 @@ async def _related_records(db, user, view, item, masked, rel, explicit_links, *,
     explicit_records = {}
     views_by_form = {other.form.id: other for other in others}
     cache = {}
-    for explicit_link in explicit_links:
+    for explicit_link, proof in explicit_links:
         endpoint = _link_endpoint(explicit_link, source=not outgoing)
         record = await _read_link_endpoint(db, user, views_by_form, endpoint, cache)
         if record is not None:
-            explicit_records[endpoint[:2]] = {**record, "link_id": explicit_link.id, "origin": "manual"}
+            explicit_records[endpoint[:2]] = {
+                **record, "link_id": explicit_link.id, "origin": "manual", **public_proof(proof, user.get("is_admin")),
+            }
 
     if link:
         await _match_related_records(db, user, view, item, masked, others, link, explicit_records, section, outgoing=outgoing)
+    if single_target(rel, outgoing) and section["total"] + len(explicit_records) > 1:
+        section.pop("evidence", None)
+        section.update(state="ambiguous", records=[], total=section["total"] + len(explicit_records))
+        return section
     if not explicit_records:
         return section if link else None
 
@@ -551,7 +650,13 @@ async def _link_relation(db, tenant_id, relation_id):
     return relation
 
 
-async def add_explicit_link(db, user, relation_id, source_key, target_key):
+def link_identity(side, view, raw):
+    return {f"{side}_form_id": view.form.id, f"{side}_record_id": raw["id"],
+            f"{side}_created_at": _record_creation_identity(raw)}
+
+
+async def add_explicit_link(db, user, relation_id, source_key, target_key, *, proof=None, proposal=None,
+                            source_ref=None, target_ref=None):
     tenant_id = current_tenant_id(user)
     await field_uniqueness.lock(db, tenant_id)
     relation = await _link_relation(db, tenant_id, relation_id)
@@ -559,23 +664,33 @@ async def add_explicit_link(db, user, relation_id, source_key, target_key):
     target = await _published_type(db, tenant_id, code=relation.target_object_code)
     source_view, _, _, source_raw = await _find_instance(db, user, await _active_views(db, user, source), source_key)
     target_view, _, _, target_raw = await _find_instance(db, user, await _active_views(db, user, target), target_key)
+    if ((source_ref and stable_identity(source_view, source_raw) != source_ref)
+            or (target_ref and stable_identity(target_view, target_raw) != target_ref)):
+        raise HTTPException(409, "关联端点已变化，请刷新对象后重试")
     actor_id = current_user_id(user)
     identity = {
         "tenant_id": tenant_id, "relation_id": relation_id,
-        "source_form_id": source_view.form.id, "source_record_id": source_raw["id"],
-        "source_created_at": _record_creation_identity(source_raw),
-        "target_form_id": target_view.form.id, "target_record_id": target_raw["id"],
-        "target_created_at": _record_creation_identity(target_raw),
+        **link_identity("source", source_view, source_raw), **link_identity("target", target_view, target_raw),
     }
     link = await db.scalar(select(OntologyRecordLink).filter_by(**identity))
-    if link is None:
-        link = OntologyRecordLink(**identity, created_by=actor_id)
-        db.add(link)
-        await db.flush()
-        await log_ontology_action(
-            db, tenant_id=tenant_id, action="create", resource_type="ontology_link", resource_id=link.id,
-            actor_id=actor_id, detail=identity,
-        )
+    if link is not None:
+        previous = (await link_proofs(db, tenant_id, [link])).get(link.id, {})
+        if proposal is not None or proof or not effective(previous, business_date()):
+            raise HTTPException(409, "此关联已经存在，请核对原关联和有效期")
+        return link
+    link = OntologyRecordLink(**identity, created_by=actor_id)
+    db.add(link)
+    await db.flush()
+    if proposal is not None:
+        proposal.merge_target_id, proposal.status = link.id, "approved"
+    elif proof:
+        db.add(new_proof(tenant_id, actor_id, {**proof, "relation_id": relation_id}, link_id=link.id))
+    await db.flush()
+    await check_cardinality(db, user, relation)
+    await log_ontology_action(
+        db, tenant_id=tenant_id, action="create", resource_type="ontology_link", resource_id=link.id,
+        actor_id=actor_id, detail=identity,
+    )
     return link
 
 
@@ -617,11 +732,16 @@ async def _explicit_links_for_instance(db, view, raw):
                  OntologyRecordLink.target_created_at == created_at),
         ),
     ).order_by(OntologyRecordLink.id))).all()
+    proofs = await link_proofs(db, tenant_id, links)
+    today = business_date()
     by_relation = {}
     for link in links:
+        proof = proofs.get(link.id, {})
+        if not effective(proof, today):
+            continue
         for outgoing in (True, False):
             if _link_endpoint(link, source=outgoing) == endpoint:
-                by_relation.setdefault((link.relation_id, outgoing), []).append(link)
+                by_relation.setdefault((link.relation_id, outgoing), []).append((link, proof))
     return by_relation
 
 
@@ -631,6 +751,35 @@ def _metadata_identity(view, raw):
 
 def _record_creation_identity(raw):
     return str(raw.get("created_at") or "")
+
+
+def stable_identity(view, raw) -> str:
+    """An address, not an authorization token. Always re-project the located row."""
+    tenant, object_id, form_id, record_id = _metadata_identity(view, raw)
+    revision = hashlib.sha256(f"{tenant}:{_record_creation_identity(raw)}".encode()).hexdigest()[:24]
+    return f"{object_id}:{form_id}:{record_id}:{revision}"
+
+
+async def resolve_identity(db, user, views, reference):
+    missing = HTTPException(404, "未找到对象实例")
+    parts = reference.split(":")
+    if len(parts) != 4 or any(not part.isascii() or not part.isdecimal() or len(part) > 19 for part in parts[:3]):
+        raise missing
+    object_id, form_id, record_id = map(int, parts[:3])
+    # Published records use signed SQLite rowids or PostgreSQL INTEGER/SERIAL.
+    limit = 2**63 - 1 if db.get_bind().dialect.name == "sqlite" else 2**31 - 1
+    if record_id > limit:
+        raise missing
+    view = next((item for item in views if item.form.id == form_id and item.object_type.id == object_id), None)
+    if not view:
+        raise missing
+    raw = await records.read_raw(db, view.form, record_id, fields=view.fields)
+    if stable_identity(view, raw) != reference:
+        raise missing
+    projected = await _project_instance(db, user, view, raw, {})
+    if not projected:
+        raise missing
+    return view, *projected, raw
 
 
 async def _load_record_metadata(db, view, raw):
@@ -715,15 +864,17 @@ async def _write_record_metadata(db, user, view, raw, row, current, next_metadat
     await records.change_audit(
         db, action="update", resource_type="ontology_record_metadata", resource_id=record_id,
         tenant_id=tenant_id, user_id=current_user_id(user),
-        old_values={**context, "record_metadata": current},
-        new_values={**context, "record_metadata": next_metadata},
+        old_values={**context, "record_metadata": {k: v for k, v in current.items() if k != "action_ids"}},
+        new_values={**context, "record_metadata": {k: v for k, v in next_metadata.items() if k != "action_ids"}},
     )
 
 
-async def get_instance(db, user, object_id, key) -> dict:
+async def get_instance(db, user, object_id, key, *, instance_id=None) -> dict:
     tenant_id = current_tenant_id(user)
     obj = await _published_type(db, tenant_id, object_id=object_id)
-    view, item, masked, raw = await _find_instance(db, user, await _active_views(db, user, obj), key)
+    views = await _active_views(db, user, obj)
+    view, item, masked, raw = (await resolve_identity(db, user, views, instance_id) if instance_id
+                               else await _find_instance(db, user, views, key))
     _, record_metadata = await _load_record_metadata(db, view, raw)
     relations = (await db.scalars(select(OntologyRelation).where(
         OntologyRelation.tenant_id == tenant_id, OntologyRelation.status == "published",
@@ -747,12 +898,18 @@ async def get_instance(db, user, object_id, key) -> dict:
             if section is not None:
                 sections.append(section)
     visible_fields = set(item["values"]) - masked
+    sources = await _mapped_sources(db, view, visible_fields & view.properties.keys())
+    for other in view.supplements:
+        codes = {code for code, form in item.get("supplemental_sources", {}).items() if form["id"] == other.form.id}
+        sources.update(await _mapped_sources(db, other, codes) if codes else {})
+        for code in codes:
+            sources.setdefault(code, {"source_name": other.form.name, "source_field": other.properties[code]})
     return {
         **item, "binding_form": view.form_info, "relations": sections,
         "record_metadata": _visible_record_metadata(
             record_metadata, visible_fields, standalone_note="wiki_markdown" not in view.properties,
         ),
-        "sources": await _mapped_sources(db, view, visible_fields),
+        "sources": sources,
     }
 
 
@@ -769,22 +926,25 @@ async def get_instances(db, user, refs: list[tuple[int, str]]) -> list[dict]:
     return results
 
 
-async def get_instance_attachment(db, user, object_id, key, property_code, file_id) -> tuple[dict, Path]:
+async def get_instance_attachment(db, user, object_id, key, property_code, file_id) -> tuple[dict, Asset]:
     obj = await _published_type(db, current_tenant_id(user), object_id=object_id)
-    view, item, masked, _ = await _find_instance(db, user, await _active_views(db, user, obj), key)
+    view, item, masked, raw = await _find_instance(db, user, await _active_views(db, user, obj), key)
+    if property_code in item.get("supplemental_sources", {}):
+        other = next(source for source in view.supplements if property_code in source.properties)
+        view, item, masked, raw = await _find_instance(db, user, [other], key)
     field_name = view.properties.get(property_code)
     field = next((field for field in view.fields if field.field_name == field_name), None)
-    if field is None or field.field_type != "json" or property_code in masked:
+    if field is None or field.archived or field.field_type != "json" or property_code in masked:
         raise HTTPException(404, "附件不存在")
     ui = field.ui_config or {}
-    if ui.get("controlType") != "upload":
+    if ui.get("controlType") != "upload" or not form_rules.states([field], raw["data"])[field_name]["visible"]:
         raise HTTPException(404, "附件不存在")
     attachments = item["values"].get(property_code)
     if not isinstance(attachments, list) or not any(
         isinstance(attachment, dict) and attachment.get("id") == file_id for attachment in attachments
     ):
         raise HTTPException(404, "附件不存在")
-    return form_files.metadata(view.form.tenant_id, view.form.id, field.field_name, file_id)
+    return form_files.attachment(view.form.tenant_id, view.form.id, field.field_name, file_id)
 
 
 def _edit_options(field):
@@ -932,6 +1092,8 @@ async def _rename_dependencies(db, user, view):
     bindings = {obj.code: record_bindings(obj) for obj in objects}
     target_codes = {code for code, items in bindings.items()
                     if any(binding["form_id"] == view.form.id and binding["key_field"] == view.key_field for binding in items)}
+    if any(binding.get("mode") == "supplement" for code in target_codes for binding in bindings[code]):
+        raise HTTPException(409, "此主键关联补充来源，请先核对并解除补充映射后再改号")
     primary_fields = {}
     for items in bindings.values():
         for binding in items:

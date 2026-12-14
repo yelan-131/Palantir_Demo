@@ -1,0 +1,12 @@
+# Build from backend/. Keep PostgreSQL clients at the same major as the service.
+FROM postgres:16-alpine
+RUN apk add --no-cache python3 py3-cryptography py3-pydantic py3-boto3 \
+ && python3 -c 'from pydantic import model_validator'
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+WORKDIR /worker
+COPY app/core/postgres_client.py ./app/core/
+COPY app/services/operations_channel.py app/services/backup_control.py ./app/services/
+COPY scripts/backup_rules.py scripts/backup_remote.py scripts/audit_bundle.py scripts/database_backup.py scripts/database_disk.py scripts/backup_worker.py ./scripts/
+USER 65534:65534
+ENTRYPOINT ["python3", "-m", "scripts.backup_worker"]
+CMD ["watch"]

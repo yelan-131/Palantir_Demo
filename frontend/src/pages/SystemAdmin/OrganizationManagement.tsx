@@ -1,6 +1,11 @@
 import { PropertyGroup, PropertyInspectorHeader } from '@/components/PropertyInspector';
 import InspectorTabs from '@/components/PropertyInspector/InspectorTabs';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { canKeepPreviousResult } from '@/utils/refresh';
+import RefreshButton from '@/components/RefreshButton';
+import { useListMemory } from '@/hooks/useListMemory';
+import { useIdentityEditor, useInspectorFocus } from './useIdentityEditor';
+import { useRequestEffect } from '@/hooks/useRequestEffect';
 import type { DragEvent, Key } from 'react';
 import {
   Avatar,
@@ -26,7 +31,6 @@ import {
   HolderOutlined,
   MoreOutlined,
   PlusOutlined,
-  ReloadOutlined,
   RightOutlined,
   SaveOutlined,
   SearchOutlined,
@@ -118,20 +122,26 @@ function matchesOrganization(org: Pick<OrgUnitItem, 'name' | 'code' | 'org_type'
 
 const orgEditFormId = 'organization-inline-edit';
 
+// Tree records also carry paths, counts and timestamps. Compare only the seven editable fields.
+function orgFormValues({ name, code, parent_id, org_type, sort_order, status, description }: OrgFormValues) {
+  return { name, code, parent_id, org_type, sort_order, status, description };
+}
+
 export default function OrganizationManagement({ active }: { active: boolean }) {
   const [orgUnits, setOrgUnits] = useState<OrgUnitItem[]>([]);
   const [users, setUsers] = useState<UserItem[] | null>(null);
   const [loading, setLoading] = useState(true);
+  const [listFailed, setListFailed] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [editingOrg, setEditingOrg] = useState<OrgUnitItem | null>(null);
-  const [editDirty, setEditDirty] = useState(false);
+  const [creating, setCreating] = useState(false);
   const [savingEdit, setSavingEdit] = useState(false);
-  const [selectedOrgId, setSelectedOrgId] = useState<number | null>(null);
+  const [selectedOrgId, setSelectedOrgId] = useListMemory<number | null>('orgs-selection', null);
   const [checkedOrgIds, setCheckedOrgIds] = useState<number[]>([]);
   const [expandedOrgKeys, setExpandedOrgKeys] = useState<Key[] | null>(null);
   const [filteredExpandedKeys, setFilteredExpandedKeys] = useState<Key[] | null>(null);
-  const [keyword, setKeyword] = useState('');
-  const [typeFilter, setTypeFilter] = useState<string | undefined>();
+  const [keyword, setKeyword] = useListMemory('orgs-query', '');
+  const [typeFilter, setTypeFilter] = useListMemory<string | undefined>('orgs-type', undefined);
   const [moving, setMoving] = useState(false);
   const [treeDrop, setTreeDrop] = useState<OrgTreeDrop | null>(null);
   const draggedOrgId = useRef<number | null>(null);
@@ -154,15 +164,27 @@ export default function OrganizationManagement({ active }: { active: boolean }) 
       setOrgUnits(nextOrgUnits);
       setCheckedOrgIds((current) => current.filter((id) => nextOrgIds.has(id)));
       setUsers(userRes?.data?.data ?? null);
-    } catch {
-      if (request === latestRequest.current) message.error('加载组织失败');
+      setListFailed(false);
+      return true;
+    } catch (error) {
+      if (request === latestRequest.current) {
+        setListFailed(true);
+        if (!canKeepPreviousResult(error)) {
+          setEditingOrg(null);
+          setOrgUnits([]);
+          setUsers(null);
+          setCheckedOrgIds([]);
+        }
+        message.error('加载组织失败');
+      }
     } finally {
       if (request === latestRequest.current) setLoading(false);
     }
   }, []);
 
-  useEffect(() => {
+  useRequestEffect(() => {
     if (active) void fetchData(false);
+    return () => { latestRequest.current += 1; };
   }, [active, fetchData]);
 
   const orgMaps = useMemo(() => {
@@ -273,60 +295,63 @@ export default function OrganizationManagement({ active }: { active: boolean }) 
     [createParentOptions, editingOrg, orgMaps.byId],
   );
 
+  const editor = useIdentityEditor({
+    tab: 'orgs', open: Boolean(editingOrg) || createOpen, busy: savingEdit || creating,
+    onDiscard: () => {
+      setEditingOrg(null);
+      setCreateOpen(false);
+    },
+  });
+
   const openCreate = (parentId?: number) => {
-    createForm.resetFields();
-    createForm.setFieldsValue({
+    const defaults = {
       org_type: parentId ? 'team' : 'department',
       parent_id: parentId,
       status: 'active',
       sort_order: 100,
-    });
+    };
+    createForm.setFieldsValue(defaults);
+    editor.capture(defaults);
     setCreateOpen(true);
   };
 
-  const closeEdit = () => {
-    setEditingOrg(null);
-    setEditDirty(false);
-  };
-
-  const canSwitchOrganization = (id: number) => {
-    if (saveInFlight.current) return false;
-    if (editingOrg && editingOrg.id !== id && editDirty) {
-      message.info({ key: 'organization-edit-pending', content: '请先保存或取消当前编辑' });
-      return false;
-    }
-    return true;
-  };
-
   const selectOrganization = (id: number) => {
-    if (!canSwitchOrganization(id)) return;
-    if (editingOrg && editingOrg.id !== id) closeEdit();
-    setSelectedOrgId(id);
+    if (saveInFlight.current || editingOrg?.id === id) return;
+    editor.requestDiscard(() => {
+      setEditingOrg(null);
+      setSelectedOrgId(id);
+    }, '切换组织后，本次填写的内容将丢失。');
   };
 
   const openEdit = (record: OrgUnitItem) => {
-    if (editingOrg?.id === record.id || !canSwitchOrganization(record.id)) return;
-    setSelectedOrgId(record.id);
-    setEditingOrg(record);
-    setEditDirty(false);
+    if (saveInFlight.current || editingOrg?.id === record.id) return;
+    editor.requestDiscard(() => {
+      editor.capture(orgFormValues(record));
+      setSelectedOrgId(record.id);
+      setEditingOrg(record);
+    }, '切换组织后，本次填写的内容将丢失。');
   };
 
-  const submitCreate = async () => {
-    const values = await createForm.validateFields();
+  const submitCreate = async (values: OrgFormValues) => {
+    if (creating) return;
+    setCreating(true);
     try {
-      await adminCreateOrgUnit(values);
+      const response = await adminCreateOrgUnit(values);
       message.success('组织已创建');
       setCreateOpen(false);
-      await fetchData();
+      await fetchData(false);
+      editor.markUpdated(response.data?.id ?? response.data?.data?.id);
     } catch {
       message.error('创建组织失败');
+    } finally {
+      setCreating(false);
     }
   };
 
   const submitEdit = async (values: OrgFormValues) => {
     if (!editingOrg || saveInFlight.current) return;
-    if (!editDirty) {
-      closeEdit();
+    if (!editor.dirty) {
+      setEditingOrg(null);
       return;
     }
     saveInFlight.current = true;
@@ -344,9 +369,10 @@ export default function OrganizationManagement({ active }: { active: boolean }) 
       }
       setFilteredExpandedKeys(null);
       setOrgUnits((current) => current.map((org) => org.id === editingOrg.id ? { ...org, ...updates } : org));
-      await fetchData();
-      closeEdit();
+      setEditingOrg(null);
+      editor.markUpdated(editingOrg.id);
       message.success('组织已更新');
+      void fetchData(false);
     } catch {
       message.error('更新组织失败');
     } finally {
@@ -406,9 +432,10 @@ export default function OrganizationManagement({ active }: { active: boolean }) 
 
   const busy = loading || moving || savingEdit;
   const editing = editingOrg !== null;
-  const expandedKeys = filtering
+  const expandedKeys = useMemo(() => filtering
     ? filteredExpandedKeys ?? matchingBranchKeys
-    : expandedOrgKeys ?? orgMaps.initialExpandedKeys;
+    : expandedOrgKeys ?? [...new Set([...orgMaps.initialExpandedKeys, ...(selectedOrg?.ancestorIds ?? [])])],
+  [filtering, filteredExpandedKeys, matchingBranchKeys, expandedOrgKeys, orgMaps, selectedOrg]);
 
   useEffect(() => {
     if (treeDrop?.placement !== 'inside' || expandedKeys.includes(treeDrop.targetId)
@@ -460,7 +487,7 @@ export default function OrganizationManagement({ active }: { active: boolean }) 
           />
         </div>
         <Space className="org-directory-actions" wrap>
-          <Button aria-label="刷新组织列表" title="刷新组织列表" icon={<ReloadOutlined />} loading={loading} disabled={moving || editing} onClick={() => void fetchData()} />
+          <RefreshButton aria-label="刷新组织列表" iconOnly busy={loading} disabled={moving || editing} onRefresh={() => fetchData()} />
           <Button icon={<PlusOutlined />} onClick={() => selectedOrg && openCreate(selectedOrg.id)} disabled={busy || editing || !selectedOrg}>
             新增下级
           </Button>
@@ -522,7 +549,7 @@ export default function OrganizationManagement({ active }: { active: boolean }) 
                 <span data-column="status">状态</span>
               </div>
             )}
-            <Spin spinning={busy}>
+            <Spin spinning={moving || (loading && !orgUnits.length)}>
               {treeData.length ? (
                 <Tree<OrgTreeNode>
                   className="org-directory-tree"
@@ -558,7 +585,7 @@ export default function OrganizationManagement({ active }: { active: boolean }) 
                     const dropPlacement = treeDrop?.targetId === org.id ? treeDrop.placement : undefined;
                     const isActive = org.status === 'active';
                     return (
-                      <span className="org-tree-node-label" data-org-id={org.id} data-drop-placement={dropPlacement}>
+                      <span className={org.id === editor.updatedId ? "org-tree-node-label mf-row-updated" : "org-tree-node-label"} data-org-id={org.id} data-drop-placement={dropPlacement}>
                         <span className="identity-record-name">
                           <span className="identity-record-icon"><ApartmentOutlined aria-hidden="true" /></span>
                           <span className="identity-record-name-text org-directory-name">
@@ -578,7 +605,7 @@ export default function OrganizationManagement({ active }: { active: boolean }) 
                   }}
                 />
               ) : !loading && (
-                <p className="identity-record-placeholder" role="status">{filtering ? '没有符合条件的组织' : '暂无组织'}</p>
+                <p className="identity-record-placeholder" role="status">{listFailed ? '读取组织列表失败，请刷新重试' : filtering ? '没有符合条件的组织' : '暂无组织'}</p>
               )}
             </Spin>
           </div>
@@ -595,12 +622,13 @@ export default function OrganizationManagement({ active }: { active: boolean }) 
           branchMemberCount={orgMembership?.branchMemberCount}
           busy={busy}
           edit={editingOrg && selectedOrg?.id === editingOrg.id ? {
-            initialValues: editingOrg,
+            initialValues: orgFormValues(editingOrg),
             parentOptions: editParentOptions,
             saving: savingEdit,
-            onChange: () => setEditDirty(true),
+            onChange: editor.track,
+            fieldClass: editor.fieldClass,
             onSave: submitEdit,
-            onCancel: closeEdit,
+            onCancel: editor.requestClose,
           } : undefined}
           onSelectOrganization={revealOrganization}
           onCreateChild={(id) => openCreate(id)}
@@ -618,14 +646,19 @@ export default function OrganizationManagement({ active }: { active: boolean }) 
         />
       </div>
 
+      {editor.discardDialog}
       <Modal
         title="新建组织"
         open={active && createOpen}
-        onOk={submitCreate}
-        onCancel={() => setCreateOpen(false)}
+        onOk={() => createForm.submit()}
+        onCancel={editor.requestClose}
+        keyboard={!creating && !editor.confirming}
+        confirmLoading={creating}
         forceRender
+        afterClose={() => createForm.resetFields()}
       >
-        <Form form={createForm} name="organization-create" layout="vertical">
+        <Form form={createForm} name="organization-create" layout="vertical" disabled={creating}
+          onFinish={submitCreate} onValuesChange={(_, values) => editor.track(values)}>
           <OrgFormFields parentOptions={createParentOptions} />
         </Form>
       </Modal>
@@ -633,28 +666,31 @@ export default function OrganizationManagement({ active }: { active: boolean }) 
   );
 }
 
-function OrgFormFields({ parentOptions, autoFocus = false }: { parentOptions: OrgParentOption[]; autoFocus?: boolean }) {
+function OrgFormFields({ parentOptions, fieldClass }: {
+  parentOptions: OrgParentOption[];
+  fieldClass?: (field: string) => string | undefined;
+}) {
   return (
     <>
-      <Form.Item label="组织名称" name="name" rules={[{ required: true, message: '请输入组织名称' }]}>
-        <Input autoFocus={autoFocus} />
+      <Form.Item className={fieldClass?.('name')} label="组织名称" name="name" rules={[{ required: true, message: '请输入组织名称' }]}>
+        <Input data-edit-entry />
       </Form.Item>
-      <Form.Item label="组织编码" name="code" rules={[{ required: true, message: '请输入组织编码' }]}>
+      <Form.Item className={fieldClass?.('code')} label="组织编码" name="code" rules={[{ required: true, message: '请输入组织编码' }]}>
         <Input placeholder="production" />
       </Form.Item>
-      <Form.Item label="上级组织" name="parent_id">
+      <Form.Item className={fieldClass?.('parent_id')} label="上级组织" name="parent_id">
         <Select allowClear placeholder="根级组织" options={parentOptions} />
       </Form.Item>
-      <Form.Item label="组织类型" name="org_type">
+      <Form.Item className={fieldClass?.('org_type')} label="组织类型" name="org_type">
         <Select options={ORG_TYPES.map(({ label, value }) => ({ label, value }))} />
       </Form.Item>
-      <Form.Item label="排序" name="sort_order">
+      <Form.Item className={fieldClass?.('sort_order')} label="排序" name="sort_order">
         <InputNumber style={{ width: '100%' }} min={0} />
       </Form.Item>
-      <Form.Item label="状态" name="status">
+      <Form.Item className={fieldClass?.('status')} label="状态" name="status">
         <Select options={[{ label: '启用', value: 'active' }, { label: '停用', value: 'inactive' }]} />
       </Form.Item>
-      <Form.Item label="说明" name="description">
+      <Form.Item className={fieldClass?.('description')} label="说明" name="description">
         <Input.TextArea rows={3} />
       </Form.Item>
     </>
@@ -680,10 +716,11 @@ function OrgPreviewPanel({
   branchMemberCount?: number;
   busy: boolean;
   edit?: {
-    initialValues: OrgUnitItem;
+    initialValues: OrgFormValues;
     parentOptions: OrgParentOption[];
     saving: boolean;
-    onChange: () => void;
+    onChange: (values: OrgFormValues) => void;
+    fieldClass: (field: string) => string | undefined;
     onSave: (values: OrgFormValues) => Promise<void>;
     onCancel: () => void;
   };
@@ -695,6 +732,7 @@ function OrgPreviewPanel({
 }) {
   const [activeTab, setActiveTab] = useState('detail');
   const editing = edit !== undefined;
+  const panel = useInspectorFocus(org?.id, editing);
   useEffect(() => {
     if (editing) setActiveTab('detail');
   }, [editing]);
@@ -728,11 +766,11 @@ function OrgPreviewPanel({
             size="small"
             disabled={edit.saving}
             initialValues={edit.initialValues}
-            onValuesChange={edit.onChange}
+            onValuesChange={(_, values) => edit.onChange(values)}
             onFinish={edit.onSave}
             scrollToFirstError={{ focus: true }}
           >
-            <OrgFormFields parentOptions={edit.parentOptions} autoFocus />
+            <OrgFormFields parentOptions={edit.parentOptions} fieldClass={edit.fieldClass} />
           </Form>
         </PropertyGroup>
       ) : (
@@ -805,7 +843,7 @@ function OrgPreviewPanel({
   ];
 
   return (
-    <aside className="org-preview-panel identity-preview property-inspector" aria-label="组织详情" aria-busy={edit?.saving}>
+    <aside ref={panel} className="org-preview-panel identity-preview property-inspector" aria-label="组织详情" aria-busy={edit?.saving} data-editing={editing || undefined}>
       <PropertyInspectorHeader
         className="property-inspector-header-compact"
         title={org.name}
@@ -824,6 +862,7 @@ function OrgPreviewPanel({
           <>
             <Button
               key="edit"
+              data-edit-trigger
               size="small"
               icon={<EditOutlined />}
               disabled={busy}

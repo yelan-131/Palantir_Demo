@@ -49,7 +49,9 @@ def request_payload(row: dict, form_id: int, storage: str, table: str | None) ->
 
 async def migrate(tenant_id: int, apply: bool) -> dict:
     from sqlalchemy import select, text
+    from app.core.database_domains import physical_table_sql
     from app.database import AsyncSessionLocal, _engine
+    from app.services.form_engine.naming import _validate_physical_table_name
     from app.models.relational import (Application, ApplicationForm, ApplicationMenuNode,
                                       DynamicRecord, Form, FormField, FormPermission, FormVersion)
     async with AsyncSessionLocal() as db:
@@ -62,9 +64,13 @@ async def migrate(tenant_id: int, apply: bool) -> dict:
             source = (await db.execute(select(Form).where(Form.tenant_id == tenant_id, Form.code == "alert-center"))).scalar_one()
             if source.storage_mode == "physical_table":
                 table = source.table_name
-                if not table or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", table):
+                if not table:
                     raise ValueError("Unsafe source table identifier")
-                rows = (await db.execute(text(f'SELECT to_jsonb(t) FROM "{table}" t WHERE tenant_id=:tenant AND deleted_at IS NULL ORDER BY id'), {"tenant": tenant_id})).scalars().all()
+                source_sql = physical_table_sql(_validate_physical_table_name(tenant_id, table))
+                rows = (await db.execute(text(
+                    f"SELECT to_jsonb(t) FROM {source_sql} t WHERE tenant_id=:tenant "
+                    "AND deleted_at IS NULL ORDER BY id"
+                ), {"tenant": tenant_id})).scalars().all()
             elif source.storage_mode == "dynamic":
                 records = (await db.execute(select(DynamicRecord).where(DynamicRecord.tenant_id == tenant_id, DynamicRecord.form_id == source.id, DynamicRecord.deleted_at.is_(None)))).scalars().all()
                 rows = [{**(record.data or {}), "id": record.id, "tenant_id": tenant_id,

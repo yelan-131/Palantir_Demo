@@ -1,6 +1,9 @@
 import { AimOutlined, ArrowRightOutlined, EditOutlined, ReloadOutlined } from '@/components/Icon/ant';
 import { Alert, Button, Card, Empty, Modal, Segmented, Select, Spin, Tag, Typography, message } from 'antd';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useRequestEffect } from '@/hooks/useRequestEffect';
+import ObjectAnalysis from './ObjectAnalysis';
+import { setGraphRoot } from './analysisModel';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import { getRelationshipQuery } from '../../components/AiChatWidget/relationshipQuery';
 import {
@@ -83,7 +86,7 @@ export default function RelationshipExplorer({ isAdmin }: { isAdmin: boolean }) 
   const [selectedNodeId, setSelectedNodeId] = useState<string>();
   const [selectedEdgeId, setSelectedEdgeId] = useState<string>();
   const [relationshipView, setRelationshipView] = useState<RelationshipView>('types');
-  const [linkAnchor, setLinkAnchor] = useState<RelationshipNode>();
+  const [linkAnchor, setLinkAnchor] = useState<{ node: RelationshipNode; other?: RelationshipNode }>();
   const [editSession, setEditSession] = useState<{
     nodeId: string;
     snapshot?: RelationshipObjectEditSnapshot;
@@ -95,7 +98,10 @@ export default function RelationshipExplorer({ isAdmin }: { isAdmin: boolean }) 
   const editorRequest = useRef<AbortController>();
   const savePending = useRef(false);
   const inspectorBody = useRef<HTMLDivElement>(null);
-  const [matchEvidence, setMatchEvidence] = useState<{ graph: RelationshipGraph; byNode: ReadonlyMap<string, readonly RelationshipMatchEvidence[]> }>();
+  const [matchEvidence, setMatchEvidence] = useState<{
+    graph: RelationshipGraph; byNode?: ReadonlyMap<string, readonly RelationshipMatchEvidence[]>; error?: string;
+  }>();
+  const [matchRetry, setMatchRetry] = useState(0);
   const [trialEvidence, setTrialEvidence] = useState<{
     graph: RelationshipGraph;
     data: Awaited<ReturnType<typeof loadRelationshipMaterialTrials>>;
@@ -126,23 +132,28 @@ export default function RelationshipExplorer({ isAdmin }: { isAdmin: boolean }) 
   const lifecycleStartType = startModel && objectTypeId(startModel);
   const lifecycleEndType = endModel && objectTypeId(endModel);
   const requestedType = params.get('objectType');
-  const requestedKey = params.get('objectKey');
+  const requestedInstance = params.get('objectInstance');
+  const requestedKey = requestedInstance ? null : params.get('objectKey');
   const retiredStart = params.has('attributeExample') || /^-[1-9]\d*$/.test(requestedType ?? '');
   const resetScope = retiredStart || params.get('matchSource') === 'demo';
   const requestedDepth = resetScope ? 'all' : params.get('relationDepth');
   const depth: RelationshipDepth = requestedDepth === 'all' ? 'all' : requestedDepth === '1' ? 1
-    : requestedDepth === '2' || requestedType || requestedKey ? 2 : 'all';
+    : requestedDepth === '2' || requestedType || requestedKey || requestedInstance ? 2 : 'all';
   const overview = depth === 'all';
   const model = overview ? undefined : requestedType
     ? models.find(item => String(objectTypeId(item)) === requestedType || item.code === requestedType) : startModel ?? models[0];
   const typeId = model && objectTypeId(model);
   const typeName = model?.name;
-  const key = model ? requestedKey ?? (typeId === firstRecord?.typeId ? firstRecord?.key : undefined) : undefined;
-  const rootId = typeId && key ? relationshipNodeId(typeId, key) : undefined;
+  const lookupKey = model && !requestedInstance
+    ? requestedKey ?? (typeId === firstRecord?.typeId ? firstRecord?.key : undefined) : undefined;
+  const address = typeId && (requestedInstance ? `instance:${typeId}:${requestedInstance}`
+    : lookupKey ? relationshipNodeId(typeId, lookupKey) : undefined);
   const requestScope = `${scope}:${revision}`;
-  const request = overview && catalog ? `${requestScope}:overview` : rootId ? `${requestScope}:${rootId}:${depth}` : undefined;
+  const request = overview && catalog ? `${requestScope}:overview` : address ? `${requestScope}:${address}:${depth}` : undefined;
   const current = loaded?.request === request ? loaded : undefined;
   const liveGraph = current?.graph;
+  const rootId = liveGraph?.rootId;
+  const key = requestedInstance ? liveGraph?.nodes.find(node => node.id === rootId)?.key : lookupKey;
   const graphError = catalogError || (!overview && recordsError) || current?.error;
   const graphQueryMode = params.get(relationshipQueryParam);
   const aiMaterialQuery = graphQueryMode === 'materials' && depth === 1
@@ -198,7 +209,7 @@ export default function RelationshipExplorer({ isAdmin }: { isAdmin: boolean }) 
     setSelectedEdgeId(undefined);
     setRecordSearch('');
     setLinkAnchor(undefined);
-  }, [scope]);
+  }, [scope, requestedType, requestedKey, requestedInstance]);
 
   useLayoutEffect(() => {
     if (!activeQuery) return;
@@ -221,13 +232,14 @@ export default function RelationshipExplorer({ isAdmin }: { isAdmin: boolean }) 
       if (retiredStart) {
         next.delete('objectType');
         next.delete('objectKey');
+        next.delete('objectInstance');
       }
       if (resetScope) next.set('relationDepth', 'all');
       return next;
     }, { replace: true });
   }, [legacyMatching, params, resetScope, retiredStart, setParams]);
 
-  useEffect(() => {
+  useRequestEffect(() => {
     const controller = new AbortController();
     setCatalogError('');
     loadObjectTypes(controller.signal).then(response => {
@@ -262,8 +274,10 @@ export default function RelationshipExplorer({ isAdmin }: { isAdmin: boolean }) 
   useEffect(() => {
     if (!request) return;
     const controller = new AbortController();
+    const root = typeId && typeName && (requestedInstance
+      ? { typeId, typeName, instanceId: requestedInstance } : lookupKey && { typeId, typeName, key: lookupKey });
     const result = depth === 'all' ? loadRelationshipOverview(models, controller.signal, allowedTypeIds)
-      : typeId && typeName && key ? loadRelationshipGraph({ typeId, typeName, key }, depth, controller.signal, allowedTypeIds) : undefined;
+      : root ? loadRelationshipGraph(root, depth, controller.signal, allowedTypeIds) : undefined;
     if (!result) return;
     result.then(graphResult => {
       if (!controller.signal.aborted) setLoaded({ request, graph: graphResult });
@@ -272,16 +286,18 @@ export default function RelationshipExplorer({ isAdmin }: { isAdmin: boolean }) 
         ? '无法读取业务对象关系。' : '无法读取起点对象的关系。') });
     });
     return () => controller.abort();
-  }, [allowedTypeIds, models, typeId, typeName, key, depth, request, recordRevision]);
+  }, [allowedTypeIds, models, typeId, typeName, lookupKey, requestedInstance, depth, request, recordRevision]);
 
-  useEffect(() => {
+  useRequestEffect(() => {
     if (!liveGraph || focusRecordEvidence) return;
     const controller = new AbortController();
     loadRelationshipMatchEvidence(liveGraph, models, controller.signal).then(byNode => {
       if (!controller.signal.aborted) setMatchEvidence({ graph: liveGraph, byNode });
-    }).catch(() => {});
+    }).catch(() => {
+      if (!controller.signal.aborted) setMatchEvidence({ graph: liveGraph, error: '材料适配依据加载失败，图中暂不显示相关候选关系。' });
+    });
     return () => controller.abort();
-  }, [focusRecordEvidence, liveGraph, models]);
+  }, [focusRecordEvidence, liveGraph, models, matchRetry]);
 
   useEffect(() => {
     if (!liveGraph || focusRecordEvidence) return;
@@ -423,7 +439,8 @@ export default function RelationshipExplorer({ isAdmin }: { isAdmin: boolean }) 
       value: `edge:${group.id}`,
     })) },
   ].filter(section => section.options.length), [typeGraph]);
-  const trialModel = models.find(item => item.code === MANUFACTURING_MATCH_TYPES.trial.code);
+  const trialModel = models.find(item => item.business_role === 'aging_test'
+    || (!('business_role' in item) && item.code === MANUFACTURING_MATCH_TYPES.trial.code));
   const graphTrials = trialModel ? [...new Map(wikiNeighbors.filter(({ node }) => node.typeId === objectTypeId(trialModel))
     .map(({ node }) => [node.id, { key: node.key, values: node.values, bindingForm: node.bindingForm }])).values()] : undefined;
   const selectedEvidence = selectedNode ? graphEvidence?.get(selectedNode.id) : undefined;
@@ -444,7 +461,7 @@ export default function RelationshipExplorer({ isAdmin }: { isAdmin: boolean }) 
       next.set('objectView', 'records');
       if (nextScope === 'all') next.delete('scope');
       else next.set('scope', nextScope);
-      for (const key of ['objectType', 'objectKey', 'relationDepth', materialReviewParam, relationshipQueryParam]) next.delete(key);
+      for (const key of ['objectType', 'objectKey', 'objectInstance', 'relationDepth', materialReviewParam, relationshipQueryParam]) next.delete(key);
       return next;
     });
   }
@@ -458,16 +475,15 @@ export default function RelationshipExplorer({ isAdmin }: { isAdmin: boolean }) 
       next.delete(materialReviewParam);
       next.delete(relationshipQueryParam);
       if (overview) next.set('relationDepth', '2');
-      next.set('objectType', String(id));
-      if (recordKey) next.set('objectKey', recordKey);
-      else next.delete('objectKey');
+      const entry = id === typeId && recordKey ? visibleRecords.find(item => item.key === recordKey) : undefined;
+      setGraphRoot(next, id, recordKey, entry?.instance_id);
       return next;
     });
   }
 
   function selectDepth(nextDepth: RelationshipDepth) {
     const start = overview && nextDepth !== 'all'
-      ? selectedNode ?? (requestedType || requestedKey ? undefined : lifecycleStart ?? graph?.nodes[0]) : undefined;
+      ? selectedNode ?? (requestedType || requestedKey || requestedInstance ? undefined : lifecycleStart ?? graph?.nodes[0]) : undefined;
     setRecordSearch('');
     clearSelection();
     setParams(previous => {
@@ -475,10 +491,7 @@ export default function RelationshipExplorer({ isAdmin }: { isAdmin: boolean }) 
       next.set('relationDepth', String(nextDepth));
       next.delete(materialReviewParam);
       next.delete(relationshipQueryParam);
-      if (start) {
-        next.set('objectType', String(start.typeId));
-        next.set('objectKey', start.key);
-      }
+      if (start) setGraphRoot(next, start.typeId, start.key, start.instanceId);
       return next;
     });
   }
@@ -494,8 +507,7 @@ export default function RelationshipExplorer({ isAdmin }: { isAdmin: boolean }) 
       else if (selectedNode) {
         next.set('view', 'graph');
         next.set('relationDepth', '1');
-        next.set('objectType', String(selectedNode.typeId));
-        next.set('objectKey', selectedNode.key);
+        setGraphRoot(next, selectedNode.typeId, selectedNode.key, selectedNode.instanceId);
         next.set(materialReviewParam, '1');
       }
       return next;
@@ -587,7 +599,7 @@ export default function RelationshipExplorer({ isAdmin }: { isAdmin: boolean }) 
       if (saved.key !== selectedNode.key) {
         const nextId = relationshipNodeId(selectedNode.typeId, saved.key);
         const isRoot = rootId === selectedNode.id;
-        const nextRequest = isRoot ? `${requestScope}:${nextId}:${depth}` : request;
+        const nextRequest = isRoot && !requestedInstance ? `${requestScope}:${nextId}:${depth}` : request;
         setLoaded(previous => previous?.request === request && previous?.graph && nextRequest
           ? { ...previous, request: nextRequest, graph: renameRelationshipNode(previous.graph, selectedNode, saved.key, data) }
           : previous);
@@ -595,9 +607,9 @@ export default function RelationshipExplorer({ isAdmin }: { isAdmin: boolean }) 
         setSelectedEdgeId(undefined);
         const isStoredStart = requestedKey === selectedNode.key && (!requestedType
           || requestedType === String(selectedNode.typeId) || requestedType === selectedModel?.code);
-        if (isRoot || isStoredStart) setParams(previous => {
+        if (!requestedInstance && (isRoot || isStoredStart)) setParams(previous => {
           const next = new URLSearchParams(previous);
-          next.set('objectKey', saved.key);
+          setGraphRoot(next, selectedNode.typeId, saved.key, selectedNode.instanceId);
           return next;
         }, { replace: true });
       }
@@ -631,8 +643,8 @@ export default function RelationshipExplorer({ isAdmin }: { isAdmin: boolean }) 
           options={recordOptions} onChange={value => { if (typeId) setStart(typeId, value); }} /></label></>}
       </div>
       <div className="relationship-explorer-controls">
-        {isAdmin && selectedNode && !materialReview && <Button disabled={editLocked}
-          onClick={() => setLinkAnchor(selectedNode)}>建立记录关联</Button>}
+        {selectedNode?.instanceId && !materialReview && <Button disabled={editLocked}
+          onClick={() => setLinkAnchor({ node: selectedNode })}>{isAdmin ? '建立记录关联' : '建议记录关联'}</Button>}
         {(materialReview || canReviewMaterial) && <Button disabled={editLocked} onClick={toggleMaterialReview}>
           {materialReview ? '退出选材试算' : '牌号留空试算'}
         </Button>}
@@ -645,6 +657,11 @@ export default function RelationshipExplorer({ isAdmin }: { isAdmin: boolean }) 
       </div>
     </div>
     {graphError && <Alert type="error" showIcon message={graphError} />}
+    {!focusRecordEvidence && matchEvidence?.error && matchEvidence.graph === liveGraph &&
+      <Alert type="warning" showIcon message={matchEvidence.error}
+        action={<Button size="small" onClick={() => {
+          setMatchEvidence(undefined); setMatchRetry(n => n + 1);
+        }}>重试</Button>} />}
     {selectedAttributeSearch?.error && <Alert type="warning" showIcon message={selectedAttributeSearch.error} />}
     {(attributeDiscovery?.truncated || Boolean(attributeDiscovery?.failedTypes)) && <Alert type="info" showIcon
       message="属性发现只扫描了部分可查看记录。" />}
@@ -716,7 +733,11 @@ export default function RelationshipExplorer({ isAdmin }: { isAdmin: boolean }) 
               <Button disabled={saving} onClick={cancelEdit}>取消</Button>
               <Button type="primary" htmlType="submit" form={RELATIONSHIP_OBJECT_EDITOR_FORM_ID}
                 loading={saving || !editor.snapshot} disabled={!editor.snapshot || editor.importingMarkdown}>保存</Button>
-            </> : <Button icon={<EditOutlined />} onClick={() => void startEdit(selectedNode)}>编辑</Button>}</div>}
+            </> : <>
+              {selectedModel && selectedNode.instanceId && <ObjectAnalysis compact key={selectedNode.id} model={selectedModel} models={allModels}
+                recordKey={selectedNode.key} instanceId={selectedNode.instanceId} />}
+              <Button icon={<EditOutlined />} onClick={() => void startEdit(selectedNode)}>编辑</Button>
+            </>}</div>}
           </header>
           <div className="relationship-explorer-inspector-body" ref={inspectorBody}>
             {byType && selectedTypeGroup && <RelationshipGroupRecordPicker group={selectedTypeGroup}
@@ -745,7 +766,7 @@ export default function RelationshipExplorer({ isAdmin }: { isAdmin: boolean }) 
             {selectedEdge && <section className="relationship-explorer-selected-edge" aria-label="当前连线">
               <header><Typography.Text strong>{selectedEdge.label}</Typography.Text>
                 <Tag color={selectedEdge.kind === 'candidate' ? 'gold' : undefined}>
-                  {selectedEdge.kind === 'candidate' ? '候选' : selectedEdge.linkId ? '手工关联' : '记录关系'}
+                  {selectedEdge.kind === 'candidate' ? '候选' : selectedEdge.origin === 'reviewed' ? '审核确认' : selectedEdge.linkId ? '手工关联' : '属性匹配'}
                 </Tag>
               </header>
               <div className="relationship-explorer-endpoints">
@@ -765,8 +786,13 @@ export default function RelationshipExplorer({ isAdmin }: { isAdmin: boolean }) 
                 <dd>{relationshipValue(selectedEdge.evidence.sourceValue)}</dd>
                 <dt>目标 · {edgeFieldLabel(selectedEdge.evidence.targetField, edgeTarget)}</dt>
                 <dd>{relationshipValue(selectedEdge.evidence.targetValue)}</dd>
-              </dl> : selectedEdge.linkId ? <Typography.Text type="secondary">由管理员建立的记录关联</Typography.Text>
+              </dl> : selectedEdge.linkId ? <Typography.Text type="secondary">{selectedEdge.origin === 'reviewed' ? '管理员已审核此关联' : '由管理员建立的记录关联'}</Typography.Text>
                 : <Typography.Text type="secondary">暂无可查看的匹配字段和值</Typography.Text>}
+              {(selectedEdge.validFrom || selectedEdge.validUntil) && <p>有效期　{selectedEdge.validFrom || '不限'} 至 {selectedEdge.validUntil || '不限'}</p>}
+              {selectedEdge.evidenceNote && <p>关联依据　{selectedEdge.evidenceNote}</p>}
+              {selectedEdge.reviewNote && <p>审核意见　{selectedEdge.reviewNote}</p>}
+              {selectedEdge.kind === 'candidate' && edgeSource?.instanceId && edgeTarget?.instanceId && !editLocked &&
+                <Button onClick={() => setLinkAnchor({ node: edgeSource, other: edgeTarget })}>建议记录关联</Button>}
               {isAdmin && !editLocked && selectedEdge.linkId && <Button danger type="link" size="small" onClick={() => {
                 const linkId = selectedEdge.linkId!;
                 Modal.confirm({
@@ -813,11 +839,11 @@ export default function RelationshipExplorer({ isAdmin }: { isAdmin: boolean }) 
           </div>
         </aside>
       </div>}
-    {linkAnchor && isAdmin && <RelationshipLinkEditor node={linkAnchor} models={models}
+    {linkAnchor && <RelationshipLinkEditor {...linkAnchor} proposal={!isAdmin || !!linkAnchor.other} models={models}
       onClose={() => setLinkAnchor(undefined)} onSaved={() => {
         setLinkAnchor(undefined);
         setRevision(value => value + 1);
-        message.success('已建立记录关联');
+        message.success(!isAdmin || linkAnchor.other ? '已提交关联建议，等待审核' : '已建立记录关联');
       }} />}
   </div>;
 }

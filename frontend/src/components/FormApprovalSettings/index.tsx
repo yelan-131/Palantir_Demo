@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
+import { useRequestEffect } from '@/hooks/useRequestEffect';
 import { ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, PlusOutlined, SaveOutlined } from '@/components/Icon/ant';
 import { Alert, Button, Card, Empty, Input, Modal, Select, Space, Spin, Switch, Tag, Typography, message } from 'antd';
 import { getFormApprovalSettings, saveFormApprovalSettings, formApprovalError, type ApprovalStage, type FormApprovalSettings as Settings } from '@/services/formApprovals';
@@ -23,7 +24,7 @@ export default function FormApprovalSettings({ formId }: { formId?: number }) {
     setReplacing(false);
   };
 
-  useEffect(() => {
+  useRequestEffect(() => {
     let cancelled = false;
     setSettings(null);
     setError('');

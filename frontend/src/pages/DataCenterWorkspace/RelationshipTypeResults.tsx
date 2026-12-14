@@ -9,15 +9,12 @@ import RelationshipTypeCanvas, {
   groupRelationshipGraph, type RelationshipRelationGroup, type RelationshipTypeGroup,
 } from './RelationshipTypeCanvas';
 import type { RelationshipNode, TypeRelationshipQueryResult } from './relationshipGraph';
+import { graphRecordPath } from './analysisModel';
 
 type Selection = { kind: 'type'; id: number } | { kind: 'relation'; id: string };
 type DetailOption = { label: string; value: string; selection: Selection };
 
 const pageSize = 8;
-
-function recordGraphPath(node: RelationshipNode) {
-  return `?${new URLSearchParams({ view: 'graph', objectView: 'records', objectType: String(node.typeId), objectKey: node.key })}`;
-}
 
 function fieldLabel(model: RuntimeObjectType | undefined, fieldCode: string) {
   const field = model?.fields.find(field => (field.code || field.name) === fieldCode);
@@ -42,7 +39,7 @@ function RecordRows({ group, model }: { group: RelationshipTypeGroup; model?: Ru
           const values = recordValues(node, model);
           return (
             <li key={node.id}>
-              <Link to={recordGraphPath(node)}>{node.key}</Link>
+              <Link to={graphRecordPath(node)}>{node.key}</Link>
               {values.length > 0 && <dl>
                 {values.map(([field, value]) => (
                   <div key={field}>
@@ -80,14 +77,15 @@ function RelationRows(
           return (
             <li key={edge.id}>
               <div className="relationship-type-record-pair">
-                <Link to={recordGraphPath(source)}>{source.key}</Link>
+                <Link to={graphRecordPath(source)}>{source.key}</Link>
                 <Icon icon={ArrowRight} size={14} />
-                <Link to={recordGraphPath(target)}>{target.key}</Link>
+                <Link to={graphRecordPath(target)}>{target.key}</Link>
               </div>
               {edge.evidence ? <dl>
                 <div><dt>{fieldLabel(models.get(source.typeId), edge.evidence.sourceField)}</dt><dd>{edge.evidence.sourceValue}</dd></div>
                 <div><dt>{fieldLabel(models.get(target.typeId), edge.evidence.targetField)}</dt><dd>{edge.evidence.targetValue}</dd></div>
-              </dl> : <span className="relationship-type-evidence-note">{edge.origin === 'manual' ? '手工建立的关联' : '暂无可见的匹配依据'}</span>}
+              </dl> : <span className="relationship-type-evidence-note">{edge.origin === 'reviewed' ? '已审核确认的关联'
+                : edge.origin === 'manual' ? '手工建立的关联' : '暂无可见的匹配依据'}</span>}
             </li>
           );
         })}

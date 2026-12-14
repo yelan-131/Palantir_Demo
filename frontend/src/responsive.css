@@ -82,50 +82,8 @@ body:has(.tech-white-shell), body:has(.tech-white-shell) #root { min-width: 0; }
 
 /* Portaled overlays must fit the viewport independently of the workspace. */
 @media (max-width: 900px), (max-height: 720px) {
-  body:has(.tech-white-shell) .ant-modal-root .ant-modal-wrap { padding: 12px 0; }
-  body:has(.tech-white-shell) .ant-modal { max-width: calc(100vw - 24px); }
-  body:has(.tech-white-shell) .ant-modal-content {
-    display: flex;
-    flex-direction: column;
-    max-height: calc(100dvh - 24px);
-    padding: 16px;
-    overflow: hidden;
-  }
-  body:has(.tech-white-shell) .ant-modal-header {
-    flex: 0 0 auto;
-    padding-bottom: 12px;
-    padding-right: 28px;
-    margin-bottom: 12px;
-  }
-  body:has(.tech-white-shell) .ant-modal-title { overflow-wrap: anywhere; }
-  body:has(.tech-white-shell) .ant-modal-close { top: 10px; inset-inline-end: 10px; }
-  body:has(.tech-white-shell) .ant-modal-body { min-height: 0; overflow: auto; overscroll-behavior: contain; }
-  body:has(.tech-white-shell) .ant-modal-body .app-business-create-form > .ant-row { margin-inline: 0 !important; }
-  body:has(.tech-white-shell) .ant-modal-footer {
-    flex: 0 0 auto;
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: flex-end;
-    gap: 8px;
-    padding-top: 12px;
-    margin-top: 12px;
-  }
-  body:has(.tech-white-shell) .ant-modal-footer > .ant-btn + .ant-btn { margin-inline-start: 0; }
-  body:has(.tech-white-shell) :is(.ant-modal-footer, .ant-drawer-extra, .ant-drawer-footer) .ant-space { flex-wrap: wrap; }
-  body:has(.tech-white-shell) .designer-rule-modal .ant-modal-content { padding: 0; }
-  body:has(.tech-white-shell) .designer-rule-modal .ant-modal-header { padding: 16px 44px 12px 16px; margin: 0; }
-  body:has(.tech-white-shell) .designer-rule-modal .ant-modal-body { padding: 16px; }
-  body:has(.tech-white-shell) .designer-rule-modal .ant-modal-footer { padding: 12px 16px; margin: 0; }
   body:has(.tech-white-shell) .designer-rule-group-list { padding: 12px; overflow-x: auto; }
   body:has(.tech-white-shell) .designer-rule-condition-row { min-width: 480px; }
-  body:has(.tech-white-shell) :is(.ant-drawer-left, .ant-drawer-right) .ant-drawer-content-wrapper { max-width: calc(100vw - 12px); }
-  body:has(.tech-white-shell) .ant-drawer-header { flex: 0 0 auto; flex-wrap: wrap; gap: 8px; padding: 16px; }
-  body:has(.tech-white-shell) .ant-drawer-header-title { min-width: 0; }
-  body:has(.tech-white-shell) .ant-drawer-title { overflow-wrap: anywhere; }
-  body:has(.tech-white-shell) .ant-drawer-close { flex-shrink: 0; }
-  body:has(.tech-white-shell) .ant-drawer-extra { max-width: 100%; }
-  body:has(.tech-white-shell) .ant-drawer-body { min-height: 0; padding: 16px; overscroll-behavior: contain; }
-  body:has(.tech-white-shell) .ant-drawer-footer { flex: 0 0 auto; padding: 12px 16px; }
   body:has(.tech-white-shell) .workflow-approval-drawer .workflow-detail-approval-actions { margin: 0 -16px -16px; padding: 12px 16px; gap: 8px; flex-wrap: wrap; }
   body:has(.tech-white-shell) .workflow-approval-drawer .workflow-opinion-form { margin-inline: -16px; padding: 12px 16px; max-height: min(180px,30dvh); overflow-y: auto; }
   body:has(.tech-white-shell) :is(.ant-modal-body, .ant-drawer-body) .ant-table-content { overflow-x: auto; }

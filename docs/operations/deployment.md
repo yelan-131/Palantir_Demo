@@ -54,7 +54,7 @@ docker compose --env-file .env -f docker/docker-compose.yml -f docker/docker-com
 - 生产覆盖层对外发布前端的 80 端口。前端 nginx 把 `/api/` 转发到 `http://backend:8000/api/`，把 `/health` 转发到 `http://backend:8000/health`。页面路径在静态文件不存在时回退到 `index.html`。预构建镜像的宿主端口见[私有化部署](private-deployment.md#1-部署形态)。
 - 审计日志的操作 IP 取自后端收到的当次请求。前端代理以实际连接地址覆盖 `X-Forwarded-For`。需要在容器部署中记录客户端地址时，在部署环境的 `FORWARDED_ALLOW_IPS` 中填入后端直接连接的可信代理地址，多个地址用逗号分隔。其默认值只信任 `127.0.0.1`。未受信的转发头会被忽略，此时记录直接连接的地址。外层还有负载均衡或 CDN 时，由入口按明确的代理地址名单恢复客户端地址。
 - 后端镜像构建时会检查 `deepseek-harness-sdk` 与 `deepseek-harness-runtime-bin` 都是 `0.2.1rc2`，版本不符则构建失败。
-- 表单附件保存在 `form_files` 卷并挂载到 `/data/form_files`。PostgreSQL 和 Neo4j 分别使用 `postgres_data` 和 `neo4j_data`。知识库原始文件默认保存在后端容器内的 `/app/storage/knowledge_assets`，生产覆盖层没有挂载此目录。使用知识库上传的环境应在重建前备份文件，并为该路径配置持久化存储。
+- 表单附件挂载到 `/data/form_files`，知识原件挂载到 `/app/storage/knowledge_assets`。备份 `form_files`、`knowledge_assets`、`postgres_data` 和 `neo4j_data` 时保留描述和校验记录。**旧版首次加卷前按[原件导出与恢复](../design/database/storage.md)核对旧容器，再重建服务。**
 - 生产覆盖层沿用 `docker-compose.yml` 中定义的 PostgreSQL 和 Neo4j 凭据。release 文件从部署环境读取 `POSTGRES_PASSWORD` 和 `NEO4J_PASSWORD`。
 - 0.3.22 起不再包含 Redis。从旧版本升级的服务器上会残留 `manufoundry-redis` 容器，`up -d --remove-orphans` 会移除它，之后可按需删除 `redis_data` 数据卷。
 
@@ -109,10 +109,10 @@ AI 模型的地址与密钥既可以用环境变量提供，也可以由管理�
    docker compose --env-file .env -f docker/docker-compose.yml -f docker/docker-compose.prod.yml up -d --build --remove-orphans
    ```
 
-5. 使用新版本后端镜像执行数据库迁移，并将数据库当前版本与镜像内的迁移头对照。
+5. 使用新版本后端镜像执行数据库迁移，并核对当前布局的目标版本。`public` 为 `0060`，`domains` 为 `0061` 或已启用[配置投影](../design/database/config-documents.md)的 `0062`。首次切换需要按[分域操作手册](../design/database/schema-migration.md)另行停写、迁移和授权。
 
    ```bash
-   docker exec manufoundry-backend alembic upgrade head
+   docker exec manufoundry-backend python -m scripts.upgrade_database
    docker exec manufoundry-backend alembic current
    docker exec manufoundry-backend alembic heads
    ```
@@ -133,7 +133,7 @@ docker compose --env-file .env -f docker/docker-compose.yml -f docker/docker-com
   printf '\n' >&2
   export PALANTIR_SEED_ADMIN_PASSWORD
   docker compose --env-file .env -f docker/docker-compose.yml -f docker/docker-compose.prod.yml \
-    run --rm --no-deps -e PALANTIR_SEED_ADMIN_PASSWORD backend alembic upgrade head
+    run --rm --no-deps -e PALANTIR_SEED_ADMIN_PASSWORD backend python -m scripts.upgrade_database
 )
 ```
 
@@ -160,7 +160,7 @@ curl -fsS http://111.229.172.100/api/v1/release/current
 curl -fsS http://111.229.172.100/api/v1/productization/readiness
 ```
 
-`/health` 检查进程存活。`/api/v1/system/readiness` 使用 JSON 中的 `status` 报告就绪结果，即使返回 HTTP 200，也须查看正文是否为 `ready`。它会显示已应用的迁移版本，当前版本是否到达镜像内的迁移头需按第 6 节比对。`/api/v1/release/current` 的 `version` 应与目标版本一致。
+`/health` 检查进程存活。`/api/v1/system/readiness` 使用 JSON 中的 `status` 报告就绪结果，即使返回 HTTP 200，也须查看正文是否为 `ready`。它会显示已应用的迁移版本，按当前布局核对目标版本。`/api/v1/release/current` 的 `version` 应与目标版本一致。
 
 服务器本机可以进一步查看服务状态和日志。
 

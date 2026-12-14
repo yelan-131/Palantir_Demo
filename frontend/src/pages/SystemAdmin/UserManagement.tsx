@@ -1,13 +1,17 @@
 import { PropertyGroup, PropertyInspectorHeader } from '@/components/PropertyInspector';
 import InspectorTabs from '@/components/PropertyInspector/InspectorTabs';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
+import { canKeepPreviousResult } from '@/utils/refresh';
+import RefreshButton from '@/components/RefreshButton';
+import { useListMemory } from '@/hooks/useListMemory';
+import { useIdentityEditor, useInspectorFocus } from './useIdentityEditor';
+import { useRequestEffect } from '@/hooks/useRequestEffect';
 import type { Key } from 'react';
 import {
   CloseOutlined,
   DeleteOutlined,
   EditOutlined,
   PlusOutlined,
-  ReloadOutlined,
   SaveOutlined,
   UploadOutlined,
 } from '@/components/Icon/ant';
@@ -183,20 +187,34 @@ export default function UserManagement({ active }: { active: boolean }) {
   const [roles, setRoles] = useState<RoleItem[]>([]);
   const [orgUnits, setOrgUnits] = useState<OrgUnitItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [listFailed, setListFailed] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
+  const [creating, setCreating] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [importing, setImporting] = useState(false);
   const [importFiles, setImportFiles] = useState<UploadFile[]>([]);
-  const [selectedUserId, setSelectedUserId] = useState<number | null>(null);
+  const [selectedUserId, setSelectedUserId] = useListMemory<number | null>('users-selection', null);
+  const [editTarget, setEditTarget] = useState<UserItem | null>(null);
   const [detailMode, setDetailMode] = useState<UserDetailMode>('view');
-  const [query, setQuery] = useState('');
-  const [userPage, setUserPage] = useState(1);
-  const [userPageSize, setUserPageSize] = useState(100);
+  const [query, setQuery] = useListMemory('users-query', '');
+  const [userPage, setUserPage] = useListMemory('users-page', 1);
+  const [userPageSize, setUserPageSize] = useListMemory('users-size', 100);
   const latestRequest = useRef(0);
   const listPanel = useRef<HTMLElement>(null);
   const listScroll = useRef<HTMLDivElement>(null);
   const showExtraColumns = useVisibleElementWidth(listPanel) >= 840;
   const [form] = Form.useForm();
+  const editing = detailMode !== 'view';
+  const editor = useIdentityEditor({
+    tab: 'users', open: editing || createOpen || importOpen,
+    busy: detailMode === 'saving' || creating || importing,
+    onDiscard: () => {
+      setEditTarget(null);
+      setDetailMode('view');
+      setCreateOpen(false);
+      setImportOpen(false);
+    },
+  });
 
   const orgOptions = useMemo(
     () => orgUnits.map((org) => ({ label: `${org.name} / ${org.org_type}`, value: org.id })),
@@ -212,32 +230,49 @@ export default function UserManagement({ active }: { active: boolean }) {
       setUsers(uRes.data?.data || []);
       setRoles((rRes.data?.data || []).map((role: any) => ({ id: role.id, name: role.name, label: role.label })));
       setOrgUnits(oRes.data?.data || []);
-    } catch {
-      if (request === latestRequest.current) message.error('加载用户与权限数据失败');
+      setListFailed(false);
+      return true;
+    } catch (error) {
+      if (request === latestRequest.current) {
+        setListFailed(true);
+        if (!canKeepPreviousResult(error)) {
+          setEditTarget(null);
+          setDetailMode('view');
+          setUsers([]);
+          setRoles([]);
+          setOrgUnits([]);
+        }
+        message.error('加载用户与权限数据失败');
+      }
     } finally {
       if (request === latestRequest.current) setLoading(false);
     }
   }, []);
 
-  useEffect(() => {
+  useRequestEffect(() => {
     if (active) void fetchData(false);
+    return () => { latestRequest.current += 1; };
   }, [active, fetchData]);
 
+  const createDefaults = { is_active: true, is_admin: false, role_ids: [], org_unit_ids: [] };
   const openCreate = () => {
-    form.resetFields();
-    form.setFieldsValue({ is_active: true, is_admin: false, role_ids: [], org_unit_ids: [] });
+    editor.capture(createDefaults);
     setCreateOpen(true);
   };
 
-  const submitCreateUser = async () => {
-    const values = await form.validateFields();
+  const submitCreateUser = async (values: Record<string, unknown>) => {
+    if (creating) return;
+    setCreating(true);
     try {
-      await adminCreateUser(normalizeUserPayload(values));
+      const response = await adminCreateUser(normalizeUserPayload(values));
       message.success('用户已创建');
       setCreateOpen(false);
-      await fetchData();
+      await fetchData(false);
+      editor.markUpdated(response.data?.id ?? response.data?.data?.id);
     } catch {
       message.error('创建用户失败');
+    } finally {
+      setCreating(false);
     }
   };
 
@@ -245,8 +280,10 @@ export default function UserManagement({ active }: { active: boolean }) {
     if (isBuiltInAdmin(record)) return false;
     try {
       await adminUpdateUser(record.id, getUserEditValues(values));
+      setUsers(current => current.map(user => user.id === record.id ? { ...user, ...getUserEditValues(values) } : user));
       message.success('用户已更新');
-      await fetchData();
+      editor.markUpdated(record.id);
+      void fetchData(false);
       return true;
     } catch {
       message.error('更新用户失败');
@@ -297,8 +334,7 @@ export default function UserManagement({ active }: { active: boolean }) {
       }
       message.success(`已导入 ${success} 个用户`);
       setImportOpen(false);
-      setImportFiles([]);
-      await fetchData();
+      await fetchData(false);
     } catch {
       message.error('导入用户失败');
     } finally {
@@ -315,9 +351,7 @@ export default function UserManagement({ active }: { active: boolean }) {
     const start = (currentPage - 1) * userPageSize;
     return filteredUsers.slice(start, start + userPageSize);
   }, [currentPage, filteredUsers, userPageSize]);
-  const selectableUsers = detailMode === 'view' ? pagedUsers : users;
-  const selectedUser = selectableUsers.find((user) => user.id === selectedUserId) ?? pagedUsers[0] ?? null;
-  const previewMode = selectedUser?.id === selectedUserId ? detailMode : 'view';
+  const selectedUser = editTarget ?? pagedUsers.find((user) => user.id === selectedUserId) ?? pagedUsers[0] ?? null;
 
   const selectUser = (userId: number) => {
     if (detailMode === 'saving') return;
@@ -325,21 +359,11 @@ export default function UserManagement({ active }: { active: boolean }) {
       setSelectedUserId(userId);
       return;
     }
-    if (previewMode === 'edit') {
-      Modal.confirm({
-        title: '放弃未保存的修改？',
-        content: '切换用户后，本次编辑的内容将不会保存。',
-        okText: '放弃修改',
-        cancelText: '继续编辑',
-        onOk: () => {
-          setDetailMode('view');
-          setSelectedUserId(userId);
-        },
-      });
-      return;
-    }
-    setDetailMode('view');
-    setSelectedUserId(userId);
+    editor.requestDiscard(() => {
+      setEditTarget(null);
+      setDetailMode('view');
+      setSelectedUserId(userId);
+    }, '切换用户后，本次填写的内容将丢失。');
   };
 
   return (
@@ -351,6 +375,7 @@ export default function UserManagement({ active }: { active: boolean }) {
           placeholder="搜索姓名、账号、邮箱、手机号、角色或组织"
           allowClear
           value={query}
+          disabled={editing}
           onChange={(event) => {
             setQuery(event.target.value);
             setUserPage(1);
@@ -358,9 +383,9 @@ export default function UserManagement({ active }: { active: boolean }) {
           }}
         />
         <Space>
-          <Button aria-label="刷新用户列表" title="刷新用户列表" icon={<ReloadOutlined />} loading={loading} onClick={() => void fetchData()} />
-          <Button icon={<UploadOutlined />} onClick={() => setImportOpen(true)}>导入</Button>
-          <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>新建用户</Button>
+          <RefreshButton aria-label="刷新用户列表" iconOnly busy={loading} disabled={editing} onRefresh={() => fetchData()} />
+          <Button icon={<UploadOutlined />} disabled={editing} onClick={() => { editor.capture({}); setImportOpen(true); }}>导入</Button>
+          <Button type="primary" icon={<PlusOutlined />} disabled={editing} onClick={openCreate}>新建用户</Button>
         </Space>
       </div>
 
@@ -371,8 +396,9 @@ export default function UserManagement({ active }: { active: boolean }) {
           columns={showExtraColumns ? userColumns : compactUserColumns}
           records={pagedUsers}
           selectedId={selectedUser?.id}
+          updatedId={editor.updatedId}
           loading={loading}
-          emptyText={query.trim() ? '未找到匹配的用户' : '暂无用户'}
+          emptyText={listFailed ? '读取用户列表失败，请刷新重试' : query.trim() ? '未找到匹配的用户' : '暂无用户'}
           panelRef={listPanel}
           scrollRef={listScroll}
           onSelect={selectUser}
@@ -386,11 +412,13 @@ export default function UserManagement({ active }: { active: boolean }) {
                 size="small"
                 showSizeChanger
                 pageSizeOptions={[20, 50, 100, 200]}
-                onChange={(page, pageSize) => {
+                onChange={(page, pageSize) => editor.requestDiscard(() => {
+                  setEditTarget(null);
+                  setDetailMode('view');
                   setUserPage(page);
                   setUserPageSize(pageSize);
                   listScroll.current?.scrollTo({ top: 0 });
-                }}
+                })}
               />
             </>
           )}
@@ -399,9 +427,14 @@ export default function UserManagement({ active }: { active: boolean }) {
         <UserPreviewPanel
           key={selectedUser?.id}
           user={selectedUser}
-          mode={previewMode}
+          mode={detailMode}
+          editor={editor}
           onModeChange={(mode) => {
-            if (mode === 'edit' && selectedUser) setSelectedUserId(selectedUser.id);
+            if (mode === 'edit' && selectedUser) {
+              setSelectedUserId(selectedUser.id);
+              setEditTarget(selectedUser);
+            }
+            if (mode === 'view') setEditTarget(null);
             setDetailMode(mode);
           }}
           onSave={saveUserInline}
@@ -409,10 +442,13 @@ export default function UserManagement({ active }: { active: boolean }) {
         />
       </div>
 
-      <Modal title="新建用户" open={active && createOpen} onOk={submitCreateUser} onCancel={() => setCreateOpen(false)} destroyOnClose>
-        <Form form={form} layout="vertical">
+      {editor.discardDialog}
+      <Modal title="新建用户" open={active && createOpen} onOk={() => form.submit()} onCancel={editor.requestClose}
+        confirmLoading={creating} keyboard={!creating && !editor.confirming} destroyOnHidden>
+        <Form form={form} layout="vertical" initialValues={createDefaults} clearOnDestroy disabled={creating}
+          onFinish={submitCreateUser} onValuesChange={(_, values) => editor.track(values)}>
           <Form.Item label="账号" name="username" rules={[{ required: true }]}>
-            <Input placeholder="login_name" />
+            <Input autoFocus placeholder="login_name" />
           </Form.Item>
           <Form.Item label="姓名" name="display_name"><Input /></Form.Item>
           <Form.Item label="邮箱" name="email"><Input /></Form.Item>
@@ -431,12 +467,18 @@ export default function UserManagement({ active }: { active: boolean }) {
         </Form>
       </Modal>
 
-      <Modal title="导入用户" open={active && importOpen} onOk={importUsers} onCancel={() => setImportOpen(false)} confirmLoading={importing} okText="开始导入" destroyOnClose>
+      <Modal title="导入用户" open={active && importOpen} onOk={importUsers} onCancel={editor.requestClose}
+        afterClose={() => setImportFiles([])} keyboard={!importing && !editor.confirming}
+        confirmLoading={importing} okText="开始导入" destroyOnHidden>
         <Space direction="vertical" style={{ width: '100%' }} size={12}>
           <Typography.Text type="secondary">
             支持 CSV 文件，表头：{csvHeaders}。角色和组织按名称匹配，多个值用英文分号分隔。
           </Typography.Text>
-          <Upload.Dragger accept=".csv,text/csv" beforeUpload={() => false} fileList={importFiles} maxCount={1} onChange={({ fileList }) => setImportFiles(fileList)}>
+          <Upload.Dragger accept=".csv,text/csv" beforeUpload={() => false} fileList={importFiles} maxCount={1} disabled={importing}
+            onChange={({ fileList }) => {
+              setImportFiles(fileList);
+              editor.track({ file: fileList[0]?.uid });
+            }}>
             <p className="ant-upload-drag-icon"><UploadOutlined /></p>
             <p className="ant-upload-text">点击或拖拽 CSV 到这里</p>
           </Upload.Dragger>
@@ -451,12 +493,14 @@ export default function UserManagement({ active }: { active: boolean }) {
 function UserPreviewPanel({
   user,
   mode,
+  editor,
   onModeChange,
   onSave,
   onDelete,
 }: {
   user: UserItem | null;
   mode: UserDetailMode;
+  editor: ReturnType<typeof useIdentityEditor>;
   onModeChange: (mode: UserDetailMode) => void;
   onSave: (record: UserItem, values: UserEditValues) => Promise<boolean>;
   onDelete: (record: UserItem) => Promise<void>;
@@ -470,6 +514,7 @@ function UserPreviewPanel({
   const [inlineForm] = Form.useForm<UserEditValues>();
 
   const userId = user?.id;
+  const panel = useInspectorFocus(userId, editing);
   const loadSessions = useCallback(async () => {
     if (userId === undefined) return;
     setSessionsLoading(true);
@@ -484,8 +529,8 @@ function UserPreviewPanel({
     }
   }, [userId]);
 
-  useEffect(() => {
-    if (activeTab === 'sessions') loadSessions();
+  useRequestEffect(() => {
+    if (activeTab === 'sessions') void loadSessions();
   }, [activeTab, loadSessions]);
 
   if (!user) {
@@ -498,6 +543,10 @@ function UserPreviewPanel({
 
   const saveEdit = async () => {
     if (!editing || saving) return;
+    if (!editor.dirty) {
+      onModeChange('view');
+      return;
+    }
     onModeChange('saving');
     try {
       const values = await inlineForm.validateFields();
@@ -510,7 +559,9 @@ function UserPreviewPanel({
 
   const startEdit = () => {
     if (!canEdit) return;
-    inlineForm.setFieldsValue(getUserEditValues(user));
+    const values = getUserEditValues(user);
+    editor.capture(values);
+    inlineForm.setFieldsValue(values);
     if (activeTab === 'sessions') setActiveTab('overview');
     onModeChange('edit');
   };
@@ -539,9 +590,9 @@ function UserPreviewPanel({
             {editing ? (
               <>
                 <IdentityInspectorValues items={[{ label: '账号', value: user.username }]} />
-                <Form.Item label="姓名" name="display_name"><Input /></Form.Item>
-                <Form.Item label="邮箱" name="email"><Input /></Form.Item>
-                <Form.Item label="手机号" name="phone"><Input type="tel" maxLength={phoneMaxLength} /></Form.Item>
+                <Form.Item className={editor.fieldClass('display_name')} label="姓名" name="display_name"><Input data-edit-entry /></Form.Item>
+                <Form.Item className={editor.fieldClass('email')} label="邮箱" name="email"><Input /></Form.Item>
+                <Form.Item className={editor.fieldClass('phone')} label="手机号" name="phone"><Input type="tel" maxLength={phoneMaxLength} /></Form.Item>
               </>
             ) : (
               <IdentityInspectorValues items={[
@@ -584,8 +635,8 @@ function UserPreviewPanel({
           <PropertyGroup title="账号状态">
             {editing ? (
               <>
-                <Form.Item label="启用" name="is_active" valuePropName="checked"><Switch /></Form.Item>
-                <Form.Item label="超级管理员" name="is_admin" valuePropName="checked"><Switch /></Form.Item>
+                <Form.Item className={editor.fieldClass('is_active')} label="启用" name="is_active" valuePropName="checked"><Switch data-edit-entry /></Form.Item>
+                <Form.Item className={editor.fieldClass('is_admin')} label="超级管理员" name="is_admin" valuePropName="checked"><Switch /></Form.Item>
               </>
             ) : (
               <IdentityInspectorValues items={[
@@ -666,7 +717,7 @@ function UserPreviewPanel({
   ];
 
   return (
-    <aside className="user-preview-panel identity-preview property-inspector" aria-label="用户详情" aria-busy={saving}>
+    <aside ref={panel} className="user-preview-panel identity-preview property-inspector" aria-label="用户详情" aria-busy={saving} data-editing={editing || undefined}>
       <PropertyInspectorHeader
         className="property-inspector-header-compact"
         title={user.display_name || user.username}
@@ -679,19 +730,26 @@ function UserPreviewPanel({
         actions={!canEdit ? undefined : editing ? (
           <>
             <Button size="small" type="primary" icon={<SaveOutlined />} loading={saving} onClick={saveEdit}>保存</Button>
-            <Button size="small" icon={<CloseOutlined />} disabled={saving} onClick={() => onModeChange('view')}>取消</Button>
+            <Button size="small" icon={<CloseOutlined />} disabled={saving} onClick={editor.requestClose}>取消</Button>
           </>
         ) : (
           <>
-            <Button size="small" icon={<EditOutlined />} onClick={startEdit}>编辑</Button>
+            <Button size="small" icon={<EditOutlined />} data-edit-trigger onClick={startEdit}>编辑</Button>
             <Popconfirm title="确定删除该用户？" onConfirm={() => onDelete(user)}>
               <Button size="small" danger icon={<DeleteOutlined />}>删除</Button>
             </Popconfirm>
           </>
         )}
       />
-      <Form name="user-properties" form={inlineForm} layout="horizontal" colon={false} size="small" component={false} disabled={saving}>
-        <InspectorTabs className="identity-preview-tabs" aria-label="用户详情分类" animated={false} activeKey={activeTab} onChange={setActiveTab} items={tabs} />
+      <Form name="user-properties" form={inlineForm} layout="horizontal" colon={false} size="small" component={false} disabled={saving}
+        onValuesChange={(_, values) => editor.track(getUserEditValues(values))}>
+        <InspectorTabs className="identity-preview-tabs" aria-label="用户详情分类" animated={false} activeKey={activeTab}
+          onChange={next => {
+            if (saving) return;
+            // Details and security edit the same form. Only sessions leaves that editor.
+            if (!editing || next !== 'sessions') { setActiveTab(next); return; }
+            editor.requestDiscard(() => { onModeChange('view'); setActiveTab(next); });
+          }} items={tabs} />
       </Form>
     </aside>
   );

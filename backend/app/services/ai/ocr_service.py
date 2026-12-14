@@ -9,13 +9,11 @@ from __future__ import annotations
 import base64
 import io
 import mimetypes
-import re
-import uuid
 from pathlib import Path
 from typing import Any
 
 
-from app.config import settings
+from app.services import asset_storage
 from app.core.logging import get_logger
 from .settings import settings_snapshot, settings_to_provider_config
 
@@ -41,20 +39,9 @@ def source_type_for_file(file_name: str) -> str:
     return "unknown"
 
 
-def safe_asset_name(file_name: str) -> str:
-    suffix = Path(file_name).suffix.lower()
-    stem = re.sub(r"[^A-Za-z0-9._-]+", "-", Path(file_name).stem).strip("-") or "asset"
-    return f"{stem}-{uuid.uuid4().hex[:12]}{suffix}"
-
-
-def save_original_asset(file_name: str, content: bytes) -> str:
-    storage_dir = Path(settings.KNOWLEDGE_STORAGE_DIR)
-    if not storage_dir.is_absolute():
-        storage_dir = Path.cwd() / storage_dir
-    storage_dir.mkdir(parents=True, exist_ok=True)
-    path = storage_dir / safe_asset_name(file_name)
-    path.write_bytes(content)
-    return str(path)
+def save_original_asset(file_name: str, content: bytes, *, tenant_id: int) -> str:
+    """The original file name is display metadata only, never a storage key."""
+    return asset_storage.save_knowledge(tenant_id, content)
 
 
 def ocr_markdown_from_blocks(file_name: str, blocks: list[dict[str, Any]]) -> str:

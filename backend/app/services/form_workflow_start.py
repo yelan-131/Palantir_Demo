@@ -7,6 +7,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.principal import current_user_id
+from app.services.workflow_sources import record_under_approval, source_values
 
 
 def _workflow_instance_title(form, record_payload: dict, binding_config: Optional[dict]) -> str:
@@ -105,6 +106,13 @@ async def _start_form_workflows(
             "resource_id": record_payload.get("id"),
             "variables": variables,
         }
+        if record_payload.get("row_version") is not None:
+            # Keep system metadata out of form_data, where names belong to the form.
+            state.update(
+                source_row_version=record_payload["row_version"],
+                source_schema_version=record_payload["schema_version"],
+                source_detail_row_ids=record_payload["detail_row_ids"],
+            )
         if config.get('nodes') and not config.get('steps'):
             state['execution_node_ids'] = [step['node_id'] for step in steps]
         _set_current_assignees(state, approver_ids, approval_groups=approval_groups)
@@ -122,6 +130,7 @@ async def _start_form_workflows(
             current_step = steps[-1]
         instance = WorkflowInstance(
             tenant_id=tenant_id,
+            **await source_values(db, form.id, record_payload.get("id")),
             workflow_id=workflow_def.id,
             workflow_version=int(workflow_def.version or 1),
             title=title,
@@ -155,23 +164,5 @@ async def _start_form_workflows(
 
 async def _protect_pending_form_record(db, tenant_id, form_id, record_id):
     """Keep submitted source content stable while managed approval is pending."""
-    from app.models.relational import WorkflowInstance, WorkflowDef, WorkflowDefVersion
-    rows = (await db.execute(select(WorkflowInstance, WorkflowDef)
-        .join(WorkflowDef, WorkflowDef.id == WorkflowInstance.workflow_id)
-        .where(WorkflowInstance.tenant_id == tenant_id, WorkflowDef.tenant_id == tenant_id,
-               WorkflowInstance.status.in_(["pending", "in_progress"])))).all()
-    for instance, definition in rows:
-        snapshot = await db.scalar(select(WorkflowDefVersion).where(
-            WorkflowDefVersion.tenant_id == tenant_id, WorkflowDefVersion.workflow_id == definition.id,
-            WorkflowDefVersion.version == instance.workflow_version)) if instance.workflow_version else None
-        raw_config = snapshot.config if snapshot else definition.config
-        try:
-            config = json.loads(raw_config or "{}") if isinstance(raw_config, str) else raw_config or {}
-            state = json.loads(instance.workflow_state or "{}") if isinstance(instance.workflow_state, str) else instance.workflow_state or {}
-        except (ValueError, TypeError):
-            continue
-        variables = state.get("variables") or {}
-        if (config.get("domainCode") == f"form-approval:{form_id}"
-                and str(variables.get("form_id")) == str(form_id)
-                and str(variables.get("record_id")) == str(record_id)):
-            raise HTTPException(409, "记录正在审批中，不能修改或删除，请先完成审批")
+    if await record_under_approval(db, tenant_id, form_id, record_id):
+        raise HTTPException(409, "记录正在审批中，不能修改或删除，请先完成审批")

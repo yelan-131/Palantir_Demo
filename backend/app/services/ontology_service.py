@@ -27,6 +27,7 @@ from app.models.relational import (
     OntologyVersion,
 )
 from app.services import field_uniqueness
+from app.services.ontology_interfaces import interface_for
 
 
 class OntologySimilarityFeature(BaseModel):
@@ -134,7 +135,15 @@ def source_binding(source: OntologyObjectSource) -> dict[str, Any]:
 
 
 def record_bindings(obj: OntologyObject) -> list[dict[str, Any]]:
-    return [{"id": source.id, **source_binding(source)} for source in obj.sources]
+    supplements = (obj.metadata_json or {}).get("supplement_sources", {})
+    bindings = []
+    for source in obj.sources:
+        binding = {"id": source.id, **source_binding(source)}
+        if supplements.get(str(source.id)) == source.form_id:
+            binding["mode"] = "supplement"
+        bindings.append(binding)
+    # The legacy single-source response must never point at a supplemental table.
+    return sorted(bindings, key=lambda item: item.get("mode") == "supplement")
 
 
 def record_link(rel: OntologyRelation) -> dict[str, str] | None:
@@ -166,7 +175,7 @@ def object_payload(obj: OntologyObject, *, include_runtime_config: bool = False)
         "version": obj.version,
         "confidence": obj.confidence,
         "review_status": obj.review_status,
-        "record_bound": bool(bindings),
+        "record_bound": any(binding.get("mode") != "supplement" for binding in bindings),
         "fields": [
             {
                 "id": field.id,
@@ -185,8 +194,13 @@ def object_payload(obj: OntologyObject, *, include_runtime_config: bool = False)
             for field in sorted(obj.fields, key=lambda item: item.id)
         ],
     }
+    interface = interface_for(obj)
+    payload["business_role"] = interface["role"]
+    if interface["sets"]:
+        payload["object_sets"] = interface["sets"]
     if include_runtime_config:
-        payload["record_binding"] = {key: value for key, value in bindings[0].items() if key != "id"} if bindings else None
+        payload["business_interface"] = interface
+        payload["record_binding"] = {key: value for key, value in bindings[0].items() if key != "id"} if payload["record_bound"] else None
         payload["record_sources"] = bindings
     if isinstance(similarity_features, list):
         payload["similarity_features"] = _similarity_features_payload(obj, similarity_features)
@@ -211,6 +225,7 @@ def relation_payload(rel: OntologyRelation, *, include_runtime_config: bool = Fa
         "review_status": rel.review_status,
         "source_ref": rel.source_ref,
         "record_linked": bool(link),
+        "cardinality": (rel.metadata_json or {}).get("cardinality", "many_to_many"),
     }
     if include_runtime_config:
         payload["record_link"] = link
@@ -563,6 +578,7 @@ async def approve_candidate(
     await field_uniqueness.lock(db, tenant_id)
     candidate = await db.scalar(select(OntologyCandidate).where(
         OntologyCandidate.id == candidate_id, OntologyCandidate.tenant_id == tenant_id,
+        OntologyCandidate.candidate_type != "record_link",
     ).with_for_update())
     if not candidate:
         raise ValueError("Ontology candidate not found")
@@ -621,6 +637,7 @@ async def reject_candidate(
     await field_uniqueness.lock(db, tenant_id)
     candidate = await db.scalar(select(OntologyCandidate).where(
         OntologyCandidate.id == candidate_id, OntologyCandidate.tenant_id == tenant_id,
+        OntologyCandidate.candidate_type != "record_link",
     ).with_for_update())
     if not candidate:
         raise ValueError("Ontology candidate not found")
@@ -713,7 +730,7 @@ def visible_version_snapshot(snapshot: dict, user: dict) -> dict:
         return snapshot
     return {
         **snapshot,
-        "objects": [{key: value for key, value in item.items() if key not in {"record_binding", "record_sources"}}
+        "objects": [{key: value for key, value in item.items() if key not in {"record_binding", "record_sources", "business_interface"}}
                     for item in snapshot.get("objects", [])],
         "relations": [{key: value for key, value in item.items() if key not in {"record_link", "source_model_match"}}
                       for item in snapshot.get("relations", [])],

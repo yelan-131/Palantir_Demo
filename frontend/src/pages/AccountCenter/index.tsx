@@ -1,3 +1,7 @@
+import ShortFormDrawer from '@/components/ShortFormDrawer';
+import { useEditorExit } from '@/hooks/useEditorExit';
+import { useListMemory } from '@/hooks/useListMemory';
+import { useFormChanges } from '@/hooks/useDiscardChanges';
 import EffectiveHarnessPreview from './EffectiveHarnessPreview';
 import AccountSecurity from './AccountSecurity';
 import { SkillDetails, ToolDetails, registryRisks } from './RegistryDetails';
@@ -6,7 +10,8 @@ import useAISettingsNotification from './useAISettingsNotification';
 import SettingsTabs from '@/components/SettingsTabs';
 import { useSearchParams } from 'react-router-dom';
 import { ServiceCatalogPanel, PurposeModelsPanel, NativeCompactionPanel, type TestTarget } from './AIConfigurationPanels';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useRequestEffect } from '@/hooks/useRequestEffect';
 import {
   ApiOutlined,
   AppstoreOutlined,
@@ -32,6 +37,8 @@ import {
   Drawer,
   Empty,
   Form,
+  type FormInstance,
+  type FormProps,
   Input,
   Modal,
   Progress,
@@ -410,13 +417,30 @@ export function AIPlatformPanelV2() {
   return <AISettingsPanel key={`${user?.tenant_id}:${user?.id}:${canManageGlobalSettings}`} canManageGlobalSettings={canManageGlobalSettings} />;
 }
 
+// Own one Ant form per edit session. Ant refreshes callback refs on every render,
+// so using a ref callback to initialize the form would reset edits as users type.
+function RegistryForm({ controller, capture, track, ...props }: Pick<FormProps, 'disabled' | 'onFinish' | 'initialValues' | 'onValuesChange'> & {
+  children: React.ReactNode;
+  controller: React.Ref<FormInstance>;
+  capture: (values: object) => void;
+  track: (values: object) => void;
+}) {
+  const [form] = Form.useForm();
+  useLayoutEffect(() => capture(form.getFieldsValue(true)), [form, capture]);
+  return <Form {...props} ref={controller} form={form} layout="vertical" scrollToFirstError={{ focus: true, block: 'nearest' }}
+    onValuesChange={(changed, values) => {
+      props.onValuesChange?.(changed, values);
+      track(form.getFieldsValue(true));
+    }} />;
+}
+
 function AISettingsPanel({ canManageGlobalSettings }: { canManageGlobalSettings: boolean }) {
   const { notify, contextHolder: aiNoticeHolder } = useAISettingsNotification();
   const [form] = Form.useForm();
   const [permissionRuleForm] = Form.useForm();
   const [validationRuleForm] = Form.useForm();
-  const [skillForm] = Form.useForm();
-  const [toolForm] = Form.useForm();
+  const skillForm = useRef<FormInstance>(null);
+  const toolForm = useRef<FormInstance>(null);
   const [permissionRuleEditor, setPermissionRuleEditor] = useState<{ open: boolean; index: number | null }>({ open: false, index: null });
   const [validationRuleEditor, setValidationRuleEditor] = useState<{ open: boolean; index: number | null }>({ open: false, index: null });
   const [skillEditor, setSkillEditor] = useState<{ open: boolean; index: number | null; readOnly?: boolean; imported?: SkillMarkdown }>({ open: false, index: null });
@@ -534,7 +558,7 @@ function AISettingsPanel({ canManageGlobalSettings }: { canManageGlobalSettings:
     },
   }), []);
 
-  useEffect(() => {
+  useRequestEffect(() => {
     let cancelled = false;
 
     const loadBackendSettings = async () => {
@@ -745,18 +769,27 @@ function AISettingsPanel({ canManageGlobalSettings }: { canManageGlobalSettings:
     }
   };
   const selectedSkill = skillEditor.index === null ? undefined : registrySkills[skillEditor.index];
-  const initializeSkillForm = useCallback((instance: typeof skillForm | null) => {
-    if (instance && skillEditor.imported) {
-      instance.setFieldsValue({
-        ...skillEditor.imported, enabled: false, risk_level: 'medium', allowed_tools: [], default_tool: null,
-      });
-    } else if (instance && selectedSkill) {
-      instance.setFieldsValue(selectedSkill);
-    }
-  }, [selectedSkill, skillEditor.imported]);
-
-  const saveSkill = async () => {
-    const { instructions, version_bump, ...values } = await skillForm.validateFields();
+  const { dirty: skillDirty, capture: captureSkill, track: trackSkill } = useFormChanges();
+  const { dirty: toolDirty, capture: captureTool, track: trackTool } = useFormChanges();
+  const permissionRuleChanges = useFormChanges();
+  const validationRuleChanges = useFormChanges();
+  const closeRegistry = () => {
+    if (permissionRuleEditor.open) setPermissionRuleEditor({ open: false, index: null });
+    if (validationRuleEditor.open) setValidationRuleEditor({ open: false, index: null });
+    if (skillEditor.open) setSkillEditor({ open: false, index: null });
+    if (toolEditor.open) setToolEditor({ open: false, index: null });
+  };
+  // Only one editor can be open. Share the navigation blocker across dialogs and drawers.
+  const registryGuard = useEditorExit({
+    open: permissionRuleEditor.open || validationRuleEditor.open ||
+      (skillEditor.open && !skillEditor.readOnly) || (toolEditor.open && !toolEditor.readOnly),
+    dirty: permissionRuleEditor.open ? permissionRuleChanges.dirty : validationRuleEditor.open ? validationRuleChanges.dirty :
+      skillEditor.open ? skillDirty : toolDirty, busy: registrySaving,
+    changesRecord: search => new URLSearchParams(search).get('tab') !== requestedSection,
+    onDiscard: closeRegistry, onLeave: closeRegistry,
+  });
+  const saveSkill: FormProps['onFinish'] = async ({ instructions, version_bump, ...values }) => {
+    if (registrySaving || registryGuard.confirming || !skillForm.current) return;
     const next = [...registrySkills];
     const item = {
       ...(selectedSkill ? {} : { capability_level: 'assisted', confirmation_policy: 'confirm_token' }),
@@ -775,17 +808,9 @@ function AISettingsPanel({ canManageGlobalSettings }: { canManageGlobalSettings:
   const selectedTool = toolEditor.index === null ? undefined : registryTools[toolEditor.index];
   const isCanvasTool = Boolean(selectedTool?.handler_key?.startsWith('ui.component_page.'));
   const hasPlatformInputSchema = isCanvasTool || /^(pages|applications|menus)\./.test(selectedTool?.handler_key || '');
-  const initializeToolForm = useCallback((instance: typeof toolForm | null) => {
-    if (instance && selectedTool) instance.setFieldsValue({
-      ...selectedTool,
-      enabled: selectedTool.enabled !== false,
-      input_schema_json: JSON.stringify(selectedTool.input_schema ?? {}, null, 2),
-      output_schema_json: JSON.stringify(selectedTool.output_schema ?? {}, null, 2),
-    });
-  }, [selectedTool]);
 
-  const saveTool = async () => {
-    const values = await toolForm.validateFields();
+  const saveTool: FormProps['onFinish'] = async (values) => {
+    if (registrySaving || registryGuard.confirming || !toolForm.current) return;
     let inputSchema: Record<string, unknown>;
     let outputSchema: Record<string, unknown>;
     try {
@@ -813,12 +838,13 @@ function AISettingsPanel({ canManageGlobalSettings }: { canManageGlobalSettings:
   };
 
   const openPermissionRuleEditor = (index: number | null) => {
+    permissionRuleForm.resetFields();
     permissionRuleForm.setFieldsValue(index === null ? { action: 'ask', tool: '*', riskThreshold: 'high' } : permissionRules[index]);
+    permissionRuleChanges.capture(permissionRuleForm.getFieldsValue(true));
     setPermissionRuleEditor({ open: true, index });
   };
 
-  const savePermissionRule = async () => {
-    const values = await permissionRuleForm.validateFields();
+  const savePermissionRule = (values: Record<string, unknown>) => {
     const next = [...permissionRules];
     if (permissionRuleEditor.index === null) next.push(values);
     else next[permissionRuleEditor.index] = values;
@@ -827,12 +853,13 @@ function AISettingsPanel({ canManageGlobalSettings }: { canManageGlobalSettings:
   };
 
   const openValidationRuleEditor = (index: number | null) => {
+    validationRuleForm.resetFields();
     validationRuleForm.setFieldsValue(index === null ? { phase: 'pre_tool', tool: '*', severity: 'warning', ruleType: 'field_required' } : validationRules[index]);
+    validationRuleChanges.capture(validationRuleForm.getFieldsValue(true));
     setValidationRuleEditor({ open: true, index });
   };
 
-  const saveValidationRule = async () => {
-    const values = await validationRuleForm.validateFields();
+  const saveValidationRule = (values: Record<string, unknown>) => {
     const next = [...validationRules];
     if (validationRuleEditor.index === null) next.push(values);
     else next[validationRuleEditor.index] = values;
@@ -1278,14 +1305,15 @@ function AISettingsPanel({ canManageGlobalSettings }: { canManageGlobalSettings:
       <Form form={form} layout="vertical" initialValues={{ ...defaultSettings, ...savedSettings }} className="ai-platform-form" onValuesChange={onDraftChange}>
         <AISettingsWorkspace canManageGlobalSettings={canManageGlobalSettings} registryLoaded={registryLoaded} effectivePreview={<EffectiveHarnessPreview onError={description => notify('error', '参数预览失败', description)} values={watchedSettings} onPreview={async () => (await previewAISettings(await collectSettings())).data} />} sections={settingsSections} active={activeSettingsSection} onSelect={setActiveSettingsSection} loaded={loaded} saving={saving} testing={testing} loadError={loadError} sdkVersion={runtimeStatus.sdkVersion} connectionResult={connectionResult} saveActions={activeSettingsSection !== 'agent-registry' || dirty ? saveActions : null} />
       </Form>
-      <Modal
+      {registryGuard.discardDialog}
+      <ShortFormDrawer
         title={permissionRuleEditor.index === null ? '添加工具权限规则' : '编辑工具权限规则'}
-        open={permissionRuleEditor.open}
-        onOk={savePermissionRule}
-        onCancel={() => setPermissionRuleEditor({ open: false, index: null })}
-        destroyOnHidden
+        guardNavigation={false} open={permissionRuleEditor.open}
+        onSubmit={() => permissionRuleForm.submit()} dirty={false} submitText="应用"
+        onClose={registryGuard.requestClose}
       >
-        <Form form={permissionRuleForm} layout="vertical">
+        <Form form={permissionRuleForm} layout="vertical" onFinish={savePermissionRule}
+          onValuesChange={() => permissionRuleChanges.track(permissionRuleForm.getFieldsValue(true))}>
           <Form.Item name="action" label="处理策略" rules={[{ required: true }]}>
             <Select options={[{ label: '允许', value: 'allow' }, { label: '请求确认', value: 'ask' }, { label: '禁止', value: 'deny' }]} />
           </Form.Item>
@@ -1302,15 +1330,15 @@ function AISettingsPanel({ canManageGlobalSettings }: { canManageGlobalSettings:
             <Input />
           </Form.Item>
         </Form>
-      </Modal>
-      <Modal
+      </ShortFormDrawer>
+      <ShortFormDrawer
         title={validationRuleEditor.index === null ? '添加校验规则' : '编辑校验规则'}
-        open={validationRuleEditor.open}
-        onOk={saveValidationRule}
-        onCancel={() => setValidationRuleEditor({ open: false, index: null })}
-        destroyOnHidden
+        guardNavigation={false} open={validationRuleEditor.open}
+        onSubmit={() => validationRuleForm.submit()} dirty={false} submitText="应用"
+        onClose={registryGuard.requestClose}
       >
-        <Form form={validationRuleForm} layout="vertical">
+        <Form form={validationRuleForm} layout="vertical" onFinish={saveValidationRule}
+          onValuesChange={() => validationRuleChanges.track(validationRuleForm.getFieldsValue(true))}>
           <Form.Item name="phase" label="校验阶段" rules={[{ required: true }]}>
             <Select options={validationPhaseOptions} />
           </Form.Item>
@@ -1333,7 +1361,7 @@ function AISettingsPanel({ canManageGlobalSettings }: { canManageGlobalSettings:
             <Input />
           </Form.Item>
         </Form>
-      </Modal>
+      </ShortFormDrawer>
       <Modal
         title={skillEditor.readOnly && selectedSkill ? (
           <div className="ai-registry-detail-title">
@@ -1344,9 +1372,12 @@ function AISettingsPanel({ canManageGlobalSettings }: { canManageGlobalSettings:
           </div>
         ) : skillEditor.imported ? '导入技能' : skillEditor.index === null ? '添加技能' : '编辑技能'}
         open={skillEditor.open}
-        onOk={saveSkill}
+        onOk={() => skillForm.current?.submit()}
         confirmLoading={registrySaving}
-        onCancel={() => setSkillEditor({ open: false, index: null })}
+        keyboard={!registrySaving && !registryGuard.confirming}
+        maskClosable={!registrySaving && !registryGuard.confirming}
+        cancelButtonProps={{ disabled: registrySaving }}
+        onCancel={registryGuard.requestClose}
         destroyOnHidden
         width={800}
         centered
@@ -1363,14 +1394,14 @@ function AISettingsPanel({ canManageGlobalSettings }: { canManageGlobalSettings:
           <SkillDetails key={selectedSkill.name} skill={selectedSkill} tools={toolsByName}
             capabilities={aiCapabilityOptions} domains={aiDomainOptions} recordInfo={registryRecordInfo(selectedSkill)} />
         ) : (
-          <Form ref={initializeSkillForm} form={skillForm} layout="vertical" clearOnDestroy
+          <RegistryForm controller={skillForm} capture={captureSkill} track={trackSkill} disabled={registrySaving} onFinish={saveSkill}
             initialValues={selectedSkill ?? {
-              enabled: false, description: '', risk_level: 'medium', allowed_tools: [], default_tool: null,
-              ...skillEditor.imported,
+              description: '', ...skillEditor.imported,
+              enabled: false, risk_level: 'medium', allowed_tools: [], default_tool: null,
             }}
             onValuesChange={({ allowed_tools }, values) => {
               if (allowed_tools && values.default_tool && !allowed_tools.includes(values.default_tool)) {
-                skillForm.setFieldValue('default_tool', null);
+                skillForm.current?.setFieldValue('default_tool', null);
               }
             }}
           >
@@ -1467,7 +1498,7 @@ function AISettingsPanel({ canManageGlobalSettings }: { canManageGlobalSettings:
                 {selectedSkill && registryRecordInfo(selectedSkill)}
               </details>
             </div>
-          </Form>
+          </RegistryForm>
         ))}
       </Modal>
       <Modal
@@ -1480,9 +1511,12 @@ function AISettingsPanel({ canManageGlobalSettings }: { canManageGlobalSettings:
           </div>
         ) : toolEditor.index === null ? '添加工具' : '编辑工具'}
         open={toolEditor.open}
-        onOk={saveTool}
+        onOk={() => toolForm.current?.submit()}
         confirmLoading={registrySaving}
-        onCancel={() => setToolEditor({ open: false, index: null })}
+        keyboard={!registrySaving && !registryGuard.confirming}
+        maskClosable={!registrySaving && !registryGuard.confirming}
+        cancelButtonProps={{ disabled: registrySaving }}
+        onCancel={registryGuard.requestClose}
         destroyOnHidden
         width={760}
         centered
@@ -1499,7 +1533,8 @@ function AISettingsPanel({ canManageGlobalSettings }: { canManageGlobalSettings:
           <ToolDetails key={selectedTool.name} tool={selectedTool}
             capabilities={aiCapabilityOptions} recordInfo={registryRecordInfo(selectedTool)} />
         ) : (
-          <Form ref={initializeToolForm} form={toolForm} layout="vertical" clearOnDestroy initialValues={{
+          <RegistryForm controller={toolForm} capture={captureTool} track={trackTool} disabled={registrySaving} onFinish={saveTool}
+            initialValues={{
             handler_key: 'not_implemented', side_effect: 'read', risk_level: 'low',
             permission_check: 'qa', dry_run_supported: true, audit_required: false,
             ...selectedTool,
@@ -1585,7 +1620,7 @@ function AISettingsPanel({ canManageGlobalSettings }: { canManageGlobalSettings:
               </Form.Item>
             </section>
             {selectedTool && registryRecordInfo(selectedTool)}
-          </Form>
+          </RegistryForm>
         ))}
       </Modal>
     </div>
@@ -2040,16 +2075,43 @@ const emptyAuditFilters = { category: 'all', resource_type: 'all', action: 'all'
 export function AuditPanel() {
   const [logs, setLogs] = useState<AuditLogRecord[]>([]);
   const [usersById, setUsersById] = useState<Record<number, string>>({});
+  const directory = useRef<Promise<Record<number, string>>>();
   const [summary, setSummary] = useState<{ category_counts?: Record<string, number>; risk_counts?: Record<string, number> }>({});
-  const [loading, setLoading] = useState(false);
-  const [loadFailed, setLoadFailed] = useState(false);
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(100);
+  const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState<false | [number, number, typeof emptyAuditFilters]>(false);
+  const [page, setPage] = useListMemory('audit-page', 1);
+  const [pageSize, setPageSize] = useListMemory('audit-size', 100);
   const [total, setTotal] = useState(0);
-  const [filters, setFilters] = useState(emptyAuditFilters);
-  const [appliedFilters, setAppliedFilters] = useState(emptyAuditFilters);
+  const [appliedFilters, setAppliedFilters] = useListMemory('audit-filters', emptyAuditFilters);
+  const [filters, setFilters] = useState(appliedFilters);
+  const [selectedId, setSelectedId] = useListMemory<AuditLogRecord['id'] | null>('audit-selection', null);
+  const auditTable = useRef<HTMLDivElement>(null);
+  const lastQuery = useRef(JSON.stringify([appliedFilters, page, pageSize]));
+  useLayoutEffect(() => {
+    const key = JSON.stringify([appliedFilters, page, pageSize]);
+    if (key === lastQuery.current) return;
+    lastQuery.current = key;
+    const scroller = auditTable.current?.querySelector('.ant-table-body');
+    if (scroller) scroller.scrollTop = 0;
+    setSelectedId(null);
+  }, [appliedFilters, page, pageSize, setSelectedId]);
   const [detail, setDetail] = useState<{ record: AuditLogRecord; open: boolean } | null>(null);
   const requestId = useRef(0);
+  const auditContinuation = useRef<{ filters: string; page: number; cursor: string }>();
+
+  // The directory is independent of log filters and pages. Retry a failed lookup on the next query.
+  const loadDirectory = () => {
+    directory.current ??= adminListUsers().then(({ data }) => {
+      const rows = Array.isArray(data) ? data : data?.data ?? [];
+      return Object.fromEntries(rows.map((item: any) => [
+        item.id, item.display_name || item.username || `用户 ${item.id}`,
+      ]));
+    }).catch(() => {
+      directory.current = undefined;
+      return {};
+    });
+    return directory.current;
+  };
 
   const fetchAuditLogs = async (
     nextPage = page,
@@ -2072,34 +2134,40 @@ export function AuditPanel() {
       if (nextFilters.operation_source !== 'all') params.operation_source = nextFilters.operation_source;
       if (nextFilters.keyword.trim()) params.keyword = nextFilters.keyword.trim();
 
-      const [auditResp, usersResp] = await Promise.all([
-        listAuditLogs(params),
-        adminListUsers().catch(() => null),
+      // Only reuse the current position on a sequential read of the same result set.
+      const filterKey = JSON.stringify([nextFilters, nextPageSize]);
+      const previous = auditContinuation.current;
+      const sequential = previous?.filters === filterKey && nextPage === previous.page + 1;
+      const [auditResp, users] = await Promise.all([
+        sequential
+          ? listAuditLogs({ ...params, cursor: previous.cursor, include_summary: false })
+          : listAuditLogs(params),
+        loadDirectory(),
       ]);
       if (currentRequest !== requestId.current) return;
       const payload = auditResp.data ?? {};
       setAppliedFilters(nextFilters);
       setLogs(payload.data ?? []);
-      setTotal(payload.total ?? 0);
-      setSummary(payload.summary ?? {});
+      auditContinuation.current = payload.next_cursor
+        ? { filters: filterKey, page: payload.page ?? nextPage, cursor: payload.next_cursor }
+        : undefined;
+      if (!sequential || payload.total != null) setTotal(payload.total ?? 0);
+      if (!sequential || payload.summary != null) setSummary(payload.summary ?? {});
       setPage(payload.page ?? nextPage);
       setPageSize(payload.page_size ?? nextPageSize);
 
-      const userRows = Array.isArray(usersResp?.data) ? usersResp.data : usersResp?.data?.data ?? [];
-      setUsersById(Object.fromEntries(userRows.map((item: any) => [
-        item.id,
-        item.display_name || item.username || `用户 ${item.id}`,
-      ])));
+      setUsersById(users);
     } catch {
-      if (currentRequest === requestId.current) setLoadFailed(true);
+      // Retry the request that failed, even if the user typed something else since.
+      if (currentRequest === requestId.current) setLoadFailed([nextPage, nextPageSize, nextFilters]);
     } finally {
       if (currentRequest === requestId.current) setLoading(false);
     }
   };
 
-  useEffect(() => {
-    fetchAuditLogs(1, pageSize);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+  useRequestEffect(() => {
+    void fetchAuditLogs(page, pageSize);
+    return () => { requestId.current += 1; };
   }, []);
 
   const loginCount = summary.category_counts?.auth ?? 0;
@@ -2228,18 +2296,19 @@ export function AuditPanel() {
           </Space>
         </div>
         {loadFailed && <Alert type="error" showIcon message="审计日志加载失败"
-          action={<Button size="small" onClick={() => applyFilters()}>重试</Button>} />}
+          action={<Button size="small" onClick={() => fetchAuditLogs(...loadFailed)}>重试</Button>} />}
 
-        <div className="audit-events">
+        <div className="audit-events" ref={auditTable}>
           <Table
             className="audit-event-table"
+            rowClassName={event => event.id === selectedId ? 'ant-table-row-selected' : ''}
             size="small"
             rowKey="id"
             tableLayout="fixed"
             scroll={{ x: 1000, y: '100%' }}
-            loading={loading}
+            loading={loading && (eventRows.length ? { delay: 150 } : true)}
             dataSource={eventRows}
-            locale={{ emptyText: loadFailed ? '暂时无法显示审计日志' : '没有符合条件的审计事件' }}
+            locale={{ emptyText: loading ? '正在读取审计日志…' : loadFailed ? '暂时无法显示审计日志' : '没有符合条件的审计事件' }}
             pagination={{
               current: page,
               pageSize,
@@ -2305,7 +2374,10 @@ export function AuditPanel() {
                     icon={<RightOutlined />}
                     iconPosition="end"
                     aria-label={`查看${event.title}详情${event.context ? `，${event.context}` : ''}`}
-                    onClick={() => setDetail({ record: event, open: true })}
+                    onClick={() => {
+                      setSelectedId(event.id);
+                      setDetail({ record: event, open: true });
+                    }}
                   >
                     详情
                   </Button>
@@ -2378,7 +2450,7 @@ function AuditBatchDetails({ eventId }: { eventId: number }) {
   const [attempt, setAttempt] = useState(0);
   const pageSize = 20;
 
-  useEffect(() => {
+  useRequestEffect(() => {
     let active = true;
     setLoading(true);
     setError(false);
@@ -2699,6 +2771,17 @@ function describeAuditEvent(record: AuditLogRecord, usersById: Record<number, st
 }
 
 const auditActionLabels: Record<string, string> = {
+    request_policy_change: '请求修改保留策略',
+    request_archive: '请求归档',
+    backup_create: '请求全库备份',
+    backup_verify: '请求校验备份',
+    backup_drill: '请求恢复演练',
+    backup_restore: '请求恢复至隔离库',
+    backup_plan: '调整备份计划与保留策略',
+    backup_replicate: '请求异地复制',
+    backup_fetch: '请求取回异地备份',
+    backup_catalog: '请求读取异地目录',
+    cancel_archive: '请求撤回归档',
     login_success: '登录成功',
     login_failed: '登录失败',
     logout: '退出登录',
@@ -2759,6 +2842,8 @@ function auditResourceLabel(resource?: string) {
   if (resource?.startsWith('material:')) return '料号申请';
   const labels: Record<string, string> = {
     auth: '登录认证',
+    audit_retention: '数据库运维',
+    database_backup: '数据库备份与恢复',
     application: '应用',
     application_binding: '应用绑定',
     platform_menu_node: '菜单节点',

@@ -1,12 +1,18 @@
-import { forwardRef, useEffect, useImperativeHandle, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { useFormChanges } from '@/hooks/useDiscardChanges';
+import { useRequestEffect } from '@/hooks/useRequestEffect';
+import { useConnectionDialog } from './useConnectionDialog';
+import './connection.css';
 import { Alert, Button, Checkbox, Form, Input, InputNumber, Modal, Segmented, Select, Space, Steps, Switch, Tag, Typography, message } from 'antd';
 import { BranchesOutlined, CheckCircleOutlined, DatabaseOutlined, NodeIndexOutlined, RobotOutlined } from '@/components/Icon/ant';
-import { adminListUsers, createDataSource, getDataSource, getReferenceData, testDataSourceConfig, updateDataSource } from '@/services/api';
+import { adminListUsers, createDataSource, getReferenceData, testDataSourceConfig, updateDataSource } from '@/services/api';
 import { useAuthStore } from '@/stores/authStore';
 
-export type ConnectionWizardActions = {
-  create: () => void;
-  edit: (source: { id: number; name: string }) => Promise<void>;
+export type ConnectionEdit = {
+  id: number;
+  name: string;
+  schedule?: string;
+  config: Record<string, any>;
 };
 
 type DiscoveredSourceTable = { name: string; rows?: number };
@@ -68,43 +74,105 @@ const normalizeWizardSourceType = (value: unknown) => {
   return text;
 };
 
-export default forwardRef<ConnectionWizardActions, { onSaved: () => void }>(function ConnectionWizard({ onSaved }, ref) {
+function initialValues(source: ConnectionEdit | undefined, owner: string) {
+  if (!source) return {
+    name: '',
+    ...DEFAULT_SOURCE_CONNECTION_DRAFT,
+    owner,
+    sync_frequency: '每 5 分钟',
+    sync_mode: 'metadata',
+    business_domain: '生产',
+    sensitivity: 'internal',
+    network_zone: '内网 Connector Agent',
+    save_secret: true,
+    allow_ai: true,
+    allow_ontology: true,
+    allow_graph: false,
+    sync_scope: ['metadata', 'profile'],
+    tables: [],
+  };
+  const { config } = source;
+  const sourceType = normalizeWizardSourceType(config.type || config.source_type);
+  const restricted = config.sensitivity === 'restricted';
+  return {
+    type: ENABLED_DATA_SOURCE_TYPES.has(sourceType) ? sourceType : 'postgresql',
+    host: editableSourceText(config.host) || 'localhost',
+    port: Number(config.port || 5432),
+    database: editableSourceText(config.database) || '',
+    schema: config.schema || config.schema_name || 'source',
+    auth_type: config.auth_type || 'password',
+    username: editableSourceText(config.username) || 'mf_readonly',
+    password: config.password || '',
+    name: editableSourceText(source.name),
+    owner: config.owner || '平台管理员',
+    sync_frequency: source.schedule || '每 5 分钟',
+    sync_mode: config.sync_mode || 'metadata',
+    business_domain: config.business_domain || '生产',
+    sensitivity: config.sensitivity || 'internal',
+    network_zone: config.network_zone || '内网 Connector Agent',
+    ssl_enabled: config.ssl_enabled ?? false,
+    save_secret: true,
+    allow_ai: restricted ? false : config.allow_ai ?? true,
+    allow_ontology: config.allow_ontology ?? true,
+    allow_graph: restricted ? false : config.allow_graph ?? false,
+    sync_scope: restricted ? limitedScope(config.sync_scope) : config.sync_scope || ['metadata', 'profile'],
+    tables: Array.isArray(config.selected_tables) ? config.selected_tables : [],
+  };
+}
+
+const limitedScope = (scope: unknown) => Array.isArray(scope)
+  ? scope.filter(item => !['sample', 'full', 'incremental'].includes(item))
+  : ['metadata', 'profile'];
+
+export default function ConnectionWizard({ source, onClose, onSaved }: {
+  source?: ConnectionEdit;
+  onClose: () => void;
+  onSaved: (id: number) => void;
+}) {
   const [dataSourceForm] = Form.useForm();
   const currentUser = useAuthStore(state => state.user);
   const [saving, setSaving] = useState(false);
-  const [sourceModalOpen, setSourceModalOpen] = useState(false);
-  const [originalConfig, setOriginalConfig] = useState<Record<string, unknown>>({});
   const [sourceStep, setSourceStep] = useState(0);
-  const [sourceEditingId, setSourceEditingId] = useState<number | undefined>();
-  const [sourceNameInput, setSourceNameInput] = useState('');
-  const [sourceConnectionDraft, setSourceConnectionDraft] = useState<SourceConnectionDraft>(DEFAULT_SOURCE_CONNECTION_DRAFT);
-  const [discoveredSourceTables, setDiscoveredSourceTables] = useState<DiscoveredSourceTable[]>([]);
+  const sourceEditingId = source?.id;
+  const [initial] = useState(() => initialValues(source, currentUser?.display_name || currentUser?.username || '平台管理员'));
+  const [discoveredSourceTables, setDiscoveredSourceTables] = useState<DiscoveredSourceTable[]>(() => {
+    const tables = source?.config.discovered_tables;
+    return Array.isArray(tables) && tables.length ? tables : initial.tables.map((name: string) => ({ name }));
+  });
   const [businessDomainOptions, setBusinessDomainOptions] = useState(DEFAULT_BUSINESS_DOMAINS);
   const [governanceUsers, setGovernanceUsers] = useState<GovernanceUserOption[]>([]);
   const [testingConnection, setTestingConnection] = useState(false);
   const [connectionTestResult, setConnectionTestResult] = useState<'success' | 'error' | undefined>();
-  const watchedSensitivity = Form.useWatch('sensitivity', dataSourceForm);
+  const watchedSensitivity = Form.useWatch('sensitivity', { form: dataSourceForm, preserve: true });
+  const { capture, track, dirty } = useFormChanges();
+  const { modalProps, close, requestClose, discardDialog, confirming } = useConnectionDialog(dirty, saving, onClose);
+  const testRequest = useRef(0);
+  const changedStep = useRef(false);
+  useEffect(() => {
+    if (!changedStep.current) return;
+    const field = ['name', 'sync_mode', 'business_domain'][sourceStep];
+    dataSourceForm.focusField(field);
+    dataSourceForm.scrollToField(field, { block: 'nearest' });
+  }, [sourceStep, dataSourceForm]);
+  useEffect(() => {
+    capture(initial);
+    return () => { testRequest.current++; };
+  }, [capture, initial]);
+  useEffect(() => {
+    if (!modalProps.open) testRequest.current++;
+  }, [modalProps.open]);
 
-  const hydrateConnectionForm = (draft: SourceConnectionDraft = sourceConnectionDraft) => {
-    dataSourceForm.setFieldsValue({
-      ...draft,
-      name: cleanSourceText(sourceNameInput || dataSourceForm.getFieldValue('name')),
-    });
-  };
-
-  const handleSourceFormValuesChange = (changedValues: Record<string, any>) => {
-    if (Object.prototype.hasOwnProperty.call(changedValues, 'name')) {
-      setSourceNameInput(changedValues.name ?? '');
+  const handleSourceFormValuesChange = (changed: Record<string, unknown>) => {
+    if (changed.sensitivity === 'restricted') {
+      dataSourceForm.setFieldsValue({
+        allow_ai: false,
+        allow_graph: false,
+        sync_scope: limitedScope(dataSourceForm.getFieldValue('sync_scope')),
+      });
+      message.info('受限数据已自动关闭 AI 使用和图谱实例，并移除样例/全量/增量采集。');
     }
-    const draftPatch: Partial<SourceConnectionDraft> = {};
-    (['type', 'host', 'port', 'database', 'schema', 'auth_type', 'username', 'password', 'ssl_enabled'] as const).forEach((key) => {
-      if (Object.prototype.hasOwnProperty.call(changedValues, key)) {
-        (draftPatch as any)[key] = changedValues[key];
-      }
-    });
-    if (Object.keys(draftPatch).length) {
-      setSourceConnectionDraft((prev) => ({ ...prev, ...draftPatch }));
-    }
+    // Include preserved values from inactive steps as well as dependent changes.
+    track(dataSourceForm.getFieldsValue(true));
   };
 
   const loadGovernanceOptions = async () => {
@@ -139,117 +207,12 @@ export default forwardRef<ConnectionWizardActions, { onSaved: () => void }>(func
     }
   };
 
-  const applySensitivityPolicy = (sensitivity?: string) => {
-    if (sensitivity === 'restricted') {
-      const currentScope = dataSourceForm.getFieldValue('sync_scope');
-      dataSourceForm.setFieldsValue({
-        allow_ai: false,
-        allow_graph: false,
-        sync_scope: Array.isArray(currentScope)
-          ? currentScope.filter((item) => !['sample', 'full', 'incremental'].includes(item))
-          : ['metadata', 'profile'],
-      });
-      message.info('受限数据已自动关闭 AI 使用和图谱实例，并移除样例/全量/增量采集。');
-    }
-  };
-
-  const openDataSourceWizard = () => {
-    setOriginalConfig({});
-    setSourceEditingId(undefined);
-    setSourceStep(0);
-    setConnectionTestResult(undefined);
-    setDiscoveredSourceTables([]);
-    setSourceNameInput('');
-    setSourceConnectionDraft(DEFAULT_SOURCE_CONNECTION_DRAFT);
-    dataSourceForm.setFieldsValue({
-      name: '',
-      ...DEFAULT_SOURCE_CONNECTION_DRAFT,
-      owner: currentUser?.display_name || currentUser?.username || '平台管理员',
-      sync_frequency: '每 5 分钟',
-      sync_mode: 'metadata',
-      business_domain: '生产',
-      sensitivity: 'internal',
-      network_zone: '内网 Connector Agent',
-      ssl_enabled: false,
-      save_secret: true,
-      allow_ai: true,
-      allow_ontology: true,
-      allow_graph: false,
-      sync_scope: ['metadata', 'profile'],
-      tables: [],
-    });
-    setSourceModalOpen(true);
-  };
-
-  const openDataSourceEditor = async (asset: { id: number; name: string }) => {
-    let config: Record<string, any> = {};
-    let schedule = '每 5 分钟';
-    try {
-      const res = await getDataSource(asset.id);
-      if (res.data?.source === 'fallback') throw new Error();
-      config = JSON.parse(res.data?.connection_config || '{}');
-      schedule = res.data?.schedule || schedule;
-    } catch {
-      message.error('数据源配置加载失败');
-      return;
-    }
-    setOriginalConfig(config);
-    setSourceEditingId(asset.id);
-    setSourceStep(0);
-    setConnectionTestResult(undefined);
-    const savedTableNames = Array.isArray(config.selected_tables) ? config.selected_tables : [];
-    const savedDiscoveredTables = Array.isArray(config.discovered_tables) && config.discovered_tables.length
-      ? config.discovered_tables
-      : savedTableNames.map((name: string) => ({ name }));
-    setDiscoveredSourceTables(savedDiscoveredTables);
-    const editorSourceType = normalizeWizardSourceType(config.type || config.source_type);
-    const editableName = editableSourceText(asset.name);
-    const editorDraft: SourceConnectionDraft = {
-      type: ENABLED_DATA_SOURCE_TYPES.has(editorSourceType) ? editorSourceType : 'postgresql',
-      host: editableSourceText(config.host) || 'localhost',
-      port: Number(config.port || 5432),
-      database: editableSourceText(config.database) || '',
-      schema: config.schema || config.schema_name || 'source',
-      auth_type: config.auth_type || 'password',
-      username: editableSourceText(config.username) || 'mf_readonly',
-      password: config.password || '',
-      ssl_enabled: config.ssl_enabled ?? false,
-    };
-    setSourceNameInput(editableName);
-    setSourceConnectionDraft(editorDraft);
-    dataSourceForm.setFieldsValue({
-      ...editorDraft,
-      name: editableName,
-      owner: config.owner || '平台管理员',
-      sync_frequency: schedule,
-      sync_mode: config.sync_mode || 'metadata',
-      business_domain: config.business_domain || '生产',
-      sensitivity: config.sensitivity || 'internal',
-      network_zone: config.network_zone || '内网 Connector Agent',
-      ssl_enabled: config.ssl_enabled ?? false,
-      save_secret: true,
-      allow_ai: config.allow_ai ?? true,
-      allow_ontology: config.allow_ontology ?? true,
-      allow_graph: config.allow_graph ?? false,
-      sync_scope: config.sync_scope || ['metadata', 'profile'],
-      tables: savedTableNames,
-    });
-    setSourceModalOpen(true);
-  };
-
-  const closeDataSourceWizard = () => {
-    setSourceModalOpen(false);
-    setSourceStep(0);
-    setSourceEditingId(undefined);
-    setConnectionTestResult(undefined);
-    setDiscoveredSourceTables([]);
-    setSourceNameInput('');
-    setSourceConnectionDraft(DEFAULT_SOURCE_CONNECTION_DRAFT);
-  };
+  useRequestEffect(() => { void loadGovernanceOptions(); }, []);
 
   const nextSourceStep = async () => {
-    const normalizedName = cleanSourceText(sourceNameInput || dataSourceForm.getFieldValue('name'));
-    dataSourceForm.setFieldsValue({ name: normalizedName, ...sourceConnectionDraft });
+    const normalizedName = cleanSourceText(dataSourceForm.getFieldValue('name'));
+    dataSourceForm.setFieldValue('name', normalizedName);
+    track(dataSourceForm.getFieldsValue(true));
     if (sourceStep === 0 && hasInvalidSourceName(normalizedName)) {
       dataSourceForm.setFields([{ name: 'name', errors: ['请输入连接名称'] }]);
       dataSourceForm.scrollToField('name', { block: 'center' });
@@ -267,6 +230,7 @@ export default forwardRef<ConnectionWizardActions, { onSaved: () => void }>(func
         message.warning('请先测试连接，读取真实数据库表');
         return;
       }
+      changedStep.current = true;
       setSourceStep((prev) => Math.min(prev + 1, 2));
     } catch (error: any) {
       const firstField = error?.errorFields?.[0]?.name;
@@ -278,10 +242,10 @@ export default forwardRef<ConnectionWizardActions, { onSaved: () => void }>(func
   };
 
   const testDataSourceConnection = async () => {
-    hydrateConnectionForm();
+    const revision = ++testRequest.current;
     const values = await dataSourceForm.validateFields(['type', 'host', 'port', 'database', 'schema', 'auth_type', 'username', 'password', 'ssl_enabled']).catch(() => undefined);
-    if (!values) return;
-    const draft = { ...sourceConnectionDraft, ...values };
+    if (!values || revision !== testRequest.current) return;
+    const draft = values;
     const sourceType = normalizeWizardSourceType(draft.type);
     if (!ENABLED_DATA_SOURCE_TYPES.has(sourceType)) {
       message.error('数据源类型无效，请选择 PostgreSQL 后再测试连接');
@@ -300,6 +264,7 @@ export default forwardRef<ConnectionWizardActions, { onSaved: () => void }>(func
         password: draft.password,
         ssl_enabled: Boolean(draft.ssl_enabled),
       });
+      if (revision !== testRequest.current) return;
       setConnectionTestResult('success');
       const tables = res.data?.tables ?? [];
       const realTables = tables.map((table: any) => ({ name: String(table.name), rows: Number(table.rows ?? 0) }));
@@ -312,23 +277,27 @@ export default forwardRef<ConnectionWizardActions, { onSaved: () => void }>(func
           tables: selectedTables.length ? selectedTables.filter(name => availableNames.has(name)) : discoveredNames,
         });
       }
+      track(dataSourceForm.getFieldsValue(true));
       message.success(`连接测试通过：发现 ${tables.length || 0} 张候选表`);
     } catch (error: any) {
+      if (revision !== testRequest.current) return;
       setConnectionTestResult('error');
       setDiscoveredSourceTables([]);
       message.error(error?.response?.data?.detail ?? '连接测试失败');
     } finally {
-      setTestingConnection(false);
+      if (revision === testRequest.current) setTestingConnection(false);
     }
   };
 
   const saveDataSource = async () => {
-    const normalizedName = cleanSourceText(sourceNameInput || dataSourceForm.getFieldValue('name'));
-    dataSourceForm.setFieldsValue({ name: normalizedName, ...sourceConnectionDraft });
+    if (saving || confirming || !modalProps.open) return;
+    const normalizedName = cleanSourceText(dataSourceForm.getFieldValue('name'));
+    dataSourceForm.setFieldValue('name', normalizedName);
+    track(dataSourceForm.getFieldsValue(true));
     const validated = await dataSourceForm.validateFields().catch(() => undefined);
     if (!validated) return;
     const values = dataSourceForm.getFieldsValue(true);
-    const draft = { ...sourceConnectionDraft, ...values };
+    const draft = values;
     const sourceName = normalizedName;
     const sourceType = normalizeWizardSourceType(draft.type);
     if (!ENABLED_DATA_SOURCE_TYPES.has(sourceType)) {
@@ -345,7 +314,7 @@ export default forwardRef<ConnectionWizardActions, { onSaved: () => void }>(func
     }
     const tableNames = Array.isArray(values.tables) ? values.tables : [];
     const connectionConfig = {
-      ...originalConfig,
+      ...source?.config,
       type: sourceType,
       source_type: sourceType,
       host: cleanSourceText(draft.host),
@@ -382,40 +351,27 @@ export default forwardRef<ConnectionWizardActions, { onSaved: () => void }>(func
         ? await updateDataSource(sourceEditingId, payload)
         : await createDataSource(payload);
       if (res.data?.source === 'fallback') throw new Error('未保存到数据库');
-      closeDataSourceWizard();
-      dataSourceForm.resetFields();
-      onSaved();
+      close();
+      onSaved(res.data.id);
       message.success(sourceEditingId ? '连接已更新' : '连接已创建');
     } catch (error: any) {
       message.error(error?.response?.data?.detail ?? error?.message ?? '数据源保存失败');
-    } finally {
       setSaving(false);
     }
   };
 
-  useEffect(() => {
-    if (sourceModalOpen) void loadGovernanceOptions();
-  }, [sourceModalOpen]);
-
-  useEffect(() => {
-    applySensitivityPolicy(watchedSensitivity);
-  }, [watchedSensitivity]);
-
-  useImperativeHandle(ref, () => ({ create: openDataSourceWizard, edit: openDataSourceEditor }));
-
-  return (
+  return <>
     <Modal
+      {...modalProps}
       title={sourceEditingId ? '编辑数据源' : '接入数据源'}
-      open={sourceModalOpen}
-      onCancel={closeDataSourceWizard}
+      afterOpenChange={visible => { if (visible) dataSourceForm.focusField('name'); }}
       width={980}
-      destroyOnHidden
       footer={
         <Space>
-          <Button onClick={closeDataSourceWizard}>取消</Button>
-          {sourceStep > 0 && <Button onClick={() => setSourceStep((prev) => prev - 1)}>上一步</Button>}
+          <Button disabled={saving} onClick={requestClose}>取消</Button>
+          {sourceStep > 0 && <Button disabled={saving} onClick={() => setSourceStep((prev) => prev - 1)}>上一步</Button>}
           {sourceStep < 2 ? (
-            <Button type="primary" onClick={nextSourceStep}>下一步</Button>
+            <Button type="primary" disabled={testingConnection} onClick={nextSourceStep}>下一步</Button>
           ) : (
             <Button type="primary" loading={saving} onClick={saveDataSource}>{sourceEditingId ? '保存修改' : '保存连接'}</Button>
           )}
@@ -426,6 +382,7 @@ export default forwardRef<ConnectionWizardActions, { onSaved: () => void }>(func
         <Steps
           size="small"
           current={sourceStep}
+          responsive={false}
           items={[
             { title: '连接' },
             { title: '采集范围' },
@@ -434,8 +391,11 @@ export default forwardRef<ConnectionWizardActions, { onSaved: () => void }>(func
         />
         <Form
           form={dataSourceForm}
+          initialValues={initial}
+          disabled={saving || testingConnection}
           layout="vertical"
           className="source-onboarding-form"
+          data-changed={changedStep.current || undefined}
           onValuesChange={handleSourceFormValuesChange}
         >
           {sourceStep === 0 && <section className="source-form-section source-connection-section">
@@ -705,5 +665,6 @@ export default forwardRef<ConnectionWizardActions, { onSaved: () => void }>(func
         </Form>
       </div>
     </Modal>
-  );
-});
+    {discardDialog}
+  </>;
+}

@@ -7,6 +7,7 @@ from fastapi import HTTPException
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.database_domains import fixed_table_sql, physical_table_sql
 from app.core.identifiers import assert_safe_identifier
 from app.services.form_engine.encoding import (
     _code_sequence_from_value,
@@ -48,9 +49,8 @@ async def _max_dynamic_code_sequence(db: AsyncSession, tenant_id: int, form_id: 
 
 async def _max_physical_code_sequence(db: AsyncSession, tenant_id: int, form, field_name: str, rule: dict) -> int:
     """Legacy max() scan over a physical table; only used to seed new counters."""
-    table_name = str(form.table_name)
+    table_name = physical_table_sql(form.table_name)
     column_name = _physical_column_name(field_name)
-    assert_safe_identifier(table_name)
     assert_safe_identifier(column_name)
     rows = (await db.execute(
         text(f"SELECT {column_name} FROM {table_name} WHERE tenant_id = :tenant_id"),
@@ -70,7 +70,7 @@ async def _max_physical_code_sequence(db: AsyncSession, tenant_id: int, form, fi
 
 
 _CODE_SEQUENCE_INCREMENT_SQL = """
-    UPDATE form_code_sequences
+    UPDATE {table}
     SET next_value = next_value + 1, updated_at = {now}
     WHERE tenant_id = :tenant_id AND form_id = :form_id
       AND field_name = :field_name AND period_key = :period_key
@@ -78,7 +78,7 @@ _CODE_SEQUENCE_INCREMENT_SQL = """
 """
 
 _CODE_SEQUENCE_SEED_SQL = """
-    INSERT INTO form_code_sequences (tenant_id, form_id, field_name, period_key, next_value)
+    INSERT INTO {table} (tenant_id, form_id, field_name, period_key, next_value)
     VALUES (:tenant_id, :form_id, :field_name, :period_key, :next_value)
     ON CONFLICT (tenant_id, form_id, field_name, period_key) DO NOTHING
 """
@@ -99,7 +99,8 @@ async def _allocate_code_sequence(db: AsyncSession, tenant_id: int, form, field_
         "field_name": field_name,
         "period_key": _sequence_period_key(rule),
     }
-    increment_sql = text(_CODE_SEQUENCE_INCREMENT_SQL.format(now=_sql_current_timestamp()))
+    table = fixed_table_sql("form_code_sequences")
+    increment_sql = text(_CODE_SEQUENCE_INCREMENT_SQL.format(table=table, now=_sql_current_timestamp()))
     row = (await db.execute(increment_sql, params)).first()
     if row:
         return int(row[0])
@@ -109,7 +110,7 @@ async def _allocate_code_sequence(db: AsyncSession, tenant_id: int, form, field_
         seed = await _max_physical_code_sequence(db, tenant_id, form, field_name, rule)
     else:
         seed = await _max_dynamic_code_sequence(db, tenant_id, form.id, field_name, rule)
-    await db.execute(text(_CODE_SEQUENCE_SEED_SQL), {**params, "next_value": seed})
+    await db.execute(text(_CODE_SEQUENCE_SEED_SQL.format(table=table)), {**params, "next_value": seed})
     row = (await db.execute(increment_sql, params)).first()
     if not row:
         raise HTTPException(500, f"Failed to allocate code sequence for field {field_name}")
@@ -127,9 +128,8 @@ async def _code_value_exists(
 ) -> bool:
     """Uniqueness backstop: is this encoding value already taken on the form?"""
     if _uses_physical_form_table(form):
-        table_name = str(form.table_name)
+        table_name = physical_table_sql(form.table_name)
         column_name = _physical_column_name(field_name)
-        assert_safe_identifier(table_name)
         assert_safe_identifier(column_name)
         clause = f"SELECT 1 FROM {table_name} WHERE tenant_id = :tenant_id AND {column_name} = :value"
         params: dict[str, Any] = {"tenant_id": tenant_id, "value": str(value)}

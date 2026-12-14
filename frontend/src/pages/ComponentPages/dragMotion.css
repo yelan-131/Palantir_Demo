@@ -1,0 +1,69 @@
+/* Keep drag feedback on the frame. It must not affect flex sizing or intercept drops. */
+.component-page .analytics-editable-widget[data-component-dragging] {
+  opacity: .68;
+}
+.component-page .analytics-editable-widget[data-component-dragging] .analytics-widget-select {
+  cursor: grabbing;
+  color: var(--mf-primary);
+}
+.component-page .analytics-editable-widget:is([data-component-drop], [data-resize-size])::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 7;
+  pointer-events: none;
+  border-radius: inherit;
+  outline: 2px solid var(--mf-focus);
+  outline-offset: -2px;
+}
+.component-page .analytics-editable-widget[data-component-drop]::before {
+  background: color-mix(in srgb, var(--mf-primary) 7%, transparent);
+}
+.component-page .analytics-editable-widget:is([data-component-drop], [data-resize-size])::after {
+  position: absolute;
+  z-index: 8;
+  pointer-events: none;
+  border-radius: var(--mf-control-radius);
+  padding: 4px 8px;
+  color: var(--ui-accent-text);
+  background: var(--mf-primary);
+  font-size: var(--ui-text-caption-size);
+  line-height: var(--ui-text-caption-line);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.component-page .analytics-editable-widget[data-component-drop]::after {
+  top: 8px;
+  right: 8px;
+}
+.component-page .analytics-editable-widget[data-component-drop="before"]::after {
+  content: "放在此组件前";
+}
+.component-page .analytics-editable-widget[data-component-drop="after"]::after {
+  content: "放在此组件后";
+}
+.component-page .analytics-editable-widget[data-resize-size]::after {
+  content: attr(data-resize-size);
+  bottom: 8px;
+  right: 24px;
+  font-family: var(--ui-font-numeric);
+  font-variant-numeric: tabular-nums;
+}
+.component-page .analytics-editable-widget[data-resize-size] .component-resize-handle {
+  opacity: 1;
+  --mf-muted: var(--mf-primary);
+}
+@keyframes component-gesture-feedback {
+  from { opacity: .55; }
+  to { opacity: 1; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .component-page .analytics-editable-widget[data-component-dragging],
+  .component-page .analytics-editable-widget .component-resize-handle {
+    transition: opacity var(--ui-motion-fast) var(--ui-motion-ease);
+  }
+  .component-page .analytics-editable-widget[data-component-drop]::before,
+  .component-page .analytics-editable-widget:is([data-component-drop], [data-resize-size])::after {
+    animation: component-gesture-feedback var(--ui-motion-fast) var(--ui-motion-ease);
+  }
+}

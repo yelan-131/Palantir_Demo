@@ -11,6 +11,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db, get_current_user, require_admin, current_tenant_id, current_user_id
+from app.core.config_documents import document_read_mode, history_columns, verified_document
 from app.core.production_errors import coded_error, diagnose_operation
 from app.core.request_diagnostics import mark_partial_failure
 from app.models.relational import (
@@ -338,12 +339,22 @@ def merge_widget_section(widget, snapshot, section):
 @router.get('/{code}/versions')
 async def page_versions(code: str, db: AsyncSession = Depends(get_db), user=Depends(require_admin)):
     page = await find_page(db, user, code)
-    versions = (await db.scalars(select(ComponentPageVersion).where(
-        ComponentPageVersion.page_id == page.id, ComponentPageVersion.tenant_id == page.tenant_id
-    ).order_by(ComponentPageVersion.version.desc()))).all()
-    return {'items': [{'version': item.version, 'publishedAt': item.created_at,
-                       'title': (item.definition or {}).get('title') or '',
-                       'widgetCount': len((item.definition or {}).get('widgets') or [])} for item in versions]}
+    mode = document_read_mode("page")
+    version = ComponentPageVersion
+    query = select(version.id, version.version, version.created_at, *history_columns(version.definition, mode)).where(
+        version.page_id == page.id, version.tenant_id == page.tenant_id
+    ).order_by(version.version.desc())
+    items = []
+    for item in await db.execute(query):
+        if mode == "jsonb" and item.summary is not None:
+            summary = item.summary
+        else:
+            original = item.original if isinstance(item.original, dict) else {}
+            summary = {"title": original.get("title") or "", "widgetCount": len(original.get("widgets") or [])}
+            verified_document(summary, item.summary, mode, table="component_page_versions",
+                              tenant_id=page.tenant_id, row_id=item.id)
+        items.append({"version": item.version, "publishedAt": item.created_at, **summary})
+    return {"items": items}
 
 
 @router.get('/{code}/versions/{version_number}')

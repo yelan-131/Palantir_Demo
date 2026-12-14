@@ -9,9 +9,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "backend"))
 
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from app.config import settings
+from app.core.database_domains import domains_enabled
 from app.core.seed_config import (
     SEED_TABLE_COLUMNS,
     convert_datetimes,
@@ -115,6 +115,11 @@ async def create_tables(engine):
     """Create all tables from SQLAlchemy models."""
     from app.models.relational import Base
     async with engine.begin() as conn:
+        if await conn.scalar(text(
+            "SELECT 1 FROM pg_catalog.pg_class t JOIN pg_catalog.pg_namespace n ON n.oid=t.relnamespace "
+            "WHERE n.nspname='studio' AND t.relname='forms'"
+        )):
+            raise ValueError("Found studio.forms. Set DATABASE_SCHEMA_MODE=domains before seeding.")
         await conn.run_sync(Base.metadata.create_all)
     print("Tables created.")
 
@@ -438,12 +443,20 @@ async def seed_neo4j():
 
 
 async def main():
+    from app.database import DB_TYPE, _engine as engine, init_db
+
+    if DB_TYPE != "postgresql":
+        raise SystemExit("This seed script requires PostgreSQL.")
     print("=== ManuFoundry 数据初始化 ===\n")
 
-    engine = create_async_engine(settings.DATABASE_URL, echo=False)
-
-    print("[1/3] Creating tables...")
-    await create_tables(engine)
+    if domains_enabled():
+        # Unqualified CREATE TABLE would place missing tables in the first
+        # schema on the search path, bypassing the domain migration.
+        await init_db()
+        print("[1/3] Using tables provisioned by the domain migration.")
+    else:
+        print("[1/3] Creating tables...")
+        await create_tables(engine)
 
     print("\n[2/3] Seeding PostgreSQL...")
     await seed_postgresql(engine)

@@ -2,7 +2,8 @@
 
 This script is intentionally idempotent. It fills empty business form shells
 with fields, list view config, form layout, and a few dynamic records without
-deleting user-created data.
+deleting user-created data. Select one tenant with --tenant-id N. Preview
+lists dynamic forms only. Pass --apply to write.
 """
 
 from __future__ import annotations
@@ -16,11 +17,14 @@ ROOT = Path(__file__).resolve().parents[1]
 BACKEND = ROOT / "backend"
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 from sqlalchemy import func, select
 
 from app.database import AsyncSessionLocal
 from app.models.relational import DynamicRecord, Form, FormField, FormLayout
+from scripts.form_maintenance import matching_forms, parse_args
 
 
 ANALYTICS_FORM_CODES = {"inventory-impact", "supplier-scorecard"}
@@ -241,7 +245,9 @@ def form_layout(fields: list[dict]) -> dict:
 
 
 async def ensure_layout(db, form: Form, layout_type: str, config: dict) -> bool:
-    layout = await db.scalar(select(FormLayout).where(FormLayout.form_id == form.id, FormLayout.layout_type == layout_type))
+    layout = await db.scalar(select(FormLayout).where(
+        FormLayout.tenant_id == form.tenant_id, FormLayout.form_id == form.id, FormLayout.layout_type == layout_type,
+    ))
     if layout is None:
         db.add(FormLayout(tenant_id=form.tenant_id, form_id=form.id, layout_type=layout_type, config=config))
         return True
@@ -256,7 +262,9 @@ async def repair_form(db, form: Form, definition: dict) -> dict:
     fields = [field_payload(item, index) for index, item in enumerate(definition["fields"])]
     existing_fields = {
         field.field_name: field
-        for field in (await db.execute(select(FormField).where(FormField.form_id == form.id))).scalars().all()
+        for field in (await db.scalars(select(FormField).where(
+            FormField.tenant_id == form.tenant_id, FormField.form_id == form.id,
+        ))).all()
     }
     for field in fields:
         existing = existing_fields.get(field["field_name"])
@@ -295,7 +303,6 @@ async def repair_form(db, form: Form, definition: dict) -> dict:
         changed = True
     form.name = definition.get("name") or form.name
     form.status = "published"
-    form.storage_mode = "dynamic"
     form.config = config
 
     changed = await ensure_layout(db, form, "list", {"viewConfig": config["viewConfig"]}) or changed
@@ -303,7 +310,9 @@ async def repair_form(db, form: Form, definition: dict) -> dict:
     changed = await ensure_layout(db, form, "view", {"draft": config["viewConfigDraft"], "published": config["viewConfig"], "meta": config["viewConfigMeta"]}) or changed
 
     record_count = await db.scalar(
-        select(func.count(DynamicRecord.id)).where(DynamicRecord.form_id == form.id, DynamicRecord.deleted_at.is_(None))
+        select(func.count(DynamicRecord.id)).where(
+            DynamicRecord.tenant_id == form.tenant_id, DynamicRecord.form_id == form.id, DynamicRecord.deleted_at.is_(None),
+        )
     ) or 0
     if record_count == 0:
         for offset, data in enumerate(definition["records"]):
@@ -324,7 +333,9 @@ async def repair_form(db, form: Form, definition: dict) -> dict:
 
 async def repair_material_master(db, form: Form) -> dict:
     record_count = await db.scalar(
-        select(func.count(DynamicRecord.id)).where(DynamicRecord.form_id == form.id, DynamicRecord.deleted_at.is_(None))
+        select(func.count(DynamicRecord.id)).where(
+            DynamicRecord.tenant_id == form.tenant_id, DynamicRecord.form_id == form.id, DynamicRecord.deleted_at.is_(None),
+        )
     ) or 0
     changed = False
     if record_count == 0:
@@ -344,21 +355,19 @@ async def repair_material_master(db, form: Form) -> dict:
     return {"code": form.code, "changed": changed, "records_before": record_count}
 
 
-async def main() -> None:
+async def main(tenant_id: int, *, apply: bool = False) -> None:
+    material_code = "ai_material_master_form_5"
+    codes = (BUSINESS_FORM_DEFINITIONS.keys() - ANALYTICS_FORM_CODES) | {material_code}
     async with AsyncSessionLocal() as db:
+        forms = await matching_forms(db, tenant_id, codes, apply=apply)
+        if not apply:
+            return
         results = []
-        for code, definition in BUSINESS_FORM_DEFINITIONS.items():
-            if code in ANALYTICS_FORM_CODES:
-                continue
-            form = await db.scalar(select(Form).where(Form.code == code))
-            if form is None:
-                continue
-            results.append(await repair_form(db, form, definition))
-
-        material_form = await db.scalar(select(Form).where(Form.code == "ai_material_master_form_5"))
-        if material_form is not None:
-            results.append(await repair_material_master(db, material_form))
-
+        for form in forms:
+            if form.code == material_code:
+                results.append(await repair_material_master(db, form))
+            else:
+                results.append(await repair_form(db, form, BUSINESS_FORM_DEFINITIONS[form.code]))
         await db.commit()
 
     for result in results:
@@ -367,4 +376,4 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    asyncio.run(main(**vars(parse_args())))

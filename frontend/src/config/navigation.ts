@@ -50,6 +50,7 @@ export const NAVIGATION_ENTRIES: NavigationEntry[] = [
   { path: '/admin/ai', label: 'AI 与平台设置', area: 'admin', adminOnly: true, group: '平台管理' },
   { path: '/admin/plugins', label: '插件与扩展', area: 'admin', adminOnly: true, group: '平台管理' },
   { path: '/admin/audit', label: '审计与日志', area: 'admin', adminOnly: true, group: '平台管理' },
+  { path: '/admin/database-operations', label: '数据库运维', area: 'admin', adminOnly: true, group: '平台管理' },
 ];
 
 export const LEGACY_ROUTES: Record<string, string> = {
@@ -110,7 +111,7 @@ export function settingsNavigationGroups(isAdmin: boolean) {
     { key: 'settings-personal', label: '个人设置', description: '账号安全与工作偏好', icon: 'personal', entries: PERSONAL_SETTINGS_ENTRIES },
     { key: 'settings-applications', label: '应用配置', description: '应用、表单、看板与模板', icon: 'applications', entries: visibleNavigationEntries('studio', isAdmin) },
     { key: 'settings-data', label: '数据中心', description: '数据资产、对象与关系和知识库', icon: 'data', entries: visibleNavigationEntries('data', isAdmin) },
-    { key: 'settings-platform', label: '平台管理', description: '组织权限、AI 服务、插件与审计日志', icon: 'platform', entries: adminEntries.filter(entry => entry.group === '平台管理') },
+    { key: 'settings-platform', label: '平台管理', description: '组织权限、AI 服务、插件、审计与数据库运维', icon: 'platform', entries: adminEntries.filter(entry => entry.group === '平台管理') },
     { key: 'settings-advanced', label: '高级工具', description: '分析追溯、旧版工具与配置迁移', icon: 'advanced', entries: adminEntries.filter(entry => ['分析与追溯', '开发与配置'].includes(entry.group || '')) },
   ].filter(group => group.entries.length);
 }

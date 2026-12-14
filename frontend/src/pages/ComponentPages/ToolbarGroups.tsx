@@ -6,6 +6,7 @@ import {PropertyHelp, PropertyRow} from '@/components/PropertyInspector';
 import ConfigurationTabs, {ConfigurationName} from './ConfigurationTabs';
 import api from '@/services/api';
 import {createUuid} from '@/utils/uuid';
+import {deferEffect} from '@/utils/deferEffect';
 import {mergePermissionAudience, type ToolbarGroup} from './businessComponents';
 import './toolbar-groups.css';
 
@@ -270,7 +271,7 @@ export function GroupAudience({group,roles,disabled,onChange,title='适用对象
   const [audiences,setAudiences]=useState<{users:Array<{id:number;label:string}>;orgUnits:Array<{id:number;label:string;type:string}>}>({users:[],orgUnits:[]});
   const [loading,setLoading]=useState(true),[error,setError]=useState(false);
   const load=()=>{setLoading(true);setError(false);api.get('/pages/permission-audiences').then(response=>setAudiences(response.data)).catch(()=>setError(true)).finally(()=>setLoading(false));};
-  useEffect(load,[]);
+  useEffect(() => deferEffect(load), []);
   type Kind = 'roleIds'|'userIds'|'orgUnitIds';
   type Row = {id:string;kind?:Kind;values:number[]};
   const blankRow=():Row=>({id:createUuid(),values:[]});

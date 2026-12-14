@@ -1,6 +1,8 @@
 import { createUuid } from '@/utils/uuid';
+import type { RowOrderChange } from '@/utils/recordEdit';
 import FieldProtection, {type FieldPolicy} from '@/components/FieldProtection';
-import React, { useEffect, useState, useRef } from 'react';
+import React, { useState, useRef } from 'react';
+import { useRequestEffect } from '@/hooks/useRequestEffect';
 import { Button, Checkbox, DatePicker, Input, InputNumber, Radio, Select, Space, Switch, Table, Tooltip, Upload, message } from 'antd';
 import { DeleteOutlined, PlusOutlined, UploadOutlined } from '@/components/Icon/ant';
 import dayjs from 'dayjs';
@@ -8,14 +10,30 @@ import { downloadFormFile, uploadFormFile, listPlatformDynamicRecords } from '@/
 import { enumOptions, matchesOptionSearch, fileAccept, normalizeText, type ControlSettings } from '@/utils/formControls';
 /** Injected by Form.Item; must reach the focusable element so `<label for>` and required/error state resolve. */
 export interface FieldA11yProps { id?: string; 'aria-required'?: boolean|'true'|'false'; 'aria-invalid'?: boolean|'true'|'false'; 'aria-describedby'?: string; }
-export interface WidgetProps extends FieldPolicy, FieldA11yProps { value?: any; onChange?: (value: any) => void; type: string; settings?: ControlSettings; options?: unknown; disabled?: boolean; placeholder?: string; formId?: number|string; fieldName?: string; recordId?: number; preview?: boolean; label?: string; }
-function FieldWidget({value,onChange,type,settings={},options,disabled,placeholder,formId,fieldName,recordId,preview,label,id,'aria-required':ariaRequired,'aria-invalid':ariaInvalid,'aria-describedby':ariaDescribedBy}:WidgetProps) {
+export interface WidgetProps extends FieldPolicy, FieldA11yProps { value?: any; onChange?: (value: any) => void; onRowOrderChange?: RowOrderChange; type: string; settings?: ControlSettings; options?: unknown; disabled?: boolean; placeholder?: string; formId?: number|string; fieldName?: string; recordId?: number; preview?: boolean; label?: string; }
+function FieldWidget({value,onChange,onRowOrderChange,type,settings={},options,disabled,placeholder,formId,fieldName,recordId,preview,label,id,'aria-required':ariaRequired,'aria-invalid':ariaInvalid,'aria-describedby':ariaDescribedBy}:WidgetProps) {
   const a11y={id,'aria-required':ariaRequired,'aria-invalid':ariaInvalid,'aria-describedby':ariaDescribedBy};
   const filesRef=useRef<any[]>([]); filesRef.current=Array.isArray(value)?value:[];
+  const calendarOpen = useRef(false);
   const [relatedPage,setRelatedPage]=useState(1);const [relatedTotal,setRelatedTotal]=useState(0);
-  useEffect(()=>setRelatedPage(1),[settings.sourceFormId]);
-  const [related,setRelated]=useState<any[]>([]);const [loading,setLoading]=useState(false);
-  useEffect(()=>{if(type!=='readonly-table'||!settings.sourceFormId)return;let cancelled=false;setLoading(true);setRelated([]);listPlatformDynamicRecords(settings.sourceFormId,{page:relatedPage,page_size:10}).then(response=>{const data=response.data?.data;const rows=Array.isArray(data)?data:data?.items||response.data?.items||[];if(!cancelled){setRelated(rows.map((row:any)=>row.data||row));setRelatedTotal(Number(response.data?.total??rows.length));}}).catch(()=>{if(!cancelled)message.error('关联表数据加载失败，请检查访问权限');}).finally(()=>{if(!cancelled)setLoading(false);});return()=>{cancelled=true;};},[type,settings.sourceFormId,relatedPage]);
+  const relatedFormId = type === 'readonly-table' ? settings.sourceFormId : undefined;
+  const [related,setRelated]=useState<any[]>([]);const [loading,setLoading]=useState(Boolean(relatedFormId));
+  useRequestEffect(() => {
+    if (!relatedFormId) return;
+    let cancelled = false;
+    setLoading(true);
+    setRelated([]);
+    listPlatformDynamicRecords(relatedFormId, {page: relatedPage, page_size: 10}).then(response => {
+      if (cancelled) return;
+      const data = response.data?.data;
+      const rows = Array.isArray(data) ? data : data?.items || response.data?.items || [];
+      setRelated(rows.map((row: any) => row.data || row));
+      setRelatedTotal(Number(response.data?.total ?? rows.length));
+    }).catch(() => {
+      if (!cancelled) message.error('关联表数据加载失败，请检查访问权限');
+    }).finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [relatedFormId, relatedPage]);
   const props={disabled,placeholder,'aria-label':label,...a11y};
   if(type==='number')return <InputNumber {...props} value={value} onChange={onChange} min={settings.min} max={settings.max} precision={settings.precision} suffix={settings.unit} style={{width:'100%'}} formatter={settings.thousandSeparator?(val=>String(val??'').replace(/\B(?=(\d{3})+(?!\d))/g,',')):undefined} parser={val=>Number(String(val||'').replace(/,/g,''))} />;
   if(type==='select') {
@@ -34,8 +52,17 @@ function FieldWidget({value,onChange,type,settings={},options,disabled,placehold
   }
   if(type==='datetime') {
     const disabledDate=settings.disablePast?(date:dayjs.Dayjs)=>date.isBefore(dayjs().startOf('day')):undefined;
-    if(settings.dateMode==='range')return <DatePicker.RangePicker {...a11y} disabled={disabled} aria-label={label} value={Array.isArray(value)?value.map(item=>item?dayjs(item):null) as any:null} onChange={dates=>onChange?.(dates?.map(item=>item?.format('YYYY-MM-DD'))??null)} disabledDate={disabledDate} style={{width:'100%'}} />;
-    return <DatePicker {...props} value={value?dayjs(value):null} showTime={settings.dateMode!=='date'} onChange={date=>onChange?.(date?.format(settings.dateMode==='date'?'YYYY-MM-DD':'YYYY-MM-DDTHH:mm:ss')??null)} disabledDate={disabledDate} style={{width:'100%'}} />;
+    const pickerProps = {
+      disabledDate,
+      style: {width:'100%'},
+      onOpenChange: (open: boolean) => { calendarOpen.current = open; },
+      onKeyDown: (event: React.KeyboardEvent) => {
+        // Let the picker handle Escape without closing the form behind it.
+        if (calendarOpen.current && event.key === 'Escape') event.stopPropagation();
+      },
+    };
+    if(settings.dateMode==='range')return <DatePicker.RangePicker {...a11y} {...pickerProps} disabled={disabled} aria-label={label} value={Array.isArray(value)?value.map(item=>item?dayjs(item):null) as any:null} onChange={dates=>onChange?.(dates?.map(item=>item?.format('YYYY-MM-DD'))??null)} />;
+    return <DatePicker {...props} {...pickerProps} value={value?dayjs(value):null} showTime={settings.dateMode!=='date'} onChange={date=>onChange?.(date?.format(settings.dateMode==='date'?'YYYY-MM-DD':'YYYY-MM-DDTHH:mm:ss')??null)} />;
   }
   if(type==='switch')return <Switch {...a11y} aria-label={label} disabled={disabled} checked={Boolean(value)} onChange={onChange} checkedChildren={settings.checkedText||'是'} unCheckedChildren={settings.uncheckedText||'否'} />;
   if(type==='upload') {
@@ -50,11 +77,20 @@ function FieldWidget({value,onChange,type,settings={},options,disabled,placehold
   if(type==='editable-table'||type==='readonly-table') {
     const rows=type==='readonly-table'&&settings.sourceFormId?related:Array.isArray(value)?value:[];
     const columns=settings.columns||[];const readonly=disabled||type==='readonly-table';
-    const update=(index:number,key:string,val:any)=>onChange?.(rows.map((row:any,i:number)=>i===index?{...row,[key]:val}:row));
+    const entries = rows.map((row: any, index: number) => ({row, index}));
+    const changeRows = (next: {row: any; index: number | null}[]) => {
+      if (!onChange || readonly) return;
+      onRowOrderChange?.(next.map(entry => entry.index));
+      onChange(next.map(entry => entry.row));
+    };
+    const update = (index: number, key: string, val: any) => {
+      entries[index] = {index, row: {...rows[index], [key]: val}};
+      changeRows(entries);
+    };
     return <Space direction="vertical" style={{width:'100%'}}><Table size="small" loading={loading} rowKey={row=>String(rows.indexOf(row))} pagination={type==='readonly-table'?(settings.sourceFormId?{current:relatedPage,pageSize:10,total:relatedTotal,onChange:setRelatedPage,showSizeChanger:false}:{pageSize:10}):false} scroll={{x:400}} dataSource={rows} locale={{emptyText:columns.length?'暂无明细':'请先配置明细列'}} columns={[
       ...columns.map(column=>({key:column.key,title:column.label+(column.required?' *':''),render:(_:any,row:any,index:number)=>readonly?String(row[column.key]??'—'):column.type==='number'?<InputNumber aria-label={column.label} value={row[column.key]} onChange={val=>update(index,column.key,val)} />:column.type==='boolean'?<Switch aria-label={column.label} checked={Boolean(row[column.key])} onChange={val=>update(index,column.key,val)}/>:<Input aria-label={column.label} value={row[column.key]} onChange={event=>update(index,column.key,event.target.value)}/>})),
-      ...(!readonly&&settings.allowDelete!==false?[{key:'remove',width:44,render:(_:any,__:any,index:number)=><Button danger type="text" aria-label={`删除明细第 ${index+1} 行`} icon={<DeleteOutlined/>} onClick={()=>onChange?.(rows.filter((_:any,i:number)=>i!==index))}/>}]:[]),
-    ]}/>{!readonly&&settings.allowAdd!==false&&<Button size="small" icon={<PlusOutlined/>} disabled={!columns.length||rows.length>=(settings.maxRows||200)} onClick={()=>onChange?.([...rows,{}])}>新增明细行</Button>}</Space>;
+      ...(!readonly&&settings.allowDelete!==false?[{key:'remove',width:44,render:(_:any,__:any,index:number)=><Button danger type="text" aria-label={`删除明细第 ${index+1} 行`} icon={<DeleteOutlined/>} onClick={()=>changeRows(entries.filter((_:any,i:number)=>i!==index))}/>}]:[]),
+    ]}/>{!readonly&&settings.allowAdd!==false&&<Button size="small" icon={<PlusOutlined/>} disabled={!columns.length||rows.length>=(settings.maxRows||200)} onClick={()=>changeRows([...entries,{row:{},index:null}])}>新增明细行</Button>}</Space>;
   }
   const inputProps={...props,value:value??'',onChange:(event:React.ChangeEvent<HTMLInputElement|HTMLTextAreaElement>)=>onChange?.(event.target.value),onBlur:()=>{if(typeof value==='string')onChange?.(normalizeText(value,settings));},minLength:settings.minLength,maxLength:settings.maxLength};
   if(type==='textarea')return <Input.TextArea {...inputProps} rows={settings.rows||3}/>;
@@ -62,5 +98,7 @@ function FieldWidget({value,onChange,type,settings={},options,disabled,placehold
 }
 
 export default function FieldControl(props:WidgetProps){
-  return <FieldProtection copyMode={props.copyMode} copyText={props.copyText}>{props.masked?<Input id={props.id} aria-label={props.label} value={String(props.value??'')} readOnly disabled placeholder="已脱敏，原值保留"/>:<FieldWidget {...props}/>}</FieldProtection>;
+  // Scope pagination and loaded rows to the source so its first request always uses page one.
+  const tableSource = props.type === 'readonly-table' ? props.settings?.sourceFormId : undefined;
+  return <FieldProtection copyMode={props.copyMode} copyText={props.copyText}>{props.masked?<Input id={props.id} aria-label={props.label} value={String(props.value??'')} readOnly disabled placeholder="已脱敏，原值保留"/>:<FieldWidget key={tableSource} {...props}/>}</FieldProtection>;
 }

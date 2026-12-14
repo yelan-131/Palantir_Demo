@@ -11,11 +11,16 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+from functools import partial
 
+from sqlalchemy import event
+from sqlalchemy.exc import DisconnectionError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.config import settings
+from app.core.database_domains import DOMAIN_SEARCH_PATH, TABLE_DOMAINS, domains_enabled
 from app.core.logging import get_logger
+from app.core.postgres_client import CONNECT_TIMEOUT, open_writer
 
 logger = get_logger(__name__)
 
@@ -23,12 +28,37 @@ logger = get_logger(__name__)
 def _json_serializer(value):
     return json.dumps(value, ensure_ascii=False)
 
+
+async def _cluster_connection(server_settings):
+    try:
+        return await open_writer(settings, server_settings=server_settings)
+    except Exception:
+        # The request boundary maps SQLAlchemy exceptions to DATABASE_UNAVAILABLE.
+        raise OperationalError(None, None, ConnectionError("PostgreSQL writer unavailable")) from None
+
+
+def _require_writer(connection, _record, _proxy):
+    # Checkout is before the caller has a transaction. Pool retries therefore
+    # replace an unusable socket without reissuing any business statement.
+    try:
+        writable = connection.run_async(lambda db: db.fetchval(
+            "SELECT NOT pg_is_in_recovery() AND current_setting('transaction_read_only')='off'",
+            timeout=CONNECT_TIMEOUT,
+        ))
+    except Exception:
+        raise DisconnectionError("Writer check failed") from None
+    if writable is not True:
+        raise DisconnectionError("Database became read-only")
+
+
 # ── Engine selection ──────────────────────────────────────
 _sqlite_path = settings.SQLITE_DB_PATH or os.path.join(os.path.dirname(__file__), "..", "manufoundry.db")
 _sqlite_url = f"sqlite+aiosqlite:///{os.path.abspath(_sqlite_path)}"
 
 DB_TYPE = "postgresql"
 _engine = None
+POOL_SIZE = 5
+POOL_OVERFLOW = 5
 
 if settings.DATABASE_BACKEND.lower() == "sqlite":
     if settings.IS_PRODUCTION:
@@ -42,14 +72,22 @@ if settings.DATABASE_BACKEND.lower() == "sqlite":
 else:
     try:
         import asyncpg  # noqa: F401
+        server_settings = {"search_path": DOMAIN_SEARCH_PATH} if domains_enabled() else {}
+        if "," in settings.POSTGRES_HOST:
+            connection = {"async_creator": partial(_cluster_connection, server_settings)}
+        else:
+            connection = {"connect_args": {"server_settings": server_settings} if server_settings else {}}
         _engine = create_async_engine(
             settings.DATABASE_URL,
             echo=settings.SQL_ECHO,
             json_serializer=_json_serializer,
-            pool_size=5,
-            max_overflow=5,
-            pool_pre_ping=True,
+            pool_size=POOL_SIZE,
+            max_overflow=POOL_OVERFLOW,
+            pool_pre_ping="," not in settings.POSTGRES_HOST,
+            **connection,
         )
+        if "," in settings.POSTGRES_HOST:
+            event.listen(_engine.sync_engine, "checkout", _require_writer)
         DB_TYPE = "postgresql"
     except ImportError as exc:
         raise RuntimeError("asyncpg is required for PostgreSQL database access") from exc
@@ -105,13 +143,40 @@ async def close_connections():
 
 # ── Bootstrap (SQLite demo mode only) ─────────────────────
 async def init_db():
-    """Auto-create tables and seed data for SQLite mode.
+    """Bootstrap SQLite or check the migrated domain layout without writing.
 
     PostgreSQL deployments must use Alembic migrations and a separate
     seed script (`scripts/seed_data.py`).
     """
     if DB_TYPE != "sqlite":
-        logger.info("init_db skipped: DB_TYPE=%s (use Alembic for non-SQLite)", DB_TYPE)
+        if domains_enabled():
+            async with _engine.connect() as conn:
+                if settings.IS_PRODUCTION:
+                    can_create = await conn.exec_driver_sql(
+                        "SELECT nspname FROM pg_namespace WHERE nspname = ANY(current_schemas(false)) "
+                        "AND has_schema_privilege(oid, 'CREATE')"
+                    )
+                    expected = {"business"} if settings.FORM_DDL_ENABLED is True else set()
+                    if set(can_create.scalars()) != expected:
+                        raise RuntimeError("Check runtime or designer privileges before enabling domain mode")
+                rows = await conn.exec_driver_sql(
+                    "SELECT table_name, table_schema FROM information_schema.tables "
+                    "WHERE table_schema = ANY(current_schemas(false)) AND table_type = 'BASE TABLE'"
+                )
+                missing = set(TABLE_DOMAINS.items()) - set(rows.tuples())
+                if missing:
+                    raise RuntimeError(
+                        f"Domain tables missing or inaccessible ({len(missing)}). "
+                        "Check migration 0061 and domain role grants."
+                    )
+                from app.services.form_engine.physical import verify_domain_forms
+
+                from app.core.config_documents import GROUPS, document_read_mode, verify_document_storage
+
+                await verify_document_storage(conn, {g for g in GROUPS if document_read_mode(g) != "legacy"})
+                await verify_domain_forms(conn)
+        else:
+            logger.info("init_db skipped: DB_TYPE=%s (use Alembic for non-SQLite)", DB_TYPE)
         return
 
     from app.core.agent_registry_schema import ensure_sqlite_tenant_registry_schema
@@ -129,6 +194,7 @@ async def init_db():
         await _ensure_sqlite_business_tenant_columns(conn)
         await _ensure_sqlite_saas_hardening_columns(conn)
         await _ensure_sqlite_application_columns(conn)
+        await _ensure_sqlite_workflow_source_columns(conn)
         await _ensure_sqlite_audit_columns(conn)
         await conn.run_sync(ensure_sqlite_tenant_registry_schema)
         await conn.run_sync(install_application_menu_tools)
@@ -281,6 +347,28 @@ async def _ensure_sqlite_ai_memory_columns(conn) -> None:
     for column_name, definition in definitions.items():
         if column_name not in columns:
             await conn.execute(text(f"ALTER TABLE ai_memory_entries ADD COLUMN {column_name} {definition}"))
+
+
+async def _ensure_sqlite_workflow_source_columns(conn) -> None:
+    """Upgrade older local SQLite files without rewriting the workflow state."""
+    from sqlalchemy import text
+
+    columns = {row[1] for row in await conn.execute(text("PRAGMA table_info(workflow_instances)"))}
+    if "form_id" not in columns:
+        await conn.execute(text("ALTER TABLE workflow_instances ADD COLUMN form_id INTEGER"))
+    if "record_id" not in columns:
+        await conn.execute(text(
+            "ALTER TABLE workflow_instances ADD COLUMN record_id INTEGER "
+            "CONSTRAINT ck_workflow_instance_source CHECK (record_id IS NULL OR form_id IS NOT NULL)"
+        ))
+    await conn.execute(text(
+        "CREATE INDEX IF NOT EXISTS ix_workflow_instances_source_status "
+        "ON workflow_instances (tenant_id, record_id, form_id, status)"
+    ))
+    await conn.execute(text(
+        "CREATE INDEX IF NOT EXISTS ix_workflow_approvals_instance_id_id "
+        "ON workflow_approvals (instance_id, id)"
+    ))
 
 
 async def _ensure_sqlite_audit_columns(conn) -> None:

@@ -1,0 +1,61 @@
+.component-page-editor-toolbar .component-edit-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-inline-start: 8px;
+}
+.component-edit-state::before {
+  content: "";
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.component-edit-state[data-dirty] { color: var(--canon-warning); }
+.component-page[data-editor-mode="source"] .analytics-editor-heading .property-inspector-header,
+.component-page[data-editor-mode="source"] .analytics-editor-heading .property-inspector-header > div:first-child {
+  gap: 6px;
+}
+.component-page .analytics-selected-widget > .component-frame-header {
+  background-color: color-mix(in srgb, var(--mf-primary) 5%, transparent);
+}
+.tech-white-shell .app-content .component-page .analytics-selected-widget .analytics-widget-select > .anticon {
+  opacity: 1;
+  color: var(--mf-primary);
+}
+.component-page .property-inspector-row:focus-within > .property-inspector-label > label {
+  color: var(--canon-primary);
+}
+
+@keyframes component-inspector-in {
+  from { opacity: .4; transform: translateX(12px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes component-editor-in {
+  from { opacity: .62; }
+  to { opacity: 1; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .component-page[data-editor-mode="edit"] .analytics-settings-page {
+    animation: component-inspector-in var(--ui-motion-standard) var(--ui-motion-ease);
+  }
+  .component-page[data-editor-mode="preview"] .component-page-canvas-host,
+  .component-page[data-editor-mode="edit"] .analytics-settings-page .analytics-editor-panel-body,
+  .component-page-source-editor,
+  .component-page-editor-toolbar .component-edit-state {
+    animation: component-editor-in var(--ui-motion-standard) var(--ui-motion-ease);
+  }
+  .component-page .analytics-editable-widget > .component-frame-header {
+    transition: background-color var(--ui-motion-fast) ease;
+  }
+  .component-page .property-inspector-row > .property-inspector-label > label {
+    transition: color var(--ui-motion-fast) ease;
+  }
+  .component-page .analytics-save-indicator {
+    transition: background-color var(--ui-motion-fast) ease, box-shadow var(--ui-motion-fast) ease;
+  }
+  .tech-white-shell .app-content .component-page .component-page-widget.analytics-editable-widget {
+    transition: outline-color var(--ui-motion-fast) ease, box-shadow var(--ui-motion-fast) ease,
+      border-color var(--ui-motion-fast) ease, opacity var(--ui-motion-fast) ease;
+  }
+}

@@ -1,4 +1,4 @@
-/* The outer page scrolls horizontally on small screens; each column owns vertical scrolling. */
+/* Each column owns vertical scrolling. */
 .tech-white-shell .content-surface:has(.app-assembly-workspace) {
   overflow-x: auto;
   overflow-y: hidden;
@@ -184,11 +184,33 @@
 }
 @media (max-width: 1100px) {
   .tech-white-shell .content-surface:has(.app-assembly-workspace) { overflow: auto; }
-  .tech-white-shell .navigation-area-page:has(> .app-admin-workspace > .app-assembly-workspace), .tech-white-shell .app-admin-workspace:has(> .app-assembly-workspace), .app-assembly-workspace { height: auto; }
-  .tech-white-shell .app-assembly-workspace .assembly-grid { min-width: 0; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto; }
-  .app-assembly-workspace .assembly-grid > .ant-col { height: 480px; }
-  .app-assembly-workspace .assembly-grid > .ant-col:last-child { height: 640px; }
-  .app-assembly-workspace .assembly-grid > .assembly-app-column { height: auto; max-height: 320px; }
+  .app-assembly-workspace { container: assembly / inline-size; }
+  .tech-white-shell .app-assembly-workspace .assembly-grid {
+    --assembly-column-gap: 12px;
+    grid-template-columns: minmax(0, 1fr) minmax(306px, 40%);
+    grid-template-rows: auto minmax(300px, 1fr);
+  }
+  .assembly-app-column { grid-column: 1 / -1; }
+  .assembly-resource-picker { display: flex; width: 100%; gap: 8px; align-items: center; }
+  .assembly-resource-picker > .ant-select { flex: 1; min-width: 0; }
+  .assembly-resource-picker > .ant-btn { flex: none; }
+  @container assembly (max-width: 620px) {
+    .tech-white-shell .app-assembly-workspace .assembly-grid {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: auto minmax(196px, 2fr) minmax(260px, 3fr);
+    }
+  }
+  @container assembly (max-width: 360px) {
+    .assembly-workspace-inspector > .property-inspector-header {
+      flex-wrap: wrap;
+      gap: 4px;
+      padding-block: 8px;
+    }
+    .assembly-workspace-inspector > .property-inspector-header > div:first-child { flex-basis: 100%; }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .assembly-menu-card .assembly-menu-chevron { transition: none; }
 }
 .tech-white-shell .app-content .app-admin-workspace .app-assembly-workspace { min-width: 0; width: 100%; }
 .tech-white-shell .app-content .assembly-resources-card .assembly-form-card.bound { background: var(--mf-panel); }

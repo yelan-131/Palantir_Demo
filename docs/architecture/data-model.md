@@ -1,6 +1,6 @@
 # 数据模型
 
-更新日期：2026-12-01（表结构、迁移和页面装配流程核对至 0.3.27 草稿）
+2026-12-13 核对了 0.3.28 开发草稿的 ORM 表和迁移历史。页面装配等其他说明沿用 2026-12-01 的核对结果。可选的表归属、流程关联及后续存储设计见[数据库分域与优化设计](../design/database/README.md)。
 
 关系表定义见 `backend/app/models/relational.py`，Neo4j 标签见 `backend/app/models/graph_models.py`，数据库迁移见 `backend/alembic/versions/`，表单物理表由 `backend/app/services/form_engine/` 管理。
 
@@ -8,14 +8,14 @@
 
 | 存储 | 内容 |
 | --- | --- |
-| PostgreSQL（或本地 SQLite） | 下文列出的 105 张 ORM 表，以及按需创建的表单物理表 |
+| PostgreSQL（或本地 SQLite） | 代码定义 106 张 ORM 表，运行时按需创建表单物理表。PostgreSQL 空库迁移还会创建 4 张非 ORM 管理表及版本表。已有库需[单独核对](../design/database/catalog.md) |
 | 表单物理表 | 物理存储表单的业务数据。新表命名为 `t<租户ID>_business_<编码>` 或 `t<租户ID>_analysis_<编码>`，历史表可沿用无租户前缀的 `business_<编码>` 或 `analysis_<编码>` |
 | Neo4j | 制造业对象图，可由种子数据或同步接口重建 |
 | 文件目录 | 表单附件（`FORM_FILE_STORAGE_DIR`）、知识资产（`KNOWLEDGE_STORAGE_DIR`） |
 
 约定：
 
-- 除下列 9 张表外，所有表都带 `tenant_id`，服务层按当前租户过滤：`tenants`、`system_settings`（平台级）、`meta_models`、`meta_fields`、`meta_relations`、`page_configs`、`model_versions`（旧版模型驱动，按平台共享）、`workflow_approvals`（经所属流程实例确定租户）、`ai_confirmation_tokens`。
+- 106 张 ORM 表中有 96 张直接声明了 `tenant_id`。其余 10 张为 `tenants`、`system_settings`、`meta_models`、`meta_fields`、`meta_relations`、`page_configs`、`model_versions`、`workflow_approvals`（经流程实例确定租户）、`ontology_source_properties`（通过对象来源关联）、`ai_confirmation_tokens`。
 - 大多数表混入 `TimestampMixin`，带 `created_at`、`updated_at`。
 - JSON 列在 PostgreSQL 中是 JSON/JSONB，在 SQLite 中是 JSON 文本；写入时使用 `ensure_ascii=False`。
 
@@ -50,7 +50,7 @@
 | `application_roles`、`application_menus` | 应用可见角色、旧版应用菜单 |
 | `application_menu_nodes` | 应用菜单树：节点类型、关联表单 `form_id` 或路由、是否默认入口、排序、`config`（权限等） |
 | `application_forms` | 应用与表单的绑定 |
-| `forms` | 表单定义：编码、`storage_mode`、`table_name`、状态、`config`（设计器配置、审批、视图页签等） |
+| `forms` | 从 `0060` 起编码和物理表名分别在租户内唯一。表单定义包含编码、`storage_mode`、`table_name`、状态、`config`（设计器配置、审批、视图页签等） |
 | `form_fields` | 字段：名称、类型、控件、必填、列表/表单可见、选项、`ui_config` 等 |
 | `form_layouts`、`form_actions`、`form_permissions` | 布局、动作按钮、表单级与字段级权限 |
 | `form_versions` | 发布快照：`version`、`snapshot`、`impact_report`、发布人与时间；运行期字段以最新快照为准 |
@@ -73,8 +73,8 @@
 | --- | --- |
 | `workflow_defs` | 流程定义：节点、路由条件、自动下发等配置在 `config`，`version` 为当前版本号 |
 | `workflow_def_versions` | 每个版本的不可变快照 |
-| `workflow_instances` | 流程实例：启动时固定 `workflow_version`，`form_data` 为业务数据，`workflow_state` 为运行状态（当前节点、执行路径、下发状态等） |
-| `workflow_approvals` | 审批记录 |
+| `workflow_instances` | 启动时固定 `workflow_version`，`form_data` 保存业务快照，`workflow_state` 保存运行状态和路由变量。从 `0058` 起，可用 `tenant_id + form_id + record_id` 定位[来源单据](../design/database/workflow.md) |
+| `workflow_approvals` | 通过流程实例确定租户。从 `0058` 起，按 `(instance_id, id)` 建索引 |
 | `notifications` | 站内通知 |
 
 ### 2.6 旧版模型驱动（6）
@@ -90,9 +90,9 @@
 | `rules` | 校验规则与触发器 |
 | `scheduled_jobs` | 定时任务定义 |
 | `audit_logs` | 审计日志（登录、权限变更、业务记录写入等） |
-| `system_settings` | 键值形式的平台设置，例如 AI 设置 |
+| `system_settings` | 键值形式的平台设置，例如 AI 设置。自 `0059` 起，PostgreSQL 使用 JSONB，SQLite 保留 JSON |
 
-### 2.8 数据集成与语义资产（19）
+### 2.8 数据集成与语义资产（20）
 
 | 表 | 用途 |
 | --- | --- |
@@ -103,6 +103,7 @@
 | `ontology_objects`、`ontology_fields`、`ontology_relations` | 本体对象、字段、关系 |
 | `ontology_object_sources`、`ontology_source_properties` | 对象的记录来源表单（一个对象可有多个来源，记录取并集）、业务主键与属性到表单字段的映射 |
 | `ontology_relation_rules` | 关系的实例匹配规则，目前为 `property_match`（来源对象属性值等于目标对象主键） |
+| `ontology_links` | 显式记录关联，保存关系 ID、两端表单和记录 ID、记录创建时间及操作人 |
 | `ontology_record_metadata` | 按租户、对象、来源表单和记录 ID 保存对象记录的标签、自定义属性、属性显示名称、隐藏设置和独立 Markdown 笔记。读取时以来源记录的创建时间核对记录身份 |
 | `ontology_mappings`、`ontology_mapping_layouts` | 数据资产到本体的映射及映射画布布局 |
 | `ontology_candidates` | 由元数据或 AI 生成、待审核的本体候选 |
@@ -140,7 +141,7 @@
 | 归档字段 | 只改元数据 | 保留物理列，不删除数据 |
 
 两种方式都通过 `services/records.py` 读写，统一处理租户、权限、字段投影、编码、校验和审计。业务数据中的值不能覆盖记录的保留元数据（ID、状态、创建人等）。
-`scripts/materialize_business_forms.py` 可把 JSON 存储的正式表单迁移到物理表，`scripts/archive_migrated_dynamic_records.py` 归档迁移后的旧记录。
+[物理化脚本](../../scripts/materialize_business_forms.py)按租户迁移未绑定物理表的动态表单，默认只预览。写入须显式指定 `--apply`，新表沿用原单据 ID 和创建时间。旧记录保留，归档单独进行。参见[维护说明](../design/database/tenant-upgrade.md)。
 
 新表单默认使用物理表：`POST /api/v1/forms` 收到 `storage_mode=dynamic` 且没有 `table_name` 时，会改为 `physical_table` 并按租户生成表名；复制表单（`services/form_admin.py`）和 AI 创建表单同样生成物理表。JSON 存储仍用于早期创建的表单。因此，表单配置并不都是“只改元数据”：创建物理表单和加字段会执行 `CREATE TABLE`、`ALTER TABLE`，统一由 `form_engine/physical.py` 完成，界面与 AI 的字段操作都经过 `services/form_fields.py`，AI 处理函数中不要另写建表语句。
 
@@ -169,7 +170,7 @@
 
 ## 5. 迁移历史
 
-当前草稿包含 53 个 Alembic 迁移，唯一迁移头为 `0052_tenant_invite_delivery`。`0021` 有两个并行迁移，在 `0022` 合并。全新数据库在 `0001_initial` 中用当前 ORM 模型执行 `create_all`。后续迁移须兼容已存在的表、列和索引，继续执行数据回填、种子安装等步骤。
+当前草稿包含 64 个 Alembic 迁移，唯一迁移头为 `0062_config_documents`。默认 `public` 部署使用 `0060_form_tenant_keys`。分域部署使用 `0061_domain_schemas`，也可单独启用 `0062` 的配置投影。`0021` 有两个并行迁移，在 `0022` 合并。`0052` 的两个分支在 `0054` 合并。全新数据库在 `0001_initial` 中用当前 ORM 模型执行 `create_all`。后续迁移须兼容已存在的表、列和索引，继续执行数据回填、种子安装等步骤。
 
 | 迁移 | 内容 |
 | --- | --- |
@@ -196,6 +197,15 @@
 | `0050_mapped_form_sync` | 映射同步绑定和执行回执 |
 | `0051_ontology_record_metadata` | 对象记录元数据 |
 | `0052_tenant_invite_delivery` | 为租户邀请增加可空的 `email_delivered`，记录邮件投递结果 |
+| `0052_ontology_sources_rules` | 将对象来源、属性对应和关系匹配规则写入独立表 |
+| `0053`、`0054` | 批量审计事件的上下级关联，合并本体和审计分支 |
+| `0055_ontology_links` | 保存对象记录间的显式关联 |
+| `0056`、`0057` | 审计增加 IP 地址、执行来源和 AI 运行编号 |
+| [`0058`](../../backend/alembic/versions/0058_workflow_source_keys.py) | 实例新增可空来源列、来源约束和复合索引，审批明细新增索引。历史回填须独立执行 |
+| [`0059`](../../backend/alembic/versions/0059_restore_baseline.py) | 补齐七张基线表和索引，核对时间戳，统一租户配置和平台设置类型 |
+| [`0060`](../../backend/alembic/versions/0060_form_tenant_keys.py) | 校验租户、表名和唯一索引，移除表单编码的全局唯一限制。[升级与回退](../design/database/tenant-upgrade.md) |
+| [`0061`](../../backend/alembic/versions/0061_domain_schemas.py) | 将固定表和登记的表单物理表原位迁入 11 个 Schema，保留版本表与未登记的备份。[切换、授权和回退](../design/database/schema-migration.md) |
+| [`0062`](../../backend/alembic/versions/0062_config_documents.py) | 流程、表单、组件页面共七个字段增加可空 JSONB 列及同步触发器。保留原文，按租户分批回填。[配置切换步骤](../design/database/config-documents.md) |
 
 新增迁移的规则见[后端开发指南](../development/backend.md#6-数据库与迁移)。
 

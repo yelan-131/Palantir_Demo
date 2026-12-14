@@ -1,6 +1,7 @@
 import { CloseOutlined, PlusOutlined } from '@/components/Icon/ant';
 import { Button, Dropdown, Input, Tag, Tooltip, Typography } from 'antd';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
+import { useRequestEffect } from '@/hooks/useRequestEffect';
 import KnowledgeReader from '../../components/KnowledgeReader';
 import {
   readObjectRecord, relationshipRecordMetadataLimits,
@@ -185,7 +186,7 @@ export default function RelationshipObjectWiki({
   const tags = (editingMetadata ? recordMetadataDraft.tags : recordMetadata?.tags) ?? [];
   const label = relationshipNodeLabel(node);
 
-  useEffect(() => {
+  useRequestEffect(() => {
     if (!needsDetail) return;
     const controller = new AbortController();
     readObjectRecord(typeId, key, controller.signal).then(response => {

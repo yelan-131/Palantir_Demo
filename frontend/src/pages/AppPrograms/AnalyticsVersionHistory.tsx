@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { deferEffect } from '@/utils/deferEffect';
 import { Alert, Button, Empty, Spin } from 'antd';
 import { CheckOutlined, DownOutlined, EyeOutlined, HistoryOutlined, ReloadOutlined, RollbackOutlined } from '@/components/Icon/ant';
 import { getAnalyticsVersion, listAnalyticsVersions } from './analyticsApi';
@@ -55,7 +56,7 @@ export default function AnalyticsVersionHistory({ programId, draft, refreshKey, 
     }
   }, [programId, context]);
 
-  useEffect(() => {
+  useEffect(() => deferEffect(() => {
     setItems([]);
     setTotal(0);
     setNextOffset(0);
@@ -66,7 +67,7 @@ export default function AnalyticsVersionHistory({ programId, draft, refreshKey, 
     ++detailRequest.current;
     void loadPage();
     return () => { ++listRequest.current; ++detailRequest.current; };
-  }, [loadPage]);
+  }), [loadPage]);
 
   const loadDetail = async (version: number) => {
     if (disabled) return;

@@ -15,10 +15,12 @@ import type { PlatformForm, PlatformFormField, PlatformFormPublishReport } from 
 import { FormAppearanceHeader, normalizeFormAppearance, type FormAppearance } from '@/components/FormLayout/formAppearance';
 import { PropertyGroup, PropertyInspectorHeader, PropertyRow } from '@/components/PropertyInspector';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useRequestEffect } from '@/hooks/useRequestEffect';
 import { normalizeViewConfig } from '@/utils/viewConfig';
 import type { ViewConfig } from '@/utils/viewConfig';
 import { applyAiLayoutOperations, describeAiLayout } from '@/utils/aiFormLayout';
 import { restoreDesignerLayout } from './designerLayout';
+import { initialLayoutHistory, layoutChanged, stepLayoutHistory, updateLayoutHistory } from './layoutHistory';
 import { createPortal } from 'react-dom';
 import { createUuid } from '@/utils/uuid';
 import { normalizeSelection, parseStaticOptions, selectionConfigErrors, selectionCountError, staticOptionErrors } from '@/utils/selectOptions';
@@ -135,30 +137,18 @@ export default function FormSettingsPage({ formId, editSourceForm = false, initi
   const [draftReviewReady, setDraftReviewReady] = useState(false);
   const isPlatformFormRoute = Boolean(formId && isNumericFormRouteId(formId));
   const [databaseFieldsByForm, setDatabaseFieldsByForm] = useState<Record<string, DesignerField[]>>({});
-  const [databaseMetaByForm, setDatabaseMetaByForm] = useState<Record<string, {
-    dataSource?: string;
-    description?: string;
-    kind?: DesignerConfig['kind'];
-    name?: string;
-    code?: string;
-  }>>({});
-  const sourceKind = databaseMetaByForm[staticBaseConfig.id]?.kind || staticBaseConfig.kind;
-  const editsAnalysisSourceForm = editSourceForm && sourceKind === 'analysis';
+  const [resolvedForm, setResolvedForm] = useState<{route: string; config: DesignerConfig}>();
+  const sourceConfig = !aiFormDraft && resolvedForm?.route === staticBaseConfig.id ? resolvedForm.config : staticBaseConfig;
+  const editsAnalysisSourceForm = editSourceForm && sourceConfig.kind === 'analysis';
   const baseConfig = useMemo<DesignerConfig>(() => {
     const databaseFields = databaseFieldsByForm[staticBaseConfig.id];
-    const databaseMeta = databaseMetaByForm[staticBaseConfig.id];
-    if (!databaseFields && !databaseMeta && !editsAnalysisSourceForm) return staticBaseConfig;
+    if (!databaseFields && !editsAnalysisSourceForm) return sourceConfig;
     return {
-      ...staticBaseConfig,
-      id: databaseMeta?.code || staticBaseConfig.id,
-      name: databaseMeta?.name || staticBaseConfig.name,
-      createTitle: databaseMeta?.name ? `新增${databaseMeta.name}` : staticBaseConfig.createTitle,
-      kind: editsAnalysisSourceForm ? 'business' : sourceKind,
-      fields: databaseFields ?? staticBaseConfig.fields,
-      dataSource: databaseMeta?.dataSource || staticBaseConfig.dataSource,
-      description: databaseMeta?.description || staticBaseConfig.description,
+      ...sourceConfig,
+      kind: editsAnalysisSourceForm ? 'business' : sourceConfig.kind,
+      fields: databaseFields ?? sourceConfig.fields,
     };
-  }, [databaseFieldsByForm, databaseMetaByForm, editsAnalysisSourceForm, sourceKind, staticBaseConfig]);
+  }, [databaseFieldsByForm, editsAnalysisSourceForm, sourceConfig, staticBaseConfig.id]);
   const isAnalysisDesigner = baseConfig.kind === 'analysis';
   useShellPageTitle(permissionOnly ? `${baseConfig.name} · 权限管理` : `${baseConfig.name}配置`, Boolean(aiFormDraft) || permissionOnly);
   const [activeTab, setActiveTab] = useState<DesignerTab>(initialTab);
@@ -167,7 +157,8 @@ export default function FormSettingsPage({ formId, editSourceForm = false, initi
   const [storedViewConfig, setViewConfig] = useState<ViewConfig>(() => makeDesignerViewConfig(baseConfig));
   const [identityUsers, setIdentityUsers] = useState<Array<{ id: number; username: string; label: string }>>([]);
   const [analyticsDesign, setAnalyticsDesign] = useState<AnalyticsDesign>(() => makeDefaultAnalyticsDesign(baseConfig));
-  const [layoutControls, setLayoutControls] = useState<LayoutControl[]>(baseConfig.fields.map(makeFieldControl));
+  const [layout, setLayout] = useState(() => initialLayoutHistory(baseConfig.fields.map(makeFieldControl)));
+  const { controls: layoutControls, history, future } = layout;
   const [selectedControlId, setSelectedControlId] = useState<string>('');
   const [defaultValueDraft, setDefaultValueDraft] = useState<{ controlId: string; rule: DefaultValueRule; fixed: string } | null>(null);
   const [calculationDraft, setCalculationDraft] = useState<{ controlId: string; rule: CalculationRule; samples: Record<string, unknown> } | null>(null);
@@ -182,10 +173,10 @@ export default function FormSettingsPage({ formId, editSourceForm = false, initi
   const [containerTabs, setContainerTabs] = useState<Record<string, string>>({});
   const [copiedTree, setCopiedTree] = useState<LayoutControl[]>([]);
   const [copiedControl, setCopiedControl] = useState<LayoutControl | null>(null);
-  const [history, setHistory] = useState<LayoutControl[][]>([]);
-  const [future, setFuture] = useState<LayoutControl[][]>([]);
   const [librarySearch, setLibrarySearch] = useState('');
-  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
+  const [otherChanges, setOtherChanges] = useState(false);
+  const hasLayoutChanges = useMemo(() => layoutChanged(layout), [layout]);
+  const hasUnsavedChanges = otherChanges || hasLayoutChanges;
   const [canvasSettings,setCanvasSettings]=useState({columns:2,gap:12});
   const [showCanvasGrid, setShowCanvasGrid] = useState(false);
   const [formAppearance, setFormAppearance] = useState<FormAppearance>({});
@@ -206,7 +197,8 @@ export default function FormSettingsPage({ formId, editSourceForm = false, initi
   const restoredDesignFormId = useRef<number | null>(null);
   useEffect(() => { restoredDesignFormId.current = null; }, [staticBaseConfig.id]);
   const [draggedControlId, setDraggedControlId] = useState('');
-  const [dropHint, setDropHint] = useState<{ controlId: string; position: DropPosition } | null>(null);
+  const [dropHint, setDropHint] = useState<CanvasScope['dropHint']>(null);
+  const draggedTree = useMemo(() => draggedControlId ? layoutDescendants(layoutControls, draggedControlId) : null, [layoutControls, draggedControlId]);
   const [isCanvasDragActive, setCanvasDragActive] = useState(false);
   const [fieldDefaultValueDrafts, setFieldDefaultValueDrafts] = useState<Record<string, string>>({});
   const ruleOpeningValue=useRef<{id:string;key:ControlRuleKey;value:ControlRule}|null>(null);
@@ -263,19 +255,14 @@ export default function FormSettingsPage({ formId, editSourceForm = false, initi
   const permissionRoles = identityRoles.length ? identityRoles : baseConfig.roles;
   const permissionOrgUnits = identityOrgUnits.filter((org) => org.status !== 'inactive');
   const permissionOrgUnitIds = permissionOrgUnits.map((org) => org.id);
-  const permissionOrgUnitKey = permissionOrgUnitIds.join(',');
   const permissionOrgUnitOptions = permissionOrgUnits.map((org) => ({
     value: org.id,
     label: org.code ? `${org.name} / ${org.code}` : org.name,
   }));
+  // Loading the role directory must not replace edits made while it was in flight.
   useEffect(() => {
-    if (!platformForm) return;
-    const configDrafts = permissionDraftsFromConfig(platformForm.config);
-    const rowDrafts = formPermissionRows.length
-      ? permissionDraftsFromRows(formPermissionRows, identityRoleRecords, baseConfig.fields, permissionOrgUnitIds)
-      : {};
-    setPermissionDrafts(configDrafts);
-  }, [baseConfig.fields, formPermissionRows, identityRoleRecords, permissionOrgUnitKey, platformForm]);
+    if (platformForm) setPermissionDrafts(permissionDraftsFromConfig(platformForm.config));
+  }, [platformForm]);
   const [selectedPermissionRole, setSelectedPermissionRole] = useState('');
   const [fieldPermissionQuery, setFieldPermissionQuery] = useState('');
   const [fieldPermissionFilter, setFieldPermissionFilter] = useState<'all' | 'hidden' | 'editable' | 'required' | 'exportable'>('all');
@@ -298,7 +285,7 @@ export default function FormSettingsPage({ formId, editSourceForm = false, initi
       const baseDraft = current[activePermissionRole] || activePermissionDraft;
       return { ...current, [activePermissionRole]: updater(baseDraft) };
     });
-    setHasUnsavedChanges(true);
+    setOtherChanges(true);
   };
   const updateRoleFieldPermission = (field: DesignerField, index: number, patch: Partial<ReturnType<typeof getRoleFieldPermission>>) => {
     const currentPermission = getRoleFieldPermission(field, index);
@@ -317,7 +304,7 @@ export default function FormSettingsPage({ formId, editSourceForm = false, initi
   const updateFieldDefaultValue = (field: DesignerField | undefined, value: string) => {
     if (!field) return;
     setFieldDefaultValueDrafts((current) => ({ ...current, [field.key]: value }));
-    setHasUnsavedChanges(true);
+    setOtherChanges(true);
   };
   const previewFlowNodes = useMemo(
     () => associatedPreviewNodes(professionalFlowConfig.nodes, hasAssociatedFlow),
@@ -355,16 +342,24 @@ export default function FormSettingsPage({ formId, editSourceForm = false, initi
     setSelectedControlId('');
   }, [requestedTab, initialTab]);
 
-  useEffect(() => {
-    adminListUsers().then((response) => setIdentityUsers((response.data?.data || [])
-      .filter((user: any) => user.is_active !== false)
-      .map((user: any) => ({ id: Number(user.id), username: String(user.username), label: `${user.display_name || user.username} (${user.username})` }))))
-      .catch(() => message.warning('用户列表加载失败，暂时无法选择绑定用户，请刷新重试'));
+  // Ignore directory results as soon as this editor leaves the screen, including late toasts.
+  const directoryMounted = useRef(false);
+  useLayoutEffect(() => {
+    directoryMounted.current = true;
+    return () => { directoryMounted.current = false; };
   }, []);
-
-  useEffect(() => {
+  useRequestEffect(() => {
+    adminListUsers().then((response) => {
+      if (!directoryMounted.current) return;
+      setIdentityUsers((response.data?.data || [])
+        .filter((user: any) => user.is_active !== false)
+        .map((user: any) => ({ id: Number(user.id), username: String(user.username), label: `${user.display_name || user.username} (${user.username})` })));
+    }).catch(() => {
+      if (directoryMounted.current) message.warning('用户列表加载失败，暂时无法选择绑定用户，请刷新重试');
+    });
     Promise.all([adminListRoles(), adminListOrgUnits()])
       .then(([roleRes, orgRes]) => {
+        if (!directoryMounted.current) return;
         const roleRecords = (roleRes.data?.data || []).map((role: any) => ({
           id: Number(role.id),
           name: String(role.name || ''),
@@ -382,6 +377,7 @@ export default function FormSettingsPage({ formId, editSourceForm = false, initi
           .filter((org: { id: number; name: string }) => Number.isFinite(org.id) && org.name));
       })
       .catch(() => {
+        if (!directoryMounted.current) return;
         setIdentityRoles([]);
         setIdentityOrgUnits([]);
       });
@@ -397,18 +393,16 @@ export default function FormSettingsPage({ formId, editSourceForm = false, initi
     if (aiFormDraft && initializedAiDraft.current === aiFormDraft.id) return;
     initializedAiDraft.current = aiFormDraft?.id;
     setDraftReviewReady(false);
-    const nextControls = baseConfig.fields.map(makeFieldControl);
-    setLayoutControls(nextControls);
+    const nextControls = staticBaseConfig.fields.map(makeFieldControl);
+    setLayout(initialLayoutHistory(nextControls));
     setSelectedControlId(nextControls[0]?.id || '');
-    setSelectedAssetKey(baseConfig.fields[0]?.key || '');
-    setViewConfig(makeDesignerViewConfig(baseConfig));
-    setAnalyticsDesign(makeDefaultAnalyticsDesign(baseConfig));
-    setVersion(baseConfig.version);
+    setSelectedAssetKey(staticBaseConfig.fields[0]?.key || '');
+    setViewConfig(makeDesignerViewConfig(staticBaseConfig));
+    setAnalyticsDesign(makeDefaultAnalyticsDesign(staticBaseConfig));
+    setVersion(staticBaseConfig.version);
     setCopiedControl(null);
-    setHistory([]);
-    setFuture([]);
     setLibrarySearch('');
-    setHasUnsavedChanges(Boolean(aiFormDraft));
+    setOtherChanges(Boolean(aiFormDraft));
     setPreviewOpen(false);
     setVersionPanelOpen(false);
     setPreviewFlowNodeId('');
@@ -420,7 +414,7 @@ export default function FormSettingsPage({ formId, editSourceForm = false, initi
     setFieldDefaultValueDrafts({});
     setRuleModal(null);
     workflowEdit.current = undefined;
-    setProfessionalFlowConfig(makeProfessionalFlowConfig(baseConfig));
+    setProfessionalFlowConfig(makeProfessionalFlowConfig(staticBaseConfig));
     setPlatformForm((current) => {
       if (!current) return null;
       if (current.code === staticBaseConfig.id || String(current.id) === staticBaseConfig.id) return current;
@@ -430,11 +424,11 @@ export default function FormSettingsPage({ formId, editSourceForm = false, initi
     setFormPermissionRows([]);
     setWorkflowMeta({});
     setPermissionDrafts({});
-    const nextFlowNodes = makeFlowNodes(baseConfig.flowSteps);
+    const nextFlowNodes = makeFlowNodes(staticBaseConfig.flowSteps);
     setFlowNodes(nextFlowNodes);
     setFlowConnections(makeFlowConnections(nextFlowNodes));
     setPendingFlowPort(null);
-  }, [baseConfig.id, baseConfig.kind, baseConfig.version, baseConfig.fields, baseConfig.flowSteps, formId, isPlatformFormRoute, staticBaseConfig.id]);
+  }, [staticBaseConfig, formId, isPlatformFormRoute]);
 
   useEffect(() => {
     if (!previewFlowNodeOptions.length) {
@@ -446,7 +440,9 @@ export default function FormSettingsPage({ formId, editSourceForm = false, initi
     }
   }, [previewFlowNodeId, previewFlowNodeOptions]);
 
-  useEffect(() => {
+  // The resolved fields and code are outputs of this load. Only a new route or
+  // explicit version restore should start a new load and replace the draft.
+  useRequestEffect(() => {
     let cancelled = false;
     const loadPersistedFlow = async () => {
       // A new form stays entirely in this existing editor until the user saves.
@@ -456,26 +452,17 @@ export default function FormSettingsPage({ formId, editSourceForm = false, initi
       try {
         const formDetail = await resolvePlatformFormForConfig(staticBaseConfig.id);
         if (!formDetail || cancelled) return;
-        if (cancelled) return;
         const databaseFields = platformFieldsToDesignerFields(formDetail.fields);
-        setDatabaseFieldsByForm((current) => {
-          if (areDesignerFieldsSame(current[staticBaseConfig.id], databaseFields)) return current;
-          return { ...current, [staticBaseConfig.id]: databaseFields };
-        });
-        setDatabaseMetaByForm((current) => ({
-          ...current,
-          [staticBaseConfig.id]: {
-            name: formDetail.name || baseConfig.name,
-            code: formDetail.code || baseConfig.id,
-            dataSource: formDetail.table_name || baseConfig.dataSource,
-            description: formDetail.description || baseConfig.description,
-            kind: inferFormDesignerKind(formDetail),
-          },
-        }));
-        setPlatformForm(formDetail);
-        setFormAppearance(normalizeFormAppearance(formDetail.config?.formAppearance));
-        const savedCanvas=formDetail.config?.canvasSettings as {columns?:number;gap?:number}|undefined;
-        setCanvasSettings({columns:[1,2,3].includes(Number(savedCanvas?.columns))?Number(savedCanvas?.columns):2,gap:[8,12,16].includes(Number(savedCanvas?.gap))?Number(savedCanvas?.gap):12});
+        const loaded: DesignerConfig = {
+          ...staticBaseConfig, fields: databaseFields,
+          id: formDetail.code || staticBaseConfig.id,
+          name: formDetail.name || staticBaseConfig.name,
+          createTitle: formDetail.name ? `新增${formDetail.name}` : staticBaseConfig.createTitle,
+          dataSource: formDetail.table_name || staticBaseConfig.dataSource,
+          description: formDetail.description || staticBaseConfig.description,
+          kind: inferFormDesignerKind(formDetail),
+        };
+        const designer = editSourceForm && loaded.kind === 'analysis' ? {...loaded, kind: 'business' as const} : loaded;
         let layouts: Array<{ layout_type?: string; config?: Record<string, unknown>; updated_at?: string }> = [];
         try {
           const response = await listPlatformFormLayouts(formDetail.id);
@@ -490,14 +477,17 @@ export default function FormSettingsPage({ formId, editSourceForm = false, initi
         const storedLayout = designerSavedAt > layoutSavedAt ? undefined : formLayout?.config;
         const restoredControls = restoreDesignerLayout(databaseFields, formDetail.config?.formDesignerControls,
           formDetail.config?.formLayout, storedLayout);
-        setLayoutControls(restoredControls);
+        setResolvedForm({route: staticBaseConfig.id, config: loaded});
+        setDatabaseFieldsByForm(current => ({...current, [staticBaseConfig.id]: databaseFields}));
+        setPlatformForm(formDetail);
+        setFormAppearance(normalizeFormAppearance(formDetail.config?.formAppearance));
+        const savedCanvas=formDetail.config?.canvasSettings as {columns?:number;gap?:number}|undefined;
+        setCanvasSettings({columns:[1,2,3].includes(Number(savedCanvas?.columns))?Number(savedCanvas?.columns):2,gap:[8,12,16].includes(Number(savedCanvas?.gap))?Number(savedCanvas?.gap):12});
+        setLayout(initialLayoutHistory(restoredControls));
         setSelectedControlId(restoredControls[0]?.id || '');
-        const storedAnalyticsDesign = getStoredAnalyticsDesign(formDetail, {
-          ...baseConfig,
-          kind: inferFormDesignerKind(formDetail),
-        });
-        setAnalyticsDesign(storedAnalyticsDesign);
-        setPermissionDrafts(permissionDraftsFromConfig({...formDetail.config,permissionDesign:formDetail.config?.permissionDesignDraft||formDetail.config?.permissionDesign}));
+        setSelectedAssetKey(databaseFields[0]?.key || '');
+        setAnalyticsDesign(getStoredAnalyticsDesign(formDetail, loaded));
+        setPermissionDrafts(permissionDraftsFromConfig(formDetail.config));
         try {
           const permissionsResponse = await listPlatformFormPermissions(formDetail.id);
           if (!cancelled) {
@@ -507,40 +497,39 @@ export default function FormSettingsPage({ formId, editSourceForm = false, initi
           console.warn('form permissions load failed', error);
           if (!cancelled) setFormPermissionRows([]);
         }
-        const viewSourceFields = databaseFields;
-        let persistedViewConfig = getStoredViewConfig(formDetail, baseConfig);
+        if (cancelled) return;
+        let persistedViewConfig = getStoredViewConfig(formDetail, designer);
         if (!persistedViewConfig && restoredDesignFormId.current !== formDetail.id) {
           const layoutConfig = layouts.find(layout => layout.layout_type === 'view')?.config || {};
           const layoutView = layoutConfig.draft || layoutConfig.published;
           if (layoutView) {
             persistedViewConfig = normalizeViewConfig(
-              layoutView, designerFieldsToViewFields(viewSourceFields), baseConfig.filters.map(filter => filter.key),
+              layoutView, designerFieldsToViewFields(databaseFields), designer.filters.map(filter => filter.key),
             );
           }
         }
-        if (!cancelled) {
-          setViewConfig(persistedViewConfig || makeDesignerViewConfig(baseConfig));
-        }
+        setViewConfig(persistedViewConfig || makeDesignerViewConfig(designer));
         const meta = getWorkflowDesignerMeta(formDetail);
         setWorkflowMeta(meta);
         let workflowId = meta.draftWorkflowId || meta.publishedWorkflowId;
         let boundTrigger: WorkflowBindingPayload | undefined;
         if (!workflowId) {
           const bindingsResponse = await listWorkflowBindings(formDetail.id);
+          if (cancelled) return;
           const bindings = (bindingsResponse.data?.data || []) as WorkflowBindingPayload[];
           boundTrigger = bindings.find((binding) => binding.enabled && ['submit', 'manual_submit'].includes(binding.trigger_action));
           workflowId = boundTrigger?.workflow_id;
         }
         if (!workflowId) {
-          setProfessionalFlowConfig(makeProfessionalFlowConfig(baseConfig));
-          setHasUnsavedChanges(false);
+          setProfessionalFlowConfig(makeProfessionalFlowConfig(designer));
+          setOtherChanges(false);
           return;
         }
         const definitionResponse = await wfGetDefinition(workflowId);
         if (cancelled) return;
         const definition = definitionResponse.data as WorkflowDefinitionPayload;
         if (definition.config && (definition.config.nodes || definition.config.steps)) {
-          const defaultFlow = makeProfessionalFlowConfig(baseConfig);
+          const defaultFlow = makeProfessionalFlowConfig(designer);
           const nextConfig = normalizeProfessionalFlowConfig({
             ...definition.config,
             version: definition.version ? `v${definition.version}` : String(definition.config.version || defaultFlow.version),
@@ -552,7 +541,7 @@ export default function FormSettingsPage({ formId, editSourceForm = false, initi
           setProfessionalFlowConfig(nextConfig);
           setHasAssociatedFlow(true);
           setVersion(nextConfig.version);
-          setHasUnsavedChanges(false);
+          setOtherChanges(false);
         }
       } catch (error) {
         console.warn('workflow designer load failed', error);
@@ -568,7 +557,7 @@ export default function FormSettingsPage({ formId, editSourceForm = false, initi
     return () => {
       cancelled = true;
     };
-  }, [baseConfig.id, baseConfig.name, baseConfig.version, baseConfig.fields, baseConfig.flowSteps, staticBaseConfig.id, designerReloadKey]);
+  }, [staticBaseConfig, aiFormDraft, editSourceForm, designerReloadKey]);
 
   const selectedControl = useMemo(
     () => layoutControls.find((control) => control.id === selectedControlId),
@@ -590,10 +579,18 @@ export default function FormSettingsPage({ formId, editSourceForm = false, initi
   );
   const [optionCatalog,setOptionCatalog]=useState<{dictionaries:Array<{code:string;name:string}>;externalApis:Array<{id:number;name:string}>}>({dictionaries:[],externalApis:[]});
   const [testingOptionSource,setTestingOptionSource]=useState(false);
-  useEffect(()=>{getFormOptionSources().then(response=>setOptionCatalog(response.data.data)).catch(()=>message.error('字典与 API 数据源列表加载失败，请刷新重试'));},[]);
   const [referenceForms,setReferenceForms]=useState<PlatformForm[]>([]);
   const [referenceLabelOptions,setReferenceLabelOptions]=useState<Array<{value:string;label:string}>>([]);
-  useEffect(()=>{listPlatformForms().then(res=>setReferenceForms(res.data?.data||[])).catch(()=>{});},[]);
+  useRequestEffect(() => {
+    getFormOptionSources().then(response => {
+      if (directoryMounted.current) setOptionCatalog(response.data.data);
+    }).catch(() => {
+      if (directoryMounted.current) message.error('字典与 API 数据源列表加载失败，请刷新重试');
+    });
+    listPlatformForms().then(res => {
+      if (directoryMounted.current) setReferenceForms(res.data?.data || []);
+    }).catch(() => {});
+  }, []);
   useEffect(()=>{
     let cancelled=false;
     setReferenceLabelOptions(selectedReferenceConfig.labelFields);
@@ -892,7 +889,7 @@ export default function FormSettingsPage({ formId, editSourceForm = false, initi
     } finally { if (epoch === calculationEpoch.current) setCalculationBusy(false); }
   };
 
-  const markUnsaved = () => setHasUnsavedChanges(true);
+  const markUnsaved = () => setOtherChanges(true);
 
   const updateFormAppearance = (patch: Partial<FormAppearance>) => {
     setFormAppearance(current => ({ ...current, ...patch }));
@@ -1154,7 +1151,8 @@ export default function FormSettingsPage({ formId, editSourceForm = false, initi
       setPlatformForm(saved);
       setWorkflowMeta(getWorkflowDesignerMeta(saved));
       lastSavedForm.current = saved;
-      setHasUnsavedChanges(false);
+      setLayout(current => ({ ...current, saved: layoutControls }));
+      setOtherChanges(false);
       return saved;
     }
     const form = await ensurePlatformForm();
@@ -1170,7 +1168,8 @@ export default function FormSettingsPage({ formId, editSourceForm = false, initi
     }
     lastSavedForm.current = updatedForm;
     if (workflowEdit.current === stagedWorkflow) workflowEdit.current = undefined;
-    setHasUnsavedChanges(Boolean(workflowEdit.current));
+    setLayout(current => ({ ...current, saved: layoutControls }));
+    setOtherChanges(Boolean(workflowEdit.current));
     return updatedForm;
   };
 
@@ -1264,7 +1263,7 @@ export default function FormSettingsPage({ formId, editSourceForm = false, initi
       setPlatformForm(nextForm);
       setWorkflowMeta(getWorkflowDesignerMeta(nextForm));
       setVersion(`v${published.version}`);
-      setHasUnsavedChanges(false);
+      setOtherChanges(false);
       onPublished?.();
       message.success(isAnalysisDesigner ? 'BI 看板配置已发布' : '表单字段、录入与审批配置已发布');
       return true;
@@ -1386,17 +1385,15 @@ export default function FormSettingsPage({ formId, editSourceForm = false, initi
     message.success(`已添加常用字段模板：${template.name}`);
   };
 
-  const redoLayoutChange = () => {
-    setFuture((current) => {
-      const nextState = current[current.length - 1];
-      if (!nextState) return current;
-      setHistory((previous) => [...previous.slice(-19), layoutControls]);
-      setLayoutControls(nextState);
-      setSelectedControlId('');
-      message.success('已重做画布操作');
-      return current.slice(0, -1);
-    });
+  const stepLayout = (direction: 'undo' | 'redo') => {
+    const next = stepLayoutHistory(layout, direction);
+    if (next === layout) return;
+    setLayout(next);
+    if (!next.controls.some(control => control.id === selectedControlId)) setSelectedControlId('');
+    message.success({ key: 'form-layout-history', content: direction === 'undo' ? '已撤销' : '已重做', duration: 1.2 });
   };
+  const undoLayoutChange = () => stepLayout('undo');
+  const redoLayoutChange = () => stepLayout('redo');
 
   const startFlowNodeDrag = (event: React.PointerEvent<HTMLDivElement>, node: FlowNode) => {
     if ((event.target as HTMLElement).closest('.flow-port')) return;
@@ -1477,12 +1474,9 @@ export default function FormSettingsPage({ formId, editSourceForm = false, initi
   };
 
   const commitLayoutChange = (updater: (current: LayoutControl[]) => LayoutControl[]) => {
-    setLayoutControls((current) => {
-      const next = normalizeLayout(updater(current));
-      setHistory((previous) => [...previous.slice(-19), current]);
-      setFuture([]);
-      markUnsaved();
-      return next;
+    setLayout(current => {
+      const next = updater(current.controls);
+      return next === current.controls ? current : updateLayoutHistory(current, normalizeLayout(next));
     });
   };
 
@@ -1686,19 +1680,6 @@ export default function FormSettingsPage({ formId, editSourceForm = false, initi
     }
   }, [aiFormDraft, platformForm?.id, hasUnsavedChanges, isPersistingFlow, navigate]);
   useEffect(() => () => setDesignerContext(undefined), [setDesignerContext]);
-
-  const undoLayoutChange = () => {
-    setHistory((current) => {
-      const previous = current[current.length - 1];
-      if (!previous) return current;
-      setFuture((next) => [...next.slice(-19), layoutControls]);
-      setLayoutControls(previous);
-      setSelectedControlId('');
-      markUnsaved();
-      message.success('已撤回上一步画布操作');
-      return current.slice(0, -1);
-    });
-  };
 
   const addFieldToCanvas = (field: DesignerField) => {
     const control = makeFieldControl(field);
@@ -2009,9 +1990,11 @@ export default function FormSettingsPage({ formId, editSourceForm = false, initi
       event.preventDefault();
       event.stopPropagation();
       event.dataTransfer.dropEffect = 'move';
-      const rect = event.currentTarget.getBoundingClientRect();
-      const position: DropPosition = event.clientY > rect.top + rect.height / 2 ? 'after' : 'before';
-      setDropHint({ controlId: control.id, position });
+      // Library drops use the target as beforeId. Only existing controls can move after it.
+      const rect = draggedControlId ? event.currentTarget.getBoundingClientRect() : null;
+      const position: DropPosition = rect && event.clientY > rect.top + rect.height / 2 ? 'after' : 'before';
+      setDropHint(current => current?.controlId === control.id && current.position === position
+        ? current : { controlId: control.id, position });
     },
     onDragLeave: (event: React.DragEvent<HTMLDivElement>) => {
       if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
@@ -2022,7 +2005,7 @@ export default function FormSettingsPage({ formId, editSourceForm = false, initi
       event.preventDefault();
       event.stopPropagation();
       const sourceId = event.dataTransfer.getData('layoutControlId');
-      if (sourceId) moveLayoutControl(sourceId, control.id, dropHint?.controlId === control.id ? dropHint.position : 'before');
+      if (sourceId) moveLayoutControl(sourceId, control.id, dropHint?.controlId === control.id && dropHint.position === 'after' ? 'after' : 'before');
       else {
         const field = baseConfig.fields.find(item => item.key === event.dataTransfer.getData('fieldKey'));
         const component = componentGroups.flatMap(group => group.items).find(item => item.key === event.dataTransfer.getData('componentKey'));
@@ -2157,7 +2140,7 @@ export default function FormSettingsPage({ formId, editSourceForm = false, initi
     safeFieldPermissionPage * permissionFieldPageSize,
   );
   const hasResolvedRemoteDesignerConfig = Boolean(
-    databaseMetaByForm[staticBaseConfig.id]
+    resolvedForm?.route === staticBaseConfig.id
     || platformForm?.code === staticBaseConfig.id
     || String(platformForm?.id) === staticBaseConfig.id,
   );
@@ -2251,7 +2234,7 @@ export default function FormSettingsPage({ formId, editSourceForm = false, initi
     selectedControlId,
     containerTabs,
     draggedControlId,
-    dropHint,
+    dropHint: isCanvasDragActive && dropHint && !draggedTree?.has(dropHint.controlId) ? dropHint : null,
     previewStates,
     previewValues,
     previewForm,
@@ -2263,6 +2246,7 @@ export default function FormSettingsPage({ formId, editSourceForm = false, initi
     duplicateControl,
     removeControl,
     getCanvasControlDragProps,
+    setDropHint,
     handleContainerDrop,
     updateSelectedControl,
     commitLayoutChange,
@@ -2377,7 +2361,7 @@ export default function FormSettingsPage({ formId, editSourceForm = false, initi
                     <small className="designer-library-hint">点击添加，也可拖入画布</small>
                     <div className="designer-component-list">
                       {filteredCommonControls.slice(0, 2).map((item) => (
-                        <div
+                        <button type="button"
                           className="designer-component"
                           draggable
                           key={item.key}
@@ -2391,7 +2375,7 @@ export default function FormSettingsPage({ formId, editSourceForm = false, initi
                           title={`${item.name} / ${item.desc}`}
                         >
                           <span className="designer-component-icon">{item.icon}</span><span>{item.name}</span>
-                        </div>
+                        </button>
                       ))}
                     </div>
                   </section>
@@ -2403,7 +2387,7 @@ export default function FormSettingsPage({ formId, editSourceForm = false, initi
                       </summary>
                       <div className="designer-component-list">
                         {group.items.filter(item=>!['summary-card','status-tag','file-preview','approval-comment','operation-log','status-flow','risk-level'].includes(item.controlType)).map((item) => (
-                          <div
+                          <button type="button"
                             className="designer-component"
                             draggable
                             key={item.key}
@@ -2417,7 +2401,7 @@ export default function FormSettingsPage({ formId, editSourceForm = false, initi
                             title={`${item.name} / ${item.desc}`}
                           >
                             <span className="designer-component-icon">{item.icon}</span><span>{item.name}</span>
-                          </div>
+                          </button>
                         ))}
                       </div>
                     </details>
@@ -2433,7 +2417,7 @@ export default function FormSettingsPage({ formId, editSourceForm = false, initi
                     {filteredLibraryFields.map((field) => {
                       const isFieldOnCanvas = canvasFieldKeySet.has(field.key);
                       return (
-                        <div
+                        <button type="button"
                           className={`designer-field ${selectedAssetKey === field.key ? 'designer-field-active' : ''} ${isFieldOnCanvas ? 'designer-field-used' : ''}`}
                           draggable
                           key={field.key}
@@ -2448,7 +2432,7 @@ export default function FormSettingsPage({ formId, editSourceForm = false, initi
                           <span>{field.name}</span>
                           {isFieldOnCanvas && <CheckCircleOutlined className="designer-field-check" />}
                           {!isFieldOnCanvas && <PlusOutlined />}
-                        </div>
+                        </button>
                       );
                     })}
                   </div>
@@ -2822,7 +2806,8 @@ export default function FormSettingsPage({ formId, editSourceForm = false, initi
 
         {!isAnalysisDesigner && activeTab === 'form' && (
         sourcePortal(<aside className="form-designer-right property-inspector">
-          <PropertyInspectorHeader title={selectedControl ? '控件属性' : '表单外观'} context={selectedControl?.name || baseConfig.name} />
+          <PropertyInspectorHeader key={selectedControl?.id ?? 'canvas'} className="designer-selection-header"
+            title={selectedControl ? '控件属性' : '表单外观'} context={selectedControl?.name || baseConfig.name} />
           {selectedControl ? (
             <div className="designer-props">
               <ControlIdentityProperties scope={propertyScope} actions={propertyActions} />
@@ -3056,9 +3041,8 @@ export default function FormSettingsPage({ formId, editSourceForm = false, initi
             setFieldDefaultValueDrafts({});
             setCopiedControl(null);
             setCopiedTree([]);
-            setHistory([]);
-            setFuture([]);
-            setHasUnsavedChanges(false);
+            setLayout(initialLayoutHistory(layoutControls));
+            setOtherChanges(false);
             setDesignerReloadKey(key => key + 1);
             message.success(version ? `已将 v${version} 恢复到草稿，发布后才会替换线上页面` : '已用线上配置重置草稿，可继续编辑后重新发布');
             return true;

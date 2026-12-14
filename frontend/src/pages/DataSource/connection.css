@@ -1,0 +1,53 @@
+/* Keep the wizard controls in the same place while the inner step changes. */
+.source-onboarding { grid-template-columns: minmax(0, 1fr); }
+.source-onboarding .source-onboarding-form {
+  height: clamp(220px, calc(100dvh - 244px), 580px);
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+
+.source-onboarding .source-form-section,
+.source-onboarding .source-governance-block,
+.source-onboarding .source-table-picker .ant-checkbox-wrapper {
+  background: var(--mf-panel);
+  border-color: var(--mf-border);
+}
+.source-onboarding .source-governance-block { background: none; border: none; }
+.source-onboarding .source-governance-block + .source-governance-block {
+  border-top: 1px solid var(--mf-border);
+  border-radius: 0;
+}
+.source-onboarding .source-connection-node,
+.source-onboarding .source-permission-toggle em,
+.source-onboarding .source-sensitivity-desc { color: var(--mf-muted); }
+.source-onboarding .source-connection-line { background: var(--mf-border-strong); }
+.source-onboarding .source-permission-toggle,
+.source-onboarding .source-sensitivity-desc {
+  border-color: var(--mf-border);
+  background: var(--mf-panel-soft);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes mf-source-step {
+    from { opacity: .68; }
+    to { opacity: 1; }
+  }
+  .source-onboarding .source-onboarding-form[data-changed] .source-form-section {
+    animation: mf-source-step var(--ui-motion-standard) var(--ui-motion-ease);
+  }
+  .source-onboarding .source-connection-label {
+    transition: color var(--ui-motion-fast) var(--ui-motion-ease);
+  }
+}
+.source-onboarding .source-connection-row:focus-within .source-connection-label {
+  color: var(--ui-accent-active);
+}
+
+@media (max-width: 600px) {
+  .source-onboarding .source-form-section { padding: 12px; }
+  .source-onboarding .source-connection-visual { display: none; }
+  .source-onboarding .source-governance-head { display: grid; gap: 4px; }
+  .source-onboarding .source-governance-head .ant-typography-secondary { text-align: start; }
+}

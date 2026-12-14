@@ -20,6 +20,7 @@ from xml.etree import ElementTree
 
 import pandas as pd
 
+from app.services.asset_storage import AssetError
 from .providers import _stable_embedding
 from .ocr_service import (
     extract_pdf_text,
@@ -54,6 +55,24 @@ def _belongs_to_tenant(record: dict[str, Any], tenant_id: int) -> bool:
         return _normalize_tenant_id(record.get("tenant_id")) == tenant_id
     except ValueError:
         return False
+
+
+def document_visible(document: dict[str, Any], tenant_id: int, user: dict | None) -> bool:
+    """Keep tenant boundaries even for administrators and old private uploads."""
+    if not _belongs_to_tenant(document, tenant_id):
+        return False
+    if user is not None and not _belongs_to_tenant(user, tenant_id):
+        return False
+    if str(document.get("permission_scope") or "").strip().lower() != "private":
+        return True
+    if not user:
+        return False
+    if user.get("is_admin"):
+        return True
+    owner = str(document.get("owner_user_id") or "")
+    if owner.isdigit():
+        return owner == str(user.get("uid"))
+    return bool(owner) and owner in (user.get("sub"), user.get("username"))
 
 
 def markdown_to_chunks(
@@ -198,16 +217,7 @@ def parse_to_markdown(file_name: str, content: bytes) -> tuple[str, str]:
     return source_type, markdown
 
 
-def update_ocr_corrections(
-    document_id: str,
-    blocks: list[dict[str, Any]],
-    *,
-    tenant_id: int | str,
-) -> dict[str, Any] | None:
-    tenant_id = _normalize_tenant_id(tenant_id)
-    document = DOCUMENTS.get(document_id)
-    if not document or not _belongs_to_tenant(document, tenant_id):
-        return None
+def corrected_ocr_result(document: dict[str, Any], blocks: list[dict[str, Any]]) -> dict[str, Any]:
     ocr_result = dict(document.get("ocr_result") or {})
     existing_by_id = {str(block.get("id") or index): block for index, block in enumerate(ocr_result.get("blocks") or [])}
     next_blocks = []
@@ -221,6 +231,21 @@ def update_ocr_corrections(
         next_blocks = ocr_result.get("blocks") or []
     ocr_result["blocks"] = next_blocks
     ocr_result["markdown_content"] = ocr_markdown_from_blocks(document["source_file_name"], next_blocks)
+    return ocr_result
+
+
+def update_ocr_corrections(
+    document_id: str,
+    blocks: list[dict[str, Any]],
+    *,
+    tenant_id: int | str,
+    user: dict | None = None,
+) -> dict[str, Any] | None:
+    tenant_id = _normalize_tenant_id(tenant_id)
+    document = DOCUMENTS.get(document_id)
+    if not document or not document_visible(document, tenant_id, user):
+        return None
+    ocr_result = corrected_ocr_result(document, blocks)
     document["ocr_result"] = ocr_result
     document["markdown_content"] = ocr_result["markdown_content"]
     for chunk_id in [
@@ -247,13 +272,14 @@ def ingest_asset(
     permission_scope: str = "enterprise",
     *,
     tenant_id: int | str,
+    cache: bool = True,
 ) -> dict[str, Any]:
     tenant_id = _normalize_tenant_id(tenant_id)
     job_id = f"job-{uuid.uuid4().hex[:12]}"
     asset_id = f"asset-{uuid.uuid4().hex[:12]}"
     document_id = f"doc-{uuid.uuid4().hex[:12]}"
     created_at = _now()
-    JOBS[job_id] = {
+    job = {
         "job_id": job_id,
         "tenant_id": tenant_id,
         "asset_id": asset_id,
@@ -264,7 +290,7 @@ def ingest_asset(
         "updated_at": created_at,
     }
 
-    ASSETS[asset_id] = {
+    asset = {
         "asset_id": asset_id,
         "tenant_id": tenant_id,
         "source_file_name": file_name,
@@ -275,9 +301,13 @@ def ingest_asset(
         "updated_at": created_at,
     }
 
+    document, chunks = None, []
     try:
-        source_path = save_original_asset(file_name, content)
+        if _source_type(file_name) == "unknown":
+            raise RuntimeError("Unsupported knowledge file type")
         source_type, markdown, metadata = parse_to_markdown_with_metadata(file_name, content)
+        chunks = markdown_to_chunks(markdown, document_id, permission_scope, tenant_id=tenant_id)
+        source_path = save_original_asset(file_name, content, tenant_id=tenant_id)
         document = {
             "asset_id": asset_id,
             "document_id": document_id,
@@ -294,25 +324,30 @@ def ingest_asset(
             "created_at": created_at,
             "updated_at": _now(),
         }
-        DOCUMENTS[document_id] = document
-        for chunk in markdown_to_chunks(markdown, document_id, permission_scope, tenant_id=tenant_id):
-            CHUNKS[chunk["chunk_id"]] = chunk
-        ASSETS[asset_id]["status"] = "indexed"
-        JOBS[job_id].update({"status": "completed", "updated_at": _now()})
-    except Exception as exc:
-        ASSETS[asset_id]["status"] = "failed"
-        JOBS[job_id].update({"status": "failed", "error": str(exc), "updated_at": _now()})
+        asset["status"] = "indexed"
+        job.update({"status": "completed", "updated_at": _now()})
+    except AssetError:
+        raise
+    except Exception:
+        asset["status"] = "failed"
+        error = "Unsupported knowledge file type" if _source_type(file_name) == "unknown" else "Knowledge file parsing failed"
+        job.update({"status": "failed", "error": error, "updated_at": _now()})
 
-    return {
-        "job": JOBS[job_id],
-        "asset": ASSETS[asset_id],
-        "document": DOCUMENTS.get(document_id),
-        "chunks": [
-            chunk
-            for chunk in CHUNKS.values()
-            if chunk["document_id"] == document_id and _belongs_to_tenant(chunk, tenant_id)
-        ],
-    }
+    result = {"job": job, "asset": asset, "document": document, "chunks": chunks}
+    if cache:
+        cache_ingestion(result)
+    return result
+
+
+def cache_ingestion(result: dict[str, Any]) -> None:
+    """Publish one finished upload on the event loop, outside the parsing worker."""
+    job, asset = result["job"], result["asset"]
+    JOBS[job["job_id"]] = job
+    ASSETS[asset["asset_id"]] = asset
+    if document := result.get("document"):
+        DOCUMENTS[document["document_id"]] = document
+        for chunk in result["chunks"]:
+            CHUNKS[chunk["chunk_id"]] = chunk
 
 
 def cosine_score(left: list[float], right: list[float]) -> float:
@@ -342,6 +377,7 @@ def search_ingested_knowledge(
     tenant_id: int | str,
     limit: int = 5,
     permission_scope: str | None = None,
+    user: dict | None = None,
 ) -> list[dict[str, Any]]:
     tenant_id = _normalize_tenant_id(tenant_id)
     query_embedding = _stable_embedding(query)
@@ -352,7 +388,7 @@ def search_ingested_knowledge(
         if permission_scope and chunk["permission_scope"] != permission_scope:
             continue
         document = DOCUMENTS.get(chunk["document_id"], {})
-        if not document or not _belongs_to_tenant(document, tenant_id):
+        if not document or not document_visible(document, tenant_id, user):
             continue
         chunk_text = str(chunk["chunk_text"])
         score = cosine_score(query_embedding, chunk["embedding"]) + lexical_score(query, chunk_text) * 2

@@ -3,7 +3,6 @@
   display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;
   gap:8px 16px;margin-bottom:12px;min-height:32px;flex:none;
 }
-.component-page-loading {padding:100px;text-align:center;}
 .component-page-preview {flex:1;min-width:0;container-type:inline-size;container-name:analytics-canvas;}
 .component-page-canvas {min-width:0;min-height:280px;}
 .tech-white-shell .app-content:has(>.content-surface>.component-page) {padding:0;}

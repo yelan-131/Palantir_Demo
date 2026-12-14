@@ -60,7 +60,8 @@ def test_unsupported_ingestion_records_failed_job():
 def test_image_ingestion_uses_ocr_metadata(monkeypatch, tmp_path):
     from app.services.ai import knowledge_ingestion
 
-    monkeypatch.setattr(knowledge_ingestion, "save_original_asset", lambda file_name, content: str(tmp_path / file_name))
+    monkeypatch.setattr(knowledge_ingestion, "save_original_asset",
+                        lambda file_name, content, *, tenant_id: str(tmp_path / file_name))
     monkeypatch.setattr(
         knowledge_ingestion,
         "ocr_extract",
@@ -96,7 +97,8 @@ def test_image_ingestion_uses_ocr_metadata(monkeypatch, tmp_path):
 def test_scanned_pdf_falls_back_to_ocr(monkeypatch, tmp_path):
     from app.services.ai import knowledge_ingestion
 
-    monkeypatch.setattr(knowledge_ingestion, "save_original_asset", lambda file_name, content: str(tmp_path / file_name))
+    monkeypatch.setattr(knowledge_ingestion, "save_original_asset",
+                        lambda file_name, content, *, tenant_id: str(tmp_path / file_name))
     monkeypatch.setattr(
         knowledge_ingestion,
         "extract_pdf_text",
@@ -126,7 +128,8 @@ def test_scanned_pdf_falls_back_to_ocr(monkeypatch, tmp_path):
 def test_ocr_corrections_refresh_markdown_and_chunks(monkeypatch, tmp_path):
     from app.services.ai import knowledge_ingestion
 
-    monkeypatch.setattr(knowledge_ingestion, "save_original_asset", lambda file_name, content: str(tmp_path / file_name))
+    monkeypatch.setattr(knowledge_ingestion, "save_original_asset",
+                        lambda file_name, content, *, tenant_id: str(tmp_path / file_name))
     monkeypatch.setattr(
         knowledge_ingestion,
         "ocr_extract",

@@ -1,0 +1,100 @@
+{
+  "name": "材料适配与替代评审",
+  "description": "虚构的材料与试验数据，演示同条件筛选、温度窗口和替代申请，不可用于真实生产决策。",
+  "objects": [
+    {
+      "code": "demo_relation_product_spec",
+      "name": "产品规格",
+      "description": "虚构的产品规格，仅用于适配分析演示。",
+      "fields": [
+        {"code":"record_no","label":"记录编号","type":"string","searchable":true},
+        {"code":"name","label":"名称","type":"string","searchable":true},
+        {"code":"operation","label":"工序","type":"string"},
+        {"code":"forming_temperature_min","label":"成型温度下限（℃）","type":"integer"},
+        {"code":"forming_temperature_max","label":"成型温度上限（℃）","type":"integer"},
+        {"code":"aging_method","label":"老化方法","type":"string"},
+        {"code":"aging_temperature","label":"试验温度（℃）","type":"integer"},
+        {"code":"aging_hours","label":"试验时长（h）","type":"integer"},
+        {"code":"strength_min","label":"强度下限（MPa）","type":"integer"}
+      ],
+      "records": [
+        {"record_no":"FIT-SPEC-01","name":"示例传感器外壳","operation":"注塑","forming_temperature_min":240,"forming_temperature_max":265,"aging_method":"热空气","aging_temperature":120,"aging_hours":168,"strength_min":50}
+      ]
+    },
+    {
+      "code": "demo_relation_material_grade",
+      "name": "材料牌号",
+      "description": "虚构的材料牌号，仅用于适配分析演示。",
+      "fields": [
+        {"code":"record_no","label":"记录编号","type":"string","searchable":true},
+        {"code":"name","label":"名称","type":"string","searchable":true},
+        {"code":"grade_code","label":"材料牌号","type":"string"},
+        {"code":"operation","label":"工序","type":"string"},
+        {"code":"forming_temperature_min","label":"成型温度下限（℃）","type":"integer"},
+        {"code":"forming_temperature_max","label":"成型温度上限（℃）","type":"integer"}
+      ],
+      "records": [
+        {"record_no":"FIT-MAT-A","name":"试制材料 A","grade_code":"FIT-MAT-A","operation":"注塑","forming_temperature_min":235,"forming_temperature_max":260},
+        {"record_no":"FIT-MAT-B","name":"试制材料 B","grade_code":"FIT-MAT-B","operation":"注塑","forming_temperature_min":235,"forming_temperature_max":260},
+        {"record_no":"FIT-MAT-C","name":"试制材料 C","grade_code":"FIT-MAT-C","operation":"注塑","forming_temperature_min":235,"forming_temperature_max":245},
+        {"record_no":"FIT-MAT-D","name":"试制材料 D","grade_code":"FIT-MAT-D","operation":"注塑","forming_temperature_min":235,"forming_temperature_max":260}
+      ]
+    },
+    {
+      "code": "demo_relation_process_version",
+      "name": "工艺版本",
+      "description": "虚构的工艺版本，仅用于适配分析演示。",
+      "fields": [
+        {"code":"record_no","label":"记录编号","type":"string","searchable":true},
+        {"code":"name","label":"名称","type":"string","searchable":true},
+        {"code":"operation","label":"工序","type":"string"},
+        {"code":"forming_temperature","label":"成型设定温度（℃）","type":"integer"}
+      ],
+      "records": [
+        {"record_no":"FIT-PROC-01","name":"壳体注塑 V1","operation":"注塑","forming_temperature":250}
+      ]
+    },
+    {
+      "code": "demo_relation_process_fit",
+      "name": "工艺配套",
+      "description": "虚构的工艺配套，仅用于适配分析演示。",
+      "fields": [
+        {"code":"record_no","label":"记录编号","type":"string","searchable":true},
+        {"code":"name","label":"名称","type":"string","searchable":true},
+        {"code":"product_no","label":"产品规格编号","type":"string"},
+        {"code":"material_no","label":"材料编号","type":"string"},
+        {"code":"process_no","label":"工艺版本编号","type":"string"}
+      ],
+      "records": [
+        {"record_no":"FIT-01","name":"传感器外壳配套","product_no":"FIT-SPEC-01","material_no":"FIT-MAT-A","process_no":"FIT-PROC-01"}
+      ]
+    },
+    {
+      "code": "demo_relation_aging_test",
+      "name": "老化试验",
+      "description": "虚构的老化试验，仅用于适配分析演示。",
+      "fields": [
+        {"code":"record_no","label":"记录编号","type":"string","searchable":true},
+        {"code":"name","label":"名称","type":"string","searchable":true},
+        {"code":"grade_code","label":"材料牌号","type":"string"},
+        {"code":"aging_method","label":"老化方法","type":"string"},
+        {"code":"aging_temperature","label":"试验温度（℃）","type":"integer"},
+        {"code":"aging_hours","label":"试验时长（h）","type":"integer"},
+        {"code":"tensile_strength","label":"抗拉强度（MPa）","type":"integer"},
+        {"code":"specimen_code","label":"试样编号","type":"string"}
+      ],
+      "records": [
+        {"record_no":"FIT-TEST-A","name":"试验记录 A","grade_code":"FIT-MAT-A","aging_method":"热空气","aging_temperature":120,"aging_hours":168,"tensile_strength":52,"specimen_code":"SP-A"},
+        {"record_no":"FIT-TEST-B","name":"试验记录 B","grade_code":"FIT-MAT-B","aging_method":"热空气","aging_temperature":120,"aging_hours":168,"tensile_strength":56,"specimen_code":"SP-B"},
+        {"record_no":"FIT-TEST-C","name":"试验记录 C","grade_code":"FIT-MAT-C","aging_method":"热空气","aging_temperature":120,"aging_hours":168,"tensile_strength":45,"specimen_code":"SP-C"},
+        {"record_no":"FIT-TEST-D","name":"试验记录 D","grade_code":"FIT-MAT-D","aging_method":"热空气","aging_temperature":120,"aging_hours":72,"tensile_strength":51,"specimen_code":"SP-D"}
+      ]
+    }
+  ],
+  "relations": [
+    {"code":"demo_relation_process_fit_to_product_spec","name":"采用产品规格","source_object_code":"demo_relation_process_fit","target_object_code":"demo_relation_product_spec","source_field":"product_no"},
+    {"code":"demo_relation_process_fit_to_material_grade","name":"指定原材料","source_object_code":"demo_relation_process_fit","target_object_code":"demo_relation_material_grade","source_field":"material_no"},
+    {"code":"demo_relation_process_fit_to_process_version","name":"采用工艺","source_object_code":"demo_relation_process_fit","target_object_code":"demo_relation_process_version","source_field":"process_no"},
+    {"code":"demo_relation_aging_test_to_material_grade","name":"测试材料","source_object_code":"demo_relation_aging_test","target_object_code":"demo_relation_material_grade","source_field":"grade_code"}
+  ]
+}

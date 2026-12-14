@@ -30,7 +30,8 @@ async def _latest_form_version(db: AsyncSession, tenant_id: int, form_id: int):
     return await db.scalar(
         select(FormVersion)
         .where(FormVersion.form_id == form_id, FormVersion.tenant_id == tenant_id, FormVersion.status.in_(["published", "active"]))
-        .order_by(FormVersion.version.desc(), FormVersion.id.desc())
+        # (form_id, version) is unique. The index can satisfy LIMIT 1 directly.
+        .order_by(FormVersion.version.desc())
         .limit(1)
     )
 
@@ -77,11 +78,11 @@ async def _runtime_form_fields(db: AsyncSession, tenant_id: int, form_id: int) -
 
     version = await _latest_form_version(db, tenant_id, form_id)
     if version:
-        return [
-            _field_proxy_from_payload(field)
-            for field in (version.snapshot or {}).get("fields", [])
-            if isinstance(field, dict)
-        ]
+        fields = [_field_proxy_from_payload(field) for field in (version.snapshot or {}).get("fields", [])
+                  if isinstance(field, dict)]
+        for field in fields:
+            field.published_version = version.version
+        return fields
     return (await db.execute(
         select(FormField).where(FormField.form_id == form_id, FormField.tenant_id == tenant_id).order_by(FormField.sort_order, FormField.id)
     )).scalars().all()

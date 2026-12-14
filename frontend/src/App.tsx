@@ -11,7 +11,6 @@ import {
   Modal,
   Space,
   Spin,
-  Skeleton,
   Typography,
   Tooltip,
   message,
@@ -35,7 +34,12 @@ import {
 } from '@/components/Icon/ant';
 import { ApplicationRail, ApplicationLibrary, shellIcon, useApplicationLibrary, type LibraryApp } from './components/ShellNavigation';
 import { normalizeShellMenu, shellMenuAncestors, applicationNavigation, hasApplicationPage, resolveApplicationEntry } from './utils/shellMenu';
+import { deferEffect } from '@/utils/deferEffect';
 import { useShellPreferences } from './hooks/useShellPreferences';
+import { useShellRailMotion } from './hooks/useShellRailMotion';
+import { useReducedMotion } from './hooks/useReducedMotion';
+import { ListMemoryProvider } from './hooks/useListMemory';
+import PageLoader from './components/PageLoader';
 import AiChatWidget from './components/AiChatWidget';
 import { AiPageActionRouter } from './components/AiChatWidget/pageControls';
 import type { ApplicationNavigationAction } from './components/AiChatWidget/pageControls';
@@ -73,10 +77,68 @@ const InviteAcceptPage = lazy(() => import('./pages/Login/Onboarding').then(modu
 const PasswordResetPage = lazy(() => import('./pages/Login/Onboarding').then(module => ({ default: module.PasswordResetPage })));
 const RequiredPasswordChangePage = lazy(() => import('./pages/Login/Onboarding').then(module => ({ default: module.RequiredPasswordChangePage })));
 
-function WorkspaceRoutes({ allowPreview, children }: { allowPreview: boolean; children: React.ReactNode }) {
+function WorkspaceRoutes({ allowPreview, resolvingEntry, children }: {
+  allowPreview: boolean; resolvingEntry: boolean; children: React.ReactNode;
+}) {
   const location = useLocation();
+  const reduced = useReducedMotion();
+  const previous = useRef<{ path: string; left: number; menu: boolean; tab: string | null }>();
+  const tab = location.pathname === '/admin/identity' ? new URLSearchParams(location.search).get('tab')
+    : location.pathname.startsWith('/data-center/') ? new URLSearchParams(location.search).get('view') : null;
+  // The application picker visits "/" before resolving the actual destination.
+  React.useLayoutEffect(() => {
+    if (resolvingEntry) return;
+    const surface = document.querySelector<HTMLElement>('#workspace-main > .content-surface');
+    const layout = surface?.closest<HTMLElement>('.shell-workspace-layout');
+    if (!surface || !layout) return;
+    const last = previous.current;
+    const left = layout.offsetLeft;
+    const menu = !layout.classList.contains('shell-without-context-menu');
+    previous.current = { path: location.pathname, left, menu, tab };
+    if (!last || reduced || document.hidden ||
+      document.documentElement.dataset.loginTransition || layout.closest('.login-arrival')) return;
+    const switchingTab = last.path === location.pathname;
+    if (switchingTab && last.tab === tab) return;
+    // Move the new workspace once when the secondary navigation appears/disappears.
+    // Leave the application rail fixed and avoid recalculating table widths every frame.
+    const dx = !switchingTab && last.menu !== menu && window.innerWidth > 760 ? last.left - left : 0;
+    const timing = { duration: 180, easing: 'cubic-bezier(.2,.8,.2,1)' };
+    // If the new route is still loading, fade in its content once ready. Sliding
+    // the whole layout after the wait would move the menu the user already sees.
+    if (!dx || surface.querySelector('.shell-page-loading')) {
+      let animation: Animation | undefined;
+      let waiting: MutationObserver | undefined;
+      const reveal = () => {
+        if (surface.querySelector('.shell-page-loading')) return;
+        waiting?.disconnect();
+        if (document.hidden) return;
+        const target = switchingTab
+          ? surface.querySelector<HTMLElement>(':is(.identity-access-workspace, .data-center-workspace) .ant-tabs-tabpane-active')
+          : surface;
+        animation = target?.animate?.([{ opacity: .78 }, { opacity: 1 }], timing);
+      };
+      // A lazy tab can resolve after the location effect, without another URL change.
+      if (surface.querySelector('.shell-page-loading')) {
+        waiting = new MutationObserver(reveal);
+        waiting.observe(surface, { childList: true, subtree: true });
+      } else reveal();
+      return () => { waiting?.disconnect(); animation?.cancel(); };
+    }
+    const arrival = layout.animate?.(
+      [{ transform: `translateX(${dx}px)` }, { transform: 'none' }],
+      timing,
+    );
+    return () => {
+      // If the user reverses direction mid-flight, start at the position they actually saw.
+      if (arrival?.playState === 'running' && previous.current) {
+        const transform = getComputedStyle(layout).transform;
+        if (transform !== 'none') previous.current.left += new DOMMatrixReadOnly(transform).m41;
+      }
+      arrival?.cancel();
+    };
+  }, [location.pathname, tab, resolvingEntry, reduced]);
   return allowPreview && location.state?.aiDesignPreviewId
-    ? <WorkbenchDesignPreview>{children}</WorkbenchDesignPreview>
+    ? <Suspense fallback={<PageLoader />}><WorkbenchDesignPreview>{children}</WorkbenchDesignPreview></Suspense>
     : <>{children}</>;
 }
 
@@ -263,15 +325,6 @@ function getRuntimePageTitle(pathname: string): string {
   return pageTitleMap[pathname] || 'Business Page';
 }
 
-function PageLoader() {
-  return (
-    <div className="shell-page-loading" role="status" aria-live="polite" aria-busy="true">
-      <span className="shell-loading-label">正在加载页面…</span>
-      <div aria-hidden="true"><Skeleton active title={{ width: '36%' }} paragraph={{ rows: 5, width: ['75%', '92%', '84%', '92%', '60%'] }} /></div>
-    </div>
-  );
-}
-
 class ErrorBoundary extends React.Component<{ children: React.ReactNode }, { error: string | null }> {
   state = { error: null as string | null };
 
@@ -427,19 +480,21 @@ function AppContent() {
   const [releaseModalOpen, setReleaseModalOpen] = useState(false);
   const [releaseRecordIndex, setReleaseRecordIndex] = useState(0);
   const library = useApplicationLibrary(applications);
-  const defaultApplicationPending = useRef(location.pathname === '/' && !location.state?.workspaceHome && !location.state?.applicationId);
+  const atDefaultEntry = location.pathname === '/' && !location.state?.workspaceHome && !location.state?.applicationId;
+  const defaultApplicationPending = useRef(atDefaultEntry);
+  const resolvingDefault = defaultApplicationPending.current && atDefaultEntry && (applicationsLoading || applications.length > 0);
 
   useEffect(() => {
     if (!defaultApplicationPending.current) return;
-    if (location.pathname !== '/' || location.state?.workspaceHome || location.state?.applicationId) {
+    if (!atDefaultEntry) {
       defaultApplicationPending.current = false;
       return;
     }
     const first = library.slice().sort((a, b) => Number(b.pinned) - Number(a.pinned))[0]?.application;
     if (!first) return;
-    defaultApplicationPending.current = false;
+    // Stay in the loading state until the replacement navigation commits.
     navigate('/', { replace: true, state: { ...location.state, applicationId: first.id } });
-  }, [library, location.pathname, location.state, navigate]);
+  }, [atDefaultEntry, library, location.state, navigate]);
   const isApplicationWorkspace = activeArea === 'business' && (isApplicationEntry || !['/', '/workflow', '/account-center', '/scheduler', '/more'].includes(location.pathname));
   const isAccountPage = location.pathname === '/account-center';
   const isKnowledgeWorkspace = ['/data-center/knowledge', '/admin/knowledge'].includes(location.pathname);
@@ -448,6 +503,7 @@ function AppContent() {
     : location.pathname === '/workflow' ? 'workflow'
     : location.pathname === '/scheduler' ? 'scheduler'
     : isApplicationWorkspace && currentApplication ? `app:${currentApplication.id}` : 'home';
+  const shellRef = useShellRailMotion(railKey, library, isAdmin);
   const isSettingsWorkspace = isAccountPage || activeArea !== 'business';
   const sidebarTitle = isSettingsWorkspace ? '设置中心'
     : isApplicationWorkspace && currentApplication ? library.find(app => app.id === `app:${currentApplication.id}`)?.name || currentApplication.name : '工作台';
@@ -476,9 +532,12 @@ function AppContent() {
         setSelectedApplication(null);
       })
       .finally(() => setApplicationsLoading(false));
-    loadApplications();
+    const cancelInitialLoad = deferEffect(() => { void loadApplications(); });
     window.addEventListener('applications-changed', loadApplications);
-    return () => window.removeEventListener('applications-changed', loadApplications);
+    return () => {
+      cancelInitialLoad();
+      window.removeEventListener('applications-changed', loadApplications);
+    };
   }, []);
 
   useEffect(() => {
@@ -488,7 +547,8 @@ function AppContent() {
   }, [routeApplication]);
 
   useEffect(() => {
-    if (!currentApplication) return;
+    // At startup the pinned entry can differ from the last stored application.
+    if (!currentApplication || resolvingDefault) return;
     let cancelled = false;
     listApplicationMenus(currentApplication.id)
       .then((res) => {
@@ -500,7 +560,7 @@ function AppContent() {
         setMenuResult({ app: currentApplication, failed: true });
       });
     return () => { cancelled = true; };
-  }, [currentApplication, activeArea, menuRetry]);
+  }, [currentApplication, activeArea, menuRetry, resolvingDefault]);
 
   useEffect(() => {
     if (isApplicationEntry && applicationEntryRoute) {
@@ -537,7 +597,7 @@ function AppContent() {
     return () => { cancelled = true; };
   }, [location, isApplicationWorkspace, currentApplication, currentMenus, dynamicMenus, applications]);
 
-  useEffect(() => {
+  useEffect(() => deferEffect(() => {
     getCurrentRelease()
       .then((res) => {
         const release = res.data;
@@ -545,7 +605,7 @@ function AppContent() {
         setReleaseInfo(release);
       })
       .catch(() => {});
-  }, []);
+  }), []);
 
   const acknowledgeRelease = () => {
     if (!releaseInfo?.version) return;
@@ -557,11 +617,15 @@ function AppContent() {
     setReleaseRecordIndex(0);
     setReleaseModalOpen(true);
   };
-  const showReleaseNotice = location.pathname === '/' && !isApplicationWorkspace
+  const showReleaseNotice = location.pathname === '/' && !isApplicationWorkspace && !resolvingDefault
     && releaseInfo && releaseInfo.show_popup !== false && releaseInfo.version !== acknowledgedRelease;
 
   const applicationMenuItems = isApplicationWorkspace ? dynamicMenus : undefined;
-  const showContextMenu = !isKnowledgeWorkspace && (isSettingsWorkspace || hasApplicationPage(applicationMenuItems));
+  // Keep the desktop content width stable while the application menu is in flight.
+  // On mobile the menu is an overlay and must only open when it has destinations.
+  const pendingMenu = !smallViewport && (resolvingDefault
+    || (isApplicationWorkspace && (applicationsLoading || (Boolean(currentApplication) && !currentMenus))));
+  const showContextMenu = !isKnowledgeWorkspace && (isSettingsWorkspace || pendingMenu || hasApplicationPage(applicationMenuItems));
   const mobileMenuWasOpen = React.useRef(false);
   useEffect(() => {
     const isOpen = showContextMenu && smallViewport && !collapsed;
@@ -684,8 +748,7 @@ function AppContent() {
     if (!isApplicationEntry) {
       const showTenantSetup = isAdmin && (user?.tenant_id ?? 1) > 1
         && !applicationsLoading && !applicationsLoadFailed && applications.length === 0;
-      return defaultApplicationPending.current && (applicationsLoading || applications.length > 0)
-        ? <PageLoader /> : <WorkspacePage showTenantSetup={showTenantSetup} />;
+      return resolvingDefault ? <PageLoader /> : <WorkspacePage showTenantSetup={showTenantSetup} />;
     }
     if (applicationsLoading || routeApplication && (!currentMenus || applicationEntryRoute)) return <PageLoader />;
     if (!routeApplication) return <div className="shell-page-error"><Alert type="warning" showIcon message="此应用不可用" /></div>;
@@ -704,14 +767,14 @@ function AppContent() {
     <WorkspaceReadinessContext.Provider value={setPageReadiness}>
     <AiPageActionRouter onOpenWorkspaceTarget={openAiWorkspaceTarget}
       workspaceReadiness={workspaceReadiness} />
-    <Layout className={`app-shell tech-white-shell density-${preferences.density}${isKnowledgeWorkspace ? ' shell-knowledge-workspace' : preferences.layout === 'float' ? ' shell-layout-float' : ''}${showContextMenu && smallViewport && !collapsed ? ' shell-menu-overlay-open' : ''}${loginArrival ? ' login-arrival' : ''}`}>
+    <Layout ref={shellRef} className={`app-shell tech-white-shell density-${preferences.density}${isKnowledgeWorkspace ? ' shell-knowledge-workspace' : preferences.layout === 'float' ? ' shell-layout-float' : ''}${showContextMenu && smallViewport && !collapsed ? ' shell-menu-overlay-open' : ''}${loginArrival ? ' login-arrival' : ''}`}>
       <a className="shell-skip-link" href="#workspace-main">跳转到页面内容</a>
       <ApplicationRail library={library} onOpen={openLibraryApp} onHome={openWorkspace} activeKey={railKey} user={user} onLogout={signOut} />
       {showContextMenu && smallViewport && !collapsed && <button className="shell-menu-backdrop" aria-label="收起菜单栏" onClick={() => setCollapsed(true)} />}
       <ConfigProvider theme={canonTheme}>
       {showContextMenu && <Sider id="shell-context-menu" width={216} collapsedWidth={smallViewport ? 0 : 64} collapsed={collapsed} trigger={null} theme="light" className="app-sider shell-context-menu shell-hierarchy-menu" aria-label="菜单栏" aria-hidden={smallViewport && collapsed || undefined} onTransitionEnd={(event) => { if (smallViewport && !collapsed && event.target === event.currentTarget && event.propertyName === 'width') event.currentTarget.querySelector<HTMLButtonElement>('.shell-menu-heading button')?.focus(); }}>
         <div className="shell-menu-heading">
-          {!collapsed && <Typography.Text strong ellipsis>{sidebarTitle}</Typography.Text>}
+          {!collapsed && <Typography.Text strong ellipsis>{pendingMenu ? null : sidebarTitle}</Typography.Text>}
           <Tooltip title={collapsed ? '展开菜单栏' : '折叠菜单栏'}><Button type="text" aria-label={collapsed ? '展开菜单栏' : '折叠菜单栏'} icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />} onClick={() => setCollapsed(!collapsed)} /></Tooltip>
         </div>
         <Menu key={menuScope + String(collapsed)} className={`app-menu${activeArea === 'business' ? ' shell-workspace-menu' : ''}`} mode="inline" inlineIndent={8} inlineCollapsed={collapsed} selectedKeys={[selectedKey]} {...(!collapsed ? { openKeys: menuOpenKeys, onOpenChange: (keys: string[]) => setMenuOpenByScope(previous => ({ ...previous, [menuScope]: isSettingsWorkspace ? keys.slice(-1) : keys })) } : { defaultOpenKeys: [] })} items={allMenuItems} onClick={({ key }) => { if (smallViewport) setTemporaryMenuExpanded(false); if (String(key).startsWith('application:')) { const app = applications.find(item => item.id === Number(String(key).split(':')[1])); if (app) switchApplication(app); } else if (String(key).startsWith('/')) { if (key === '/') openWorkspace(); else navigate(String(key), { state: isApplicationWorkspace && currentApplication ? { applicationId: currentApplication.id } : undefined }); } }} />
@@ -720,7 +783,7 @@ function AppContent() {
       <Layout className={`shell-workspace-layout${showContextMenu ? '' : ' shell-without-context-menu'}`} {...(showContextMenu && smallViewport && !collapsed ? { inert: '' } : {})}>
         {!isKnowledgeWorkspace && <ConfigProvider theme={canonTheme}><Header className="app-header">
           {showContextMenu && <Button className="shell-mobile-menu-toggle" type="text" aria-label="打开菜单栏" aria-controls="shell-context-menu" aria-expanded={!collapsed} icon={<MenuUnfoldOutlined />} onClick={() => setCollapsed(false)} />}
-          {location.pathname !== '/' && <ShellPageTitle section={showContextMenu ? sidebarTitle : undefined} />}
+          {location.pathname !== '/' && <ShellPageTitle section={showContextMenu && !pendingMenu ? sidebarTitle : undefined} />}
           {showReleaseNotice && <div className="shell-release-notice">
             <Button type="link" onClick={openReleaseHistory}>版本更新 v{releaseInfo.version}</Button>
             <Button type="text" size="small" onClick={acknowledgeRelease} aria-label="关闭版本提示" icon={<CloseOutlined />} />
@@ -746,8 +809,9 @@ function AppContent() {
         <Content id="workspace-main" className="app-content" tabIndex={-1} aria-label="页面内容">
           <div className="content-surface">
             <ErrorBoundary>
-              <Suspense fallback={<PageLoader />}>
-                <WorkspaceRoutes allowPreview={isAdmin}>
+              <ListMemoryProvider key={JSON.stringify([user?.tenant_id, user?.id, isAdmin, user?.roles])}>
+                <WorkspaceRoutes allowPreview={isAdmin} resolvingEntry={resolvingDefault || isApplicationEntry}>
+                <Suspense fallback={<PageLoader />}>
                 <Routes>
                   <Route path="/" element={renderHome()} />
                   <Route path="/more" element={<ApplicationLibrary library={library} onOpen={openLibraryApp} />} />
@@ -779,8 +843,9 @@ function AppContent() {
 
                   <Route path="*" element={<Navigate to="/" replace />} />
                 </Routes>
+                </Suspense>
                 </WorkspaceRoutes>
-              </Suspense>
+              </ListMemoryProvider>
             </ErrorBoundary>
           </div>
         </Content>
@@ -877,7 +942,7 @@ export default function App() {
     void import('./pages/Workspace').catch(() => undefined);
   }, [restored, isAuthenticated]);
 
-  useEffect(() => {
+  useEffect(() => deferEffect(() => {
     let mounted = true;
     restore().finally(() => {
       if (mounted) setRestored(true);
@@ -885,7 +950,7 @@ export default function App() {
     return () => {
       mounted = false;
     };
-  }, [restore]);
+  }), [restore]);
 
   if (!restored) return <PageLoader />;
 

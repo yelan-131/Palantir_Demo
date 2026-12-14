@@ -8,6 +8,7 @@ from collections import defaultdict
 from fastapi import HTTPException
 from sqlalchemy import select, text
 
+from app.core.database_domains import fixed_table_sql
 from app.core.identifiers import assert_safe_identifier
 from app.core.permissions import allowed_form_fields, evaluate_form_permission
 from app.models.relational import Form
@@ -156,7 +157,7 @@ async def distinct_values(db, user, form, names, *, limit=500):
         for name in names:
             column = _json_text(dialect, name)
             rows = (await db.execute(text(
-                f"SELECT DISTINCT {column} AS value FROM dynamic_records "
+                f"SELECT DISTINCT {column} AS value FROM {fixed_table_sql('dynamic_records')} "
                 "WHERE tenant_id = :tenant AND form_id = :form_id AND deleted_at IS NULL "
                 f"AND {column} IS NOT NULL AND {column} != '' ORDER BY value LIMIT :limit"
             ), {'tenant': form.tenant_id, 'form_id': form.id, 'limit': limit})).all()

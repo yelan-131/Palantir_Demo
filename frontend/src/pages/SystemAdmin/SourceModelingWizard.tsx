@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeftOutlined, ArrowRightOutlined, CheckOutlined, DatabaseOutlined,
   DeleteOutlined, ExperimentOutlined, PlusOutlined, ReloadOutlined, SendOutlined,
-} from '@ant-design/icons';
+} from '@/components/Icon/ant';
 import { Alert, AutoComplete, Button, Checkbox, Empty, Input, Popconfirm, Radio, Select, Space, Table, Tag } from 'antd';
 import { isAxiosError } from 'axios';
 import {

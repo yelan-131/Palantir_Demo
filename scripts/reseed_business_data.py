@@ -10,18 +10,19 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "backend"))
 
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.config import settings
+from app.core.database_domains import fixed_table_sql
 from app.core.seed_config import SEED_TABLE_COLUMNS, convert_datetimes, make_insert_sql
 
 SEED_DIR = Path(__file__).resolve().parent.parent / "data" / "seed"
 
 async def reseed() -> None:
-    engine = create_async_engine(settings.DATABASE_URL, echo=False)
-    session_factory = async_sessionmaker(engine, expire_on_commit=False)
-    async with session_factory() as session:
-        table_list = ", ".join(SEED_TABLE_COLUMNS)
+    from app.database import AsyncSessionLocal, DB_TYPE, close_connections
+
+    if DB_TYPE != "postgresql":
+        raise SystemExit("This seed script requires PostgreSQL.")
+    async with AsyncSessionLocal() as session:
+        table_list = ", ".join(fixed_table_sql(table) for table in SEED_TABLE_COLUMNS)
         await session.execute(text(f"TRUNCATE TABLE {table_list} RESTART IDENTITY CASCADE"))
         await session.commit()
 
@@ -41,13 +42,15 @@ async def reseed() -> None:
             print(f"RELOAD {table}: {len(rows)} rows")
 
         for table in SEED_TABLE_COLUMNS:
+            qualified = fixed_table_sql(table)
             await session.execute(
-                text("SELECT setval(pg_get_serial_sequence(:table_name, 'id'), COALESCE((SELECT MAX(id) FROM " + table + "), 1), true)"),
-                {"table_name": table},
+                text("SELECT setval(pg_get_serial_sequence(:table_name, 'id'), "
+                     f"COALESCE((SELECT MAX(id) FROM {qualified}), 1), true)"),
+                {"table_name": qualified},
             )
         await session.commit()
         print(f"Done. Reloaded {total} rows.")
-    await engine.dispose()
+    await close_connections()
 
 
 if __name__ == "__main__":

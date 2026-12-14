@@ -39,7 +39,7 @@ docker compose -f docker/docker-compose.yml up -d postgres neo4j   # 在仓库�
 
 cd backend
 export PALANTIR_SEED_ADMIN_PASSWORD='<本地管理员密码>'   # 空库迁移时创建 admin 账号所需
-python -m alembic upgrade head
+python -m scripts.upgrade_database
 cd .. && python scripts/seed_data.py      # 可选：演示数据、演示账号、演示知识资产、Neo4j 图
 cd backend && python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
@@ -119,6 +119,7 @@ app/models    → 表结构
 
 ## 6. 数据库与迁移
 
+- 常规安装执行 `python -m scripts.upgrade_database`。默认布局使用 `0060`。首次切换到 `0061` 见[分域迁移与回退](../design/database/schema-migration.md)。
 - PostgreSQL 平台表结构变更写入 `backend/alembic/versions/`，文件名用四位序号加说明。当前迁移头和版本记录见[迁移历史](../architecture/data-model.md#5-迁移历史)。
 - `0001_initial` 用**当前**模型执行 `create_all`，并把非空列上的 Python 常量默认值同步设为数据库默认值。所以在空库上，后续迁移执行时表、列、索引往往已经存在。新迁移用 `op.add_column`、`op.create_table` 等显式操作，并先检查对象是否已存在（参考 `0023_saas_hardening.py` 的 `_has_table`、`_columns`）。用原生 SQL 插入种子数据时，不要假定表结构停留在写迁移时的样子。
 - 外键只能指向主键或单列唯一的列。CI 会在空 PostgreSQL 上执行一次完整迁移来检验以上几点。

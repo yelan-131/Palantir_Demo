@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useRequestEffect } from '@/hooks/useRequestEffect';
 import { Alert, Button, Input, Select, Skeleton } from 'antd';
 import { Network, Plus, Search, X } from 'lucide-react';
 import { Link } from 'react-router-dom';
@@ -86,7 +87,7 @@ export default function RelationshipTypeExplorer({ isAdmin }: { isAdmin: boolean
   const relationOptions = useMemo(() => catalog
     ? availableRelations(catalog.relations, catalog.models, model, depth) : [], [catalog, model, depth]);
 
-  useEffect(() => {
+  useRequestEffect(() => {
     const controller = new AbortController();
     Promise.all([loadObjectTypes(controller.signal), loadRelationTypes(controller.signal)]).then(([objects, relations]) => {
       if (controller.signal.aborted) return;

@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
+import { useRequestEffect } from '@/hooks/useRequestEffect';
 import { Button, Form, Input, InputNumber, Spin, Switch, message } from 'antd';
 import { Network, ShieldCheck } from 'lucide-react';
 import { Icon } from '@/components/Icon';
@@ -49,7 +50,7 @@ export default function IdentityOverview({ canEditPolicy }: { canEditPolicy: boo
     }
   }, [applySettings]);
 
-  useEffect(() => { void loadSettings(); }, [loadSettings]);
+  useRequestEffect(() => { void loadSettings(); }, [loadSettings]);
 
   const saveSettings = async ({ security, oidc: { client_secret, ...oidc } }: IamSettingsForm) => {
     if (!canEditPolicy || saving) return;

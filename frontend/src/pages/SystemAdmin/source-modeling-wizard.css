@@ -3,7 +3,7 @@
   color: var(--canon-text);
   background: var(--canon-surface);
   border: 1px solid var(--canon-border);
-  border-radius: var(--canon-radius-panel, 8px);
+  border-radius: var(--canon-radius-panel);
 }
 
 .source-modeling-steps {
@@ -44,7 +44,7 @@
   font-variant-numeric: tabular-nums;
 }
 
-.source-modeling-steps li[aria-current='step'] .source-modeling-step-index { border-color: currentColor; font-weight: 650; }
+.source-modeling-steps li[aria-current='step'] .source-modeling-step-index { border-color: currentColor; font-weight: 600; }
 .source-modeling-steps li[data-complete='true'] .source-modeling-step-index { color: var(--canon-text); background: var(--canon-canvas); }
 
 .source-modeling-body {
@@ -80,7 +80,7 @@
 .source-modeling-controls .ant-btn { margin-top: 4px; }
 .source-modeling-source-summary {
   border: 1px solid var(--canon-border);
-  border-radius: var(--canon-radius-panel, 8px);
+  border-radius: var(--canon-radius-panel);
   padding: 16px;
   min-width: 0;
   background: var(--canon-canvas);

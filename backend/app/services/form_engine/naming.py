@@ -53,7 +53,9 @@ def _validate_physical_table_name(tenant_id: int, table_name: str) -> str:
     ``business_*``/``analysis_*`` names stay valid for seeded demo forms.
     """
     assert_safe_identifier(table_name)
-    match = _PHYSICAL_TABLE_NAME_RE.match(table_name)
+    if len(table_name.encode("utf-8")) > 63:
+        raise HTTPException(400, "Physical table name exceeds 63 bytes")
+    match = _PHYSICAL_TABLE_NAME_RE.fullmatch(table_name)
     if not match:
         raise HTTPException(400, "Physical table name must use the business_/analysis_ namespace")
     owner = match.group("tenant")

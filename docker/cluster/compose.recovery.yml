@@ -1,0 +1,20 @@
+# Separate recovery project. Only the read-only archive identity is supplied.
+services:
+  recovery:
+    image: ${CLUSTER_IMAGE:?Set the tested cluster image}
+    command: ["recovery"]
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: [/tmp, /etc/cluster, /run/cluster, /var/run/postgresql]
+    volumes:
+      - type: bind
+        source: ${CLUSTER_RECOVERY_CONFIG:?Private recovery-only directory}
+        target: /bundle
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${CLUSTER_RECOVERY_VOLUME:?New empty isolated recovery volume}
+        target: /recovery
+        bind:
+          create_host_path: false

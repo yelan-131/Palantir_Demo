@@ -9,6 +9,57 @@ vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '../s
 const plain = value => JSON.parse(JSON.stringify(value));
 const {moveWidget, listFilters, retainFilters} = context.exports;
 
+test('opening a dashboard waits for every connected filter and sends only its final initial query', () => {
+  const {pageFilterState, widgetFilterSignature, componentQuery} = context.exports;
+  const shift = {id:'shift',type:'record-filter',targetWidgetIds:['metric','list']};
+  const plant = {id:'plant',type:'record-filter',targetWidgetIds:['metric'],filterSettings:{schemes:[{id:'default'}]}};
+  const page = {sourceFormId:31,widgets:[shift,plant,{type:'metric',id:'metric'},{type:'record-list',id:'list'}]};
+  const submissions = {};
+  const requests = [];
+  const submit = (widget, query) => {
+    submissions[widget.id] = {signature:widgetFilterSignature(page,widget,'view'),query};
+  };
+  function render(session = 'view') {
+    const {queries, pendingTargets} = pageFilterState(page, submissions, session, {31:{status:'published'}}, {});
+    if (!pendingTargets.size) requests.push(queries);
+    return [...pendingTargets];
+  }
+  assert.deepEqual(render(), ['metric','list']);
+  submit(shift,{ready:true,search:'',filters:[]});
+  assert.deepEqual(render(), ['metric']);
+  const condition = {field:'plant', op:'equals', value:0};
+  submit(plant,{ready:true,schemeId:'default',search:'',filters:[condition]});
+  assert.deepEqual(render(), []);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].plant.schemeId, 'default');
+  assert.deepEqual(plain(componentQuery(page,requests[0],{},'metric').filters), [condition]);
+  assert.deepEqual(render('edit'), ['metric','list']);
+  assert.deepEqual(render('next-version'), ['metric','list']);
+  assert.equal(requests.length, 1);
+});
+
+test('a missing or failed filter never leaves the dashboard waiting or bypasses required conditions', () => {
+  const {pageFilterState, widgetFilterSignature, componentQuery} = context.exports;
+  const filter = {id:'filter',type:'record-filter',targetWidgetIds:['chart'],filterSettings:{requiredFields:['date']}};
+  const page = {sourceFormId:31,widgets:[filter,{type:'chart',id:'chart'}]};
+  const source = {31:{status:'published'}};
+  const lookup = (entries = {}, forms = source, errors = {}) => pageFilterState(page,entries,'view',forms,errors);
+  assert.equal(lookup({},{}).pendingTargets.has('chart'), true);
+  assert.equal(lookup({},{},{31:'unavailable'}).pendingTargets.size, 0);
+  assert.equal(lookup({},{31:{status:'draft'}}).pendingTargets.size, 0);
+  const failed = {signature:widgetFilterSignature(page,filter,'view'),query:{ready:false,unavailable:true,search:'',filters:[]}};
+  const {pendingTargets,queries,unavailableTargets} = lookup({filter:failed});
+  assert.equal(pendingTargets.size, 0);
+  assert.equal(unavailableTargets.has('chart'), true);
+  assert.equal('unavailable' in queries.filter, false);
+  assert.equal(componentQuery(page,queries,{},'chart').ready, false);
+  filter.filterSettings = {schemes:[]};
+  assert.equal(lookup().pendingTargets.size, 0);
+  filter.filterSettings = {schemes:[{id:'new'}]};
+  assert.equal(lookup({filter:failed}).pendingTargets.size, 1);
+  assert.equal(pageFilterState({widgets:[]},{},'view',{},{}).pendingTargets.size, 0);
+});
+
 test('business data design selects the matching editable component and prefers its record list', () => {
  const {businessDataComponent} = context.exports;
  const definition = {sourceFormId:6, widgets:[
@@ -44,6 +95,16 @@ test('live preview reuses results for presentation edits but reloads changed sta
  assert.equal(pageDataSignature(next),pageDataSignature(original));
  next.widgets[0].aggregate='sum';next.widgets[0].measure='qty';
  assert.notEqual(pageDataSignature(next),pageDataSignature(original));
+});
+test('moving widgets keeps the current results and the draft order without hiding data changes', () => {
+ const {pageDataSignature}=context.exports;
+ const page={sourceFormId:1,widgets:[{id:'b',type:'chart',dimension:'shift'},{id:'a',type:'metric',sharedMetricId:'qty'}]};
+ const moved={...page,widgets:[...page.widgets].reverse()};
+ assert.equal(pageDataSignature(page),pageDataSignature(moved));
+ assert.deepEqual(page.widgets.map(w=>w.id),['b','a']);
+ const changed=plain(moved);
+ changed.widgets[0].sharedMetricId='yield';
+ assert.notEqual(pageDataSignature(moved),pageDataSignature(changed));
 });
 test('detached filters target only linked lists and reset without removing global conditions', () => {
  const {linkedListQuery}=context.exports;

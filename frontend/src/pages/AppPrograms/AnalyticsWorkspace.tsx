@@ -199,11 +199,12 @@ export default function AnalyticsWorkspace({program, payload}: Props) {
     const {data} = await previewAnalyticsDesign(program.id, previewDesign, query);
     return data.analyticsData;
   }, [program.id, previewDesign]);
-  const reloadPublished = React.useCallback(async (query: AnalyticsDataQuery) => {
+  const reloadPublished = React.useCallback(async (query: AnalyticsDataQuery, isCurrent?: () => boolean) => {
     const {data} = await loadPublishedAnalytics(program.id, query);
     // A different editor may have published a new schema since this page opened.
     // Keep the chart bindings and the data from this response on the same version.
-    if ('analyticsDesign' in data) {
+    // Drilldowns and superseded filter requests must not replace the board.
+    if (isCurrent?.() && 'analyticsDesign' in data) {
       const nextDesign = data.analyticsDesign || {};
       setPublished(current => sameAnalyticsDesign(current.analyticsDesign, nextDesign) && current.analyticsPublishedVersion === data.analyticsPublishedVersion ? current : {analyticsDesign: nextDesign, analyticsData: data.analyticsData, analyticsPublishedVersion: data.analyticsPublishedVersion, analyticsPublishedAt: data.analyticsPublishedAt});
     }
@@ -262,7 +263,7 @@ export default function AnalyticsWorkspace({program, payload}: Props) {
     } : undefined}>
     <Spin spinning={operation === 'load'}>
       {!activePayload.analyticsDesign.widgets?.length ? <Empty description="尚未添加看板组件" /> :
-        <AnalyticsDashboard key={program.id} program={program} payload={activePayload} hideHeader editing={configuring && !locked && !historicalPreview} onSelectWidget={selectWidget} onResize={configuring && !locked && !historicalPreview && !libraryDirty ? (id, patch)=>{changeDesign({...draft,widgets:(draft.widgets || []).map(widget=>widget.id===id?{...widget,appearance:{...widget.appearance,...patch}}:widget)});} : undefined} onReorder={(source, target) => { if (configuring && !locked && !historicalPreview && !libraryDirty) changeDesign(moveAnalyticsWidget(draft, source, target)); }} selectedWidgetId={configuring && panel === 'widget' ? selectedWidgetId : undefined} requestData={configuring ? previewData : reloadPublished} refreshKey={refreshKey} />}
+        <AnalyticsDashboard key={program.id} program={program} payload={activePayload} preview={configuring} hideHeader editing={configuring && !locked && !historicalPreview} onSelectWidget={selectWidget} onResize={configuring && !locked && !historicalPreview && !libraryDirty ? (id, patch)=>{changeDesign({...draft,widgets:(draft.widgets || []).map(widget=>widget.id===id?{...widget,appearance:{...widget.appearance,...patch}}:widget)});} : undefined} onReorder={(source, target) => { if (configuring && !locked && !historicalPreview && !libraryDirty) changeDesign(moveAnalyticsWidget(draft, source, target)); }} selectedWidgetId={configuring && panel === 'widget' ? selectedWidgetId : undefined} requestData={configuring ? previewData : reloadPublished} refreshKey={refreshKey} />}
     </Spin>
   </main>;
 

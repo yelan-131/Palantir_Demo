@@ -6,6 +6,7 @@ from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
+from app.core.database_domains import physical_table_sql
 from app.models.relational import DataSource, DynamicRecord, Form, WorkflowDef, WorkflowInstance
 from app.services.metadata_scan_service import parse_connection_config, scan_data_source_metadata
 from app.services.records import runtime_fields
@@ -33,7 +34,7 @@ async def internal_asset_table(db, tenant_id, kind, resource_id):
         from app.services.form_engine import _uses_physical_form_table
         from sqlalchemy import text
         if _uses_physical_form_table(resource):
-            table = db.bind.dialect.identifier_preparer.quote(resource.table_name)
+            table = physical_table_sql(resource.table_name)
             count = await db.scalar(
                 text(f"SELECT count(*) FROM {table} WHERE tenant_id = :tenant AND deleted_at IS NULL"),
                 {"tenant": tenant_id},

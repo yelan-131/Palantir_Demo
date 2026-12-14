@@ -33,7 +33,8 @@ async def environment(request, tmp_path):
             'FormAction', 'FormPermission', 'FormVersion', 'AnalyticsSharedMetric', 'AnalyticsSharedMetricVersion', 'FormCodeSequence', 'DynamicRecord',
             'Application', 'ApplicationForm', 'ApplicationRole', 'ApplicationMenuNode', 'ComponentPage', 'ComponentPageVersion',
             'WorkflowBinding', 'WorkflowDef', 'WorkflowDefVersion', 'WorkflowInstance',
-            'WorkflowApproval', 'RolePermission', 'UserOrgMembership', 'OrgUnit', 'AuditLog', 'Notification', 'AIAgentRun']
+            'WorkflowApproval', 'RolePermission', 'UserOrgMembership', 'OrgUnit', 'AuditLog', 'Notification', 'AIAgentRun',
+            'OntologyObjectSource', 'MappedFormSyncBinding', 'MappedFormSyncRun']
         tables = {getattr(relational, name).__table__ for name in model_names}
         pending = list(tables)
         while pending:
@@ -647,9 +648,18 @@ async def test_json_boolean_types_and_metadata_protection(environment):
 
 
 @pytest.mark.asyncio
-async def test_approval_transition_is_visible_to_ui_ai_and_dashboard(environment):
+@pytest.mark.parametrize("old_schema", [False, True], ids=["0058", "0057"])
+async def test_approval_transition_is_visible_to_ui_ai_and_dashboard(environment, old_schema, monkeypatch):
     db, _, form, user, client = environment
+    from app.config import settings
     from app.services.form_approval_config import save_approval_settings
+    from app.services.workflow_sources import record_under_approval
+    monkeypatch.setattr(settings, "WORKFLOW_SOURCE_LOOKUP", "compatible")
+    if old_schema:
+        if db.bind.dialect.name != 'postgresql':
+            pytest.skip("Rolling upgrade is tested on disposable PostgreSQL. SQLite upgrades at startup.")
+        # The fixture recreates these tables per test in record_service_verify_* only.
+        await db.execute(text("ALTER TABLE workflow_instances DROP COLUMN record_id, DROP COLUMN form_id"))
     await save_approval_settings(db, 1, 1, 1, {'enabled': True,
         'stages': [{'name': 'Review', 'approver_ids': [2], 'approval_mode': 'single'}]})
     await db.commit()
@@ -660,9 +670,16 @@ async def test_approval_transition_is_visible_to_ui_ai_and_dashboard(environment
     assert submitted.status_code == 200, submitted.text
     assert submitted.json()['data']['status'] == 'pending'
     instance_id = submitted.json()['data']['workflow_instances'][0]['instance_id']
+    assert await record_under_approval(db, 1, form.id, record_id)
+    if not old_schema:
+        source = (await db.execute(text(
+            "SELECT form_id, record_id FROM workflow_instances WHERE id=:id"
+        ), {"id": instance_id})).one()
+        assert source == (form.id, record_id)
     await workflow._act_on_step(instance_id, workflow.StepApprovalRequest(comment='Verified'), 'approve',
         user={**user, 'uid': 2}, db=db)
     await db.commit()
+    assert not await record_under_approval(db, 1, form.id, record_id)
     ui = (await client.get(f'/forms/1/records/{record_id}')).json()['data']
     ai = (await get_form_record(db, user=user, payload={'form_id': 1, 'record_id': record_id}))['record']
     board = (await client.get('/dashboard/programs/record-contract')).json()

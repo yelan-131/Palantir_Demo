@@ -17,3 +17,6 @@ venv
 *.md
 !app/services/ai/business_skills/**/SKILL.md
 manufoundry.db
+
+# Tenant originals and integrity metadata belong on the data volume.
+storage/

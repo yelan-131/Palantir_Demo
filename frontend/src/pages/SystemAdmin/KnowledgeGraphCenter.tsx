@@ -1,4 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useReducedMotion } from '@/hooks/useReducedMotion';
+import RefreshButton from '@/components/RefreshButton';
+import { canKeepPreviousResult } from '@/utils/refresh';
+import { useRequestEffect } from '@/hooks/useRequestEffect';
 import { NodeIndexOutlined, ReloadOutlined } from '@/components/Icon/ant';
 import { Button, Card, Col, Empty, Input, Progress, Row, Segmented, Select, Space, Table, Tabs, Tag, Typography, message } from 'antd';
 import cytoscape from 'cytoscape';
@@ -15,7 +19,7 @@ function KnowledgeGraphCenter() {
   const [quality, setQuality] = useState<any>(null);
   const [search, setSearch] = useState('');
   const [entityType, setEntityType] = useState<string | undefined>();
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
 
   const loadGraphAssets = async () => {
     setLoading(true);
@@ -41,8 +45,8 @@ function KnowledgeGraphCenter() {
     }
   };
 
-  useEffect(() => {
-    loadGraphAssets();
+  useRequestEffect(() => {
+    void loadGraphAssets();
   }, []);
 
   const entityTypeOptions = Array.from(new Set(nodes.map((item) => item.type).filter(Boolean))).map((type) => ({ value: type, label: type }));
@@ -155,6 +159,7 @@ function KnowledgeGraphCenter() {
 }
 
 export function KnowledgeGraphCenterV2({ embedded = false, sourceDocumentId }: { embedded?: boolean; sourceDocumentId?: string } = {}) {
+  const reduced = useReducedMotion();
   const [nodes, setNodes] = useState<GraphAssetNode[]>([]);
   const [relationships, setRelationships] = useState<GraphAssetRelationship[]>([]);
   const [evidence, setEvidence] = useState<GraphAssetEvidence[]>([]);
@@ -168,13 +173,19 @@ export function KnowledgeGraphCenterV2({ embedded = false, sourceDocumentId }: {
   const [relationshipLabels, setRelationshipLabels] = useState(true);
   const [layoutMode, setLayoutMode] = useState('治理视图');
   const [selected, setSelected] = useState<{ kind: 'node'; data: GraphAssetNode } | { kind: 'relationship'; data: GraphAssetRelationship } | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const cyContainerRef = useRef<HTMLDivElement>(null);
   const cyRef = useRef<cytoscape.Core | null>(null);
+  const latestRead = useRef(0);
+  const appliedScope = useRef<string>();
+  const [readFailed, setReadFailed] = useState(false);
   const effectiveSourceDocumentId = sourceDocumentId ? (GRAPH_DOCUMENT_ALIASES[sourceDocumentId] ?? sourceDocumentId) : undefined;
 
   const loadGraphAssets = async () => {
+    const revision = ++latestRead.current;
+    const scope = JSON.stringify([search, entityType, effectiveSourceDocumentId]);
     setLoading(true);
+    setReadFailed(false);
     try {
       const [nodeRes, relRes, evidenceRes, qualityRes] = await Promise.all([
         listGraphAssetNodes({ search: search || undefined, entity_type: entityType }),
@@ -182,23 +193,43 @@ export function KnowledgeGraphCenterV2({ embedded = false, sourceDocumentId }: {
         listGraphAssetEvidence(),
         getGraphAssetQuality(),
       ]);
-      setNodes(nodeRes.data?.data ?? []);
-      setRelationships(relRes.data?.data ?? []);
+      if (revision !== latestRead.current) return false;
+      appliedScope.current = scope;
+      const nextNodes: GraphAssetNode[] = nodeRes.data?.data ?? [];
+      const nextEdges: GraphAssetRelationship[] = relRes.data?.data ?? [];
+      setNodes(nextNodes);
+      setRelationships(nextEdges);
+      setSelected(previous => {
+        if (!previous) return null;
+        if (previous.kind === 'node') {
+          const data = nextNodes.find(item => item.id === previous.data.id);
+          return data ? { kind: 'node', data } : null;
+        }
+        const data = nextEdges.find(item => item.id === previous.data.id);
+        return data ? { kind: 'relationship', data } : null;
+      });
       setEvidence(evidenceRes.data?.data ?? []);
       setQuality(qualityRes.data?.data ?? null);
-    } catch {
-      setNodes([]);
-      setRelationships([]);
-      setEvidence([]);
-      setQuality(null);
-      message.warning('后端图谱接口暂不可用，未展示本地兜底案例');
+      return true;
+    } catch (error) {
+      if (revision !== latestRead.current) return false;
+      setReadFailed(true);
+      if (scope !== appliedScope.current || !canKeepPreviousResult(error)) {
+        setNodes([]);
+        setRelationships([]);
+        setEvidence([]);
+        setQuality(null);
+        setSelected(null);
+      }
+      return false;
     } finally {
-      setLoading(false);
+      if (revision === latestRead.current) setLoading(false);
     }
   };
 
-  useEffect(() => {
-    loadGraphAssets();
+  useRequestEffect(() => {
+    void loadGraphAssets();
+    return () => { latestRead.current++; };
   }, []);
 
   const entityTypeOptions = Array.from(new Set(nodes.map((item) => item.type).filter(Boolean))).map((type) => ({ value: type, label: type }));
@@ -229,7 +260,10 @@ export function KnowledgeGraphCenterV2({ embedded = false, sourceDocumentId }: {
   const zoomGraph = (delta: number) => {
     const cy = cyRef.current;
     if (!cy) return;
-    cy.animate({ zoom: Math.min(2.2, Math.max(0.35, cy.zoom() + delta)), center: { eles: cy.elements() } }, { duration: 180 });
+    cy.stop(true);
+    const zoom = Math.min(2.2, Math.max(0.35, cy.zoom() + delta));
+    if (reduced) cy.zoom(zoom).center();
+    else cy.animate({ zoom, center: { eles: cy.elements() } }, { duration: 180 });
   };
 
   const resetGraphView = () => {
@@ -238,8 +272,8 @@ export function KnowledgeGraphCenterV2({ embedded = false, sourceDocumentId }: {
     cy.elements().removeClass('faded focused');
     cy.elements().unselect();
     setSelected(null);
+    cy.stop(true);
     cy.layout(getGraphAssetLayout(layoutMode)).run();
-    window.setTimeout(() => cy.fit(undefined, 36), 220);
   };
 
   useEffect(() => {
@@ -290,7 +324,9 @@ export function KnowledgeGraphCenterV2({ embedded = false, sourceDocumentId }: {
         : (target as any).connectedNodes().add(target);
       cy.elements().not(focused).addClass('faded');
       focused.addClass('focused');
-      cy.animate({ fit: { eles: focused, padding: 90 } }, { duration: 240 });
+      cy.stop(true);
+      if (reduced) cy.fit(focused, 90);
+      else cy.animate({ fit: { eles: focused, padding: 90 } }, { duration: 240 });
     };
 
     cy.on('tap', 'node', (event) => {
@@ -319,7 +355,7 @@ export function KnowledgeGraphCenterV2({ embedded = false, sourceDocumentId }: {
       cy.destroy();
       cyRef.current = null;
     };
-  }, [layoutMode, neighborFocus, relationshipLabels, visibleNodes, visibleRelationships]);
+  }, [layoutMode, neighborFocus, reduced, relationshipLabels, visibleNodes, visibleRelationships]);
 
   return (
     <Space className={embedded ? 'graph-asset-workbench embedded' : 'graph-asset-workbench'} direction="vertical" size={16} style={{ width: '100%' }}>
@@ -330,7 +366,7 @@ export function KnowledgeGraphCenterV2({ embedded = false, sourceDocumentId }: {
           <Select allowClear placeholder="实体类型" value={entityType} options={entityTypeOptions} onChange={setEntityType} />
           <Select allowClear placeholder="发布状态" value={publishStatus} onChange={setPublishStatus} options={[{ value: 'published', label: 'published' }, { value: 'draft', label: 'draft' }, { value: 'review', label: 'review' }]} />
           <Select allowClear placeholder="绑定状态" value={bindingStatus} onChange={setBindingStatus} options={[{ value: 'bound', label: '已绑定主数据' }, { value: 'unbound', label: '未绑定' }, { value: 'multi_candidate', label: '多候选待确认' }]} />
-          <Button icon={<ReloadOutlined />} loading={loading} onClick={loadGraphAssets}>刷新图谱资产</Button>
+          <RefreshButton busy={loading} onRefresh={loadGraphAssets} aria-label="刷新图谱资产" />
           <div className="graph-asset-legend">
             {Array.from(new Set(nodes.map((node) => node.type))).slice(0, 8).map((type) => <span key={type}><i style={{ background: graphTypeColors[type] || graphTypeColors.default }} />{type}</span>)}
           </div>
@@ -347,6 +383,7 @@ export function KnowledgeGraphCenterV2({ embedded = false, sourceDocumentId }: {
             </Space>
           </div>
           <div className="graph-asset-actions">
+            {readFailed && <span role="alert">图谱读取失败{nodes.length ? '，已保留上次结果' : ''}。<Button type="link" onClick={() => void loadGraphAssets()}>重试</Button></span>}
             <Button size="small" onClick={() => zoomGraph(0.18)}>放大</Button>
             <Button size="small" onClick={() => zoomGraph(-0.18)}>缩小</Button>
             <Button size="small" icon={<NodeIndexOutlined />} onClick={() => cyRef.current?.fit(undefined, 32)}>适配画布</Button>
@@ -356,7 +393,9 @@ export function KnowledgeGraphCenterV2({ embedded = false, sourceDocumentId }: {
             <Button size="small" type={relationshipLabels ? 'primary' : 'default'} onClick={() => setRelationshipLabels((value) => !value)}>关系标签</Button>
             <Button size="small" onClick={resetGraphView}>清除选择</Button>
           </div>
-          <div className="graph-asset-canvas" ref={cyContainerRef}>{!visibleNodes.length && <Empty description="没有符合筛选条件的图谱资产" />}</div>
+          <div className="graph-asset-canvas" ref={cyContainerRef} aria-busy={loading}>
+            {!visibleNodes.length && !readFailed && (loading ? <span role="status">正在加载图谱…</span> : <Empty description="没有符合筛选条件的图谱资产" />)}
+          </div>
         </main>
         <aside className="graph-asset-detail-panel">
           <Typography.Text strong>{selected?.kind === 'relationship' ? '关系详情' : '节点详情'}</Typography.Text>

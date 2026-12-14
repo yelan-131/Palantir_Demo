@@ -467,7 +467,7 @@
   "graph.query_object_relationships": {
     "name": "graph.query_object_relationships",
     "title": "查询对象与关系",
-    "description": "按名称或编号定位可查看的已发布对象，可指定类型消除歧义。读取一层实际关联、方向和可查看的关系依据，并返回关系探索定位。水阀忽略牌号的试算可使用 material_review 查询意图。",
+    "description": "按名称或编号定位可查看的已发布对象，查询直接关联、跨批次影响追溯或材料适配。可指定类型消除歧义。仅返回当前可见的结果和关系图定位。",
     "handler_key": "graph.query_object_relationships",
     "side_effect": "read",
     "permission_check": "business_query",
@@ -476,7 +476,9 @@
       "properties": {
         "object_query": {"type": "string", "description": "对象名称或编号"},
         "object_type": {"type": "string", "description": "可选对象类型名称、编码或 ID"},
-        "intent": {"type": "string", "enum": ["relationships", "material_review"], "description": "默认为查询关系；水阀材料试算可选 material_review"},
+        "intent": {"type": "string", "enum": ["relationships", "material_review", "impact_trace", "material_match"], "description": "默认查询直接关系。水阀试算选 material_review，影响追溯选 impact_trace，材料适配选 material_match"},
+        "as_of": {"type": "string", "description": "仅用于影响追溯的在役判定日期，格式 YYYY-MM-DD，默认今天"},
+        "material_key": {"type": "string", "description": "仅用于材料适配的备选材料编号，留空时核对原材料"},
         "ignore_stored_grade": {"type": "boolean", "description": "本次材料试算是否忽略已填牌号，默认 false"}
       },
       "required": ["object_query"],

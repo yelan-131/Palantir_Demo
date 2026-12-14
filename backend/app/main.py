@@ -8,6 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import settings
 from app.core.audit_context import AuditIPMiddleware
+from app.core.database_domains import domains_enabled
 from app.core.error_catalog import ERROR_CODE, REQUEST_ID
 from app.core.logging import get_logger, setup_logging
 from app.core.request_diagnostics import METRICS, install_request_diagnostics
@@ -35,18 +36,25 @@ async def cleanup_ai_memories():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Auto-init DB (SQLite fallback only)
+    # SQLite bootstraps locally. A domain deployment must already be ready.
     try:
         from app.database import init_db
         await init_db()
     except Exception as exc:
+        if domains_enabled():
+            raise
         logger.warning("DB init skipped: %s", exc)
     memory_cleanup = asyncio.create_task(cleanup_ai_memories())
     from app.services.workflow_dispatch import run_worker
     dispatch_worker = asyncio.create_task(run_worker())
+    from app.services.monitor_runner import watch
+    monitor = asyncio.create_task(watch())
     try:
         yield
     finally:
+        monitor.cancel()
+        with suppress(asyncio.CancelledError):
+            await monitor
         dispatch_worker.cancel()
         with suppress(asyncio.CancelledError):
             await dispatch_worker
@@ -116,7 +124,8 @@ async def readiness():
         async with AsyncSessionLocal() as session:
             await session.execute(text("SELECT 1"))
             try:
-                version = await session.scalar(text("SELECT version_num FROM alembic_version LIMIT 1"))
+                revision_table = "public.alembic_version" if DB_TYPE == "postgresql" else "alembic_version"
+                version = await session.scalar(text(f"SELECT version_num FROM {revision_table} LIMIT 1"))
             except Exception:
                 version = None
         checks["database"] = {"status": "ready", "backend": DB_TYPE}

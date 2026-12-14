@@ -13,6 +13,7 @@ const Knowledge = lazy(() => import('../SystemAdmin/SemanticAssetCenter').then(m
 const Identity = lazy(() => import('../SystemAdmin/IdentityAccessManagement'));
 const AISettings = lazy(() => import('../AccountCenter').then(module => ({ default: module.AIPlatformPanelV2 })));
 const PluginManagement = lazy(() => import('../PluginManagement'));
+const DatabaseOperations = lazy(() => import('../DatabaseOperations'));
 const Audit = lazy(() => import('../AccountCenter').then(module => ({ default: module.AuditPanel })));
 
 const QualityImpact = lazy(() => import('../QualityImpact'));
@@ -71,6 +72,7 @@ export default function NavigationAreaPage() {
     case '/admin/ai': content = <AISettings />; break;
     case '/admin/plugins': content = <PluginManagement />; break;
     case '/admin/audit': content = <Audit />; break;
+    case '/admin/database-operations': content = <DatabaseOperations />; break;
   }
   return <section className="navigation-area-page" aria-label={entry.label}>
     {content}

@@ -38,6 +38,21 @@ services:
       timeout: 5s
       retries: 10
 
+  # One-shot owner connection. The backend can use an independent restricted login.
+  migrate:
+    profiles: ["maintenance"]
+    image: ${IMAGE_REGISTRY:-ghcr.io}/${IMAGE_NAMESPACE:?IMAGE_NAMESPACE is required}/palantir-demo-backend:${IMAGE_TAG:?IMAGE_TAG is required}
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_USER: ${POSTGRES_USER:-manufoundry}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_DB:-manufoundry}
+      DATABASE_SCHEMA_MODE: ${DATABASE_SCHEMA_MODE:-public}
+    command: ["python", "-m", "scripts.upgrade_database"]
+    healthcheck:
+      disable: true
+
   backend:
     image: ${IMAGE_REGISTRY:-ghcr.io}/${IMAGE_NAMESPACE:?IMAGE_NAMESPACE is required}/palantir-demo-backend:${IMAGE_TAG:?IMAGE_TAG is required}
     container_name: manufoundry-backend
@@ -51,9 +66,22 @@ services:
       CORS_ORIGINS: ${CORS_ORIGINS:?CORS_ORIGINS is required}
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
-      POSTGRES_USER: ${POSTGRES_USER:-manufoundry}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_USER: ${APP_DB_USER:-${POSTGRES_USER:-manufoundry}}
+      POSTGRES_PASSWORD: ${APP_DB_PASSWORD:-${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}}
       POSTGRES_DB: ${POSTGRES_DB:-manufoundry}
+      DATABASE_SCHEMA_MODE: ${DATABASE_SCHEMA_MODE:-public}
+      FORM_DDL_ENABLED: ${FORM_DDL_ENABLED:-auto}
+      WORKFLOW_CONFIG_READ: ${WORKFLOW_CONFIG_READ:-legacy}
+      FORM_CONFIG_READ: ${FORM_CONFIG_READ:-legacy}
+      PAGE_CONFIG_READ: ${PAGE_CONFIG_READ:-legacy}
+      ASSET_STORAGE_MODE: ${ASSET_STORAGE_MODE:-local}
+      ASSET_S3_ENDPOINT: ${ASSET_S3_ENDPOINT:-}
+      ASSET_S3_BUCKET: ${ASSET_S3_BUCKET:-}
+      ASSET_S3_REGION: ${ASSET_S3_REGION:-us-east-1}
+      ASSET_S3_PREFIX: ${ASSET_S3_PREFIX:-manufoundry}
+      ASSET_S3_ACCESS_KEY: ${ASSET_S3_ACCESS_KEY:-}
+      ASSET_S3_SECRET_KEY: ${ASSET_S3_SECRET_KEY:-}
+      WORKFLOW_SOURCE_LOOKUP: ${WORKFLOW_SOURCE_LOOKUP:-compare}
       NEO4J_URI: bolt://neo4j:7687
       NEO4J_USER: ${NEO4J_USER:-neo4j}
       NEO4J_PASSWORD: ${NEO4J_PASSWORD:?NEO4J_PASSWORD is required}
@@ -69,6 +97,11 @@ services:
       OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o}
     volumes:
       - form_files:/data/form_files
+      - type: volume
+        source: knowledge_assets
+        target: /app/storage/knowledge_assets
+        volume:
+          nocopy: true
     ports:
       - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
     depends_on:
@@ -94,5 +127,6 @@ services:
 
 volumes:
   form_files:
+  knowledge_assets:
   postgres_data:
   neo4j_data:

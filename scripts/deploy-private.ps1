@@ -38,7 +38,11 @@ if ($Offline) {
 }
 
 python scripts/doctor.py --env $EnvFile --compose $ComposeFile --skip-runtime
-docker compose --env-file $EnvFile -f $ComposeFile up -d postgres neo4j
+if ($LASTEXITCODE -ne 0) { throw "Deployment diagnostics failed" }
+docker compose --env-file $EnvFile -f $ComposeFile up -d --wait postgres neo4j
+if ($LASTEXITCODE -ne 0) { throw "Deployment stopped at Compose step 1" }
+docker compose --env-file $EnvFile -f $ComposeFile run --rm --no-deps -e PALANTIR_SEED_ADMIN_PASSWORD migrate
+if ($LASTEXITCODE -ne 0) { throw "Deployment stopped at Compose step 2" }
 docker compose --env-file $EnvFile -f $ComposeFile up -d backend frontend
-docker exec manufoundry-backend alembic upgrade head
+if ($LASTEXITCODE -ne 0) { throw "Deployment stopped at Compose step 3" }
 python scripts/doctor.py --env $EnvFile --compose $ComposeFile --wait 60

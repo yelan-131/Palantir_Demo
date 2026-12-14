@@ -55,3 +55,89 @@
 [data-presentation] .wh-form-grid{gap:var(--widget-gap)!important;}
 .tech-white-shell .app-content .component-page [data-inner-surface="card"] :is(.wh-feature,.wh-support,.wh-panel,.wh-entry-metric,.wh-form-card,.wh-queue){border:1px solid var(--mf-border,#e2e7ec);background:var(--mf-surface,#fff);border-radius:var(--widget-radius);}
 [data-presentation][data-inner-titles="false"] .wh-entry-metric-top + .wh-entry-metric-value{margin-top:0;}
+
+/* Only the dashboard reading surface uses a compact header and a single inset. */
+.tech-white-shell .app-content .component-page[data-dashboard-view] {
+  padding-block-start: 12px;
+  gap: 12px;
+}
+.component-page[data-dashboard-view] > .component-page-editor-toolbar {
+  margin: 0;
+  min-height: 28px;
+}
+.component-page[data-dashboard-view] > .component-page-editor-toolbar [role="status"] {
+  font-size: var(--ui-text-caption-size);
+  color: var(--mf-muted);
+  font-variant-numeric: tabular-nums;
+}
+.component-page [data-compact-heading] > .component-frame-header {
+  padding-block-end: 0;
+}
+/* Leave room for a full date after the label. Configured grids keep their column counts. */
+@media (min-width: 601px) {
+  .component-page[data-dashboard-view] .mf-list-filter-row .mf-list-filter-fields:not(:has(> .mf-filter-keyword)) {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 224px), 1fr));
+  }
+}
+.component-page[data-dashboard-view] .component-page-widget-metric .frame-header-inline {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+.component-page[data-dashboard-view] .component-page-widget-metric .frame-header-inline .component-frame-heading {
+  flex-basis: max-content;
+  max-width: 100%;
+}
+.component-page[data-dashboard-view] .component-page-widget-metric .component-frame-heading {
+  color: var(--ui-text-2);
+}
+.component-page[data-dashboard-view] .component-page-widget-metric .component-frame-actions .ant-btn-text {
+  color: var(--mf-muted);
+  font-size: var(--ui-text-caption-size);
+  padding-inline: 6px;
+}
+@media (hover: hover) {
+  .component-page[data-dashboard-view] .component-page-widget-metric:hover .component-frame-actions .ant-btn-text {
+    color: var(--mf-primary);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .component-page[data-dashboard-view] .component-page-widget-metric .component-frame-actions .ant-btn-text {
+    transition: color var(--ui-motion-fast) var(--ui-motion-ease),
+      background-color var(--ui-motion-fast) var(--ui-motion-ease);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .component-page[data-dashboard-view] .component-page-widget-metric .component-frame-actions .ant-btn-text {
+    transition: none;
+  }
+}
+.component-page[data-dashboard-view] .component-page-widget-metric .component-frame-actions .ant-btn-text:is(:hover, :focus-visible) {
+  background: var(--mf-hover);
+  color: var(--mf-primary);
+}
+.component-page[data-dashboard-view] .component-metric-value .ant-statistic-content {
+  font-family: var(--ui-font-numeric);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+/* The global 640px wide-list minimum would hide the second column in half-width charts. */
+.tech-white-shell .app-content .component-page[data-dashboard-view] .component-rank-table .ant-table table {
+  min-width: 0;
+  width: 100%;
+}
+.tech-white-shell .app-content .component-page[data-dashboard-view] .component-rank-table .ant-table-cell {
+  overflow-wrap: anywhere;
+  white-space: normal;
+  font-variant-numeric: tabular-nums;
+}
+.tech-white-shell .app-content .component-page[data-dashboard-view] .component-rank-table .ant-table-thead > tr > th {
+  background: var(--mf-panel-soft);
+  color: var(--ui-text-2);
+  font-size: var(--ui-text-caption-size);
+  font-weight: 500;
+}
+.component-page[data-dashboard-view] .component-rank-table .ant-table-tbody > tr:focus-visible {
+  outline: 2px solid var(--canon-focus);
+  outline-offset: -2px;
+}

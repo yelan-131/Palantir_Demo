@@ -1,4 +1,5 @@
-import React, {useEffect, useState} from 'react';
+import React, {useState} from 'react';
+import { useRequestEffect } from '@/hooks/useRequestEffect';
 import {Alert, Button, Select} from 'antd';
 import {PropertyRow} from '@/components/PropertyInspector';
 import {listSharedAnalyticsMetrics} from '../AppPrograms/analyticsApi';
@@ -25,7 +26,7 @@ export default function SharedMetricPicker({sourceId, value, version, expression
   const [library, setLibrary] = useState<LibraryState>();
   const shouldLoad = Boolean(value) || requested;
 
-  useEffect(() => {
+  useRequestEffect(() => {
     if (!shouldLoad || sourceId == null) return;
 
     let active = true;

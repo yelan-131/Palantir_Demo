@@ -23,16 +23,20 @@ export default function RecordListWidget({widget, sourceId, listSettings, ...pro
   const enabled = widget.showFilters !== false && schemes?.length !== 0;
   const localQuery = enabled && query?.schemeId === activeSchemeId ? query : undefined;
   useEffect(() => {
-    setQuery(current => current?.schemeId === activeSchemeId ? current : undefined);
-  }, [activeSchemeId]);
-  const ready = localQuery?.ready ?? !(enabled && widget.filterSettings?.schemes == null && widget.filterSettings?.requiredFields?.length);
+    setQuery(current => enabled && current?.schemeId === activeSchemeId ? current : undefined);
+  }, [enabled, activeSchemeId]);
+  const acceptQuery = (next: FilterContribution | null) => {
+    if (!next) setQuery(undefined);
+    else if (next.schemeId === activeSchemeId) setQuery(next);
+  };
+  const requiresInput = schemes == null && Boolean(widget.filterSettings?.requiredFields?.length);
   const search = [props.externalSearch, localQuery?.search].filter(Boolean).join(' ');
 
   return <>
-    {enabled && <FilterWidget widget={widget} sourceId={sourceId} onChange={setQuery} inline schemeSelection={schemeSelection} />}
-    {ready
-      ? <DynamicPage {...props} formSlug={String(sourceId)} display="list" showRecordMetadata listSettings={previewSettings} externalSearch={search}
+    {enabled && <FilterWidget widget={widget} sourceId={sourceId} onChange={acceptQuery} inline schemeSelection={schemeSelection} />}
+    {localQuery?.ready !== false
+      ? <DynamicPage {...props} formSlug={String(sourceId)} display="list" listQueryPending={enabled && !localQuery} showRecordMetadata listSettings={previewSettings} externalSearch={search}
           externalFilters={[...(props.externalFilters??[]), ...(localQuery?.filters??[])]} />
-      : <Alert type="info" message="请先填写必填筛选条件并查询" />}
+      : !localQuery.unavailable && requiresInput && <Alert type="info" message="请先填写必填筛选条件并查询" />}
   </>;
 }

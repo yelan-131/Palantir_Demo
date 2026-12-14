@@ -1,4 +1,5 @@
 import useSettingsDraft from './useSettingsDraft';
+import { useCompactWorkspace } from './useCompactWorkspace';
 import { useMenuMarquee } from './useMenuMarquee';
 import { menuRowDrop, moveAppOrder, moveMenuNode, type MenuDrop } from './assemblyOrdering';
 import InspectorTabs from '@/components/PropertyInspector/InspectorTabs';
@@ -11,7 +12,8 @@ import './assembly.css';
 import { MenuAccessPanel, FieldStructurePanel, FieldPropertiesPanel, fieldPropertyValues, type AssemblyFieldChanges, type AssemblyRole, type NewAssemblyField } from './AssemblyPropertyPanels';
 import { defaultRoleAccessGroups, RoleAccessSettings, type RoleAccessGroup } from '../ComponentPages/ToolbarGroups';
 import { useBlocker, useNavigate } from 'react-router-dom';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useRequestEffect } from '@/hooks/useRequestEffect';
 import type { ReactNode } from 'react';
 import {
   AppstoreAddOutlined,
@@ -559,7 +561,7 @@ export default function AppMenuManagement({ businessData = false, initialFormId 
     setSelectedMenuKey(previousMenuKey.current);
   };
 
-  useEffect(() => {
+  useRequestEffect(() => {
     if (businessData) return;
     let cancelled = false;
     api.get<{ items: MenuPage[] }>('/pages').then(({ data }) => {
@@ -568,7 +570,7 @@ export default function AppMenuManagement({ businessData = false, initialFormId 
     return () => { cancelled = true; };
   }, [businessData]);
 
-  useEffect(() => {
+  useRequestEffect(() => {
     if (!businessData) return;
     let cancelled = false;
     adminListUsers().then(response => {
@@ -577,7 +579,7 @@ export default function AppMenuManagement({ businessData = false, initialFormId 
     return () => { cancelled = true; };
   }, [businessData]);
 
-  useEffect(() => {
+  useRequestEffect(() => {
     let cancelled = false;
     setLoading(true);
     setLoadError('');
@@ -593,6 +595,7 @@ export default function AppMenuManagement({ businessData = false, initialFormId 
         const platformForms = unwrapApiList<PlatformForm>(formsRes);
         if (apiApps.length) {
           setApplications(apiApps);
+          if (!selectedAppId && apiApps[0].id > 0) setMenuSyncing(true);
           setSelectedAppId((current) => current || apiApps[0].id);
         }
         if (apiRoles.length) setRoles(apiRoles);
@@ -612,7 +615,7 @@ export default function AppMenuManagement({ businessData = false, initialFormId 
   }, [businessData, initialFormId, loadAttempt]);
 
   useEffect(() => {
-    if (selectedAppId <= 0) { setSelectedMenuKey(''); return; }
+    if (selectedAppId <= 0) { setMenuSyncing(false); setSelectedMenuKey(''); return; }
     let cancelled = false;
     setMenuSyncing(true);
     listPlatformMenuNodes(selectedAppId).then(response => {
@@ -1111,7 +1114,7 @@ export default function AppMenuManagement({ businessData = false, initialFormId 
         selectedForm={selectedForm}
         propertySaving={propertySaving}
         onCreateApp={createDraftApp}
-        onCreateForm={() => confirmSwitch(createDraftForm)}
+        onCreateForm={createDraftForm}
         onSaveApp={saveApp}
         onSaveForm={saveForm}
         onEnterDesign={enterFormDesigner}
@@ -1331,8 +1334,20 @@ function AssemblyWorkspace({
   const appPropertyTitle = `${currentAppName || selectedApp?.name || '应用'}`;
   const propertyTitle = propertyTarget === 'app' ? appPropertyTitle
     : propertyTarget === 'form' ? formPropertyTitle : menuPropertyTitle;
+  const compact = useCompactWorkspace();
+  const resourcePanel = useRef<HTMLElement | null>(null);
+  const restoreResourceFocus = useRef(false);
+  // Detach the keyed panel before its focused control leaves the DOM.
+  const bindResourcePanel = useCallback((next: HTMLElement | null) => {
+    if (!next) {
+      restoreResourceFocus.current = resourcePanel.current?.contains(document.activeElement) ?? false;
+    } else if (restoreResourceFocus.current && document.activeElement === document.body) {
+      (next.querySelector<HTMLInputElement>('input:enabled') ?? next).focus({ preventScroll: true });
+    }
+    resourcePanel.current = next;
+  }, []);
   const [resourceQuery, setResourceQuery] = useState('');
-  const query = resourceQuery.trim().toLowerCase();
+  const query = compact ? '' : resourceQuery.trim().toLowerCase();
   const visibleForms = forms.filter(form => form.name.toLowerCase().includes(query));
   const visibleApps = apps.filter(app => app.name.toLowerCase().includes(query));
   const menuBusy = propertySaving || menuSyncing;
@@ -1437,6 +1452,52 @@ function AssemblyWorkspace({
     : selectedPage ? propertyStatus(selectedPage.publishedVersion ? 'published' : 'draft', selectedPage.publishedVersion)
     : !pageCode && selectedMenuForm ? `表单${propertyStatus(selectedMenuForm.status, selectedMenuForm.publishedVersion)}` : undefined;
 
+  const selectForm = (id: string) => {
+    if (selectedForm?.id !== id) onSwitch(() => onOpenFormConfig(id));
+  };
+  const selectApp = (id: number) => {
+    if (id === selectedAppId && propertyTarget === 'app') return;
+    onSwitch(() => {
+      if (menuClipboard && id > 0) menuDropzone.current?.focus({ preventScroll: true });
+      onSelectApp(id);
+      setPropertyTarget('app');
+    });
+  };
+  const createResource = () => onSwitch(() => {
+    if (businessData) onCreateForm();
+    else { onCreateApp(); setPropertyTarget('app'); }
+  });
+  const resourceName = businessData ? '业务数据' : '应用';
+  const addResource = (
+    <Button size={compact ? 'large' : 'small'} type={compact ? 'default' : 'text'} icon={<PlusOutlined />}
+      aria-label={`新增${resourceName}`} title={`新增${resourceName}`} disabled={propertySaving}
+      onClick={createResource} />
+  );
+  const appIndex = appOrder.indexOf(selectedAppId);
+  const picker = compact && (
+    <>
+      <Select<string | number>
+        size="large" showSearch aria-label={`选择${resourceName}`} placeholder={`搜索${resourceName}`}
+        disabled={businessData ? propertySaving : menuBusy} loading={!businessData && menuSyncing}
+        value={businessData ? selectedForm?.id : selectedAppId}
+        options={(businessData ? forms : apps).map(item => ({ value: item.id, label: item.name }))}
+        filterOption={(input, option) => String(option?.label).toLowerCase().includes(input.trim().toLowerCase())}
+        notFoundContent={businessData && !forms.length ? '暂无业务数据' : '没有匹配的结果'}
+        onSelect={id => typeof id === 'string' ? selectForm(id) : selectApp(id)}
+      />
+      {addResource}
+      {!businessData && <Dropdown trigger={['click']} disabled={menuBusy} menu={{ items: [
+        { key: 'app', label: '应用属性', onClick: () => selectApp(selectedAppId) },
+        { type: 'divider' },
+        { key: 'up', label: '上移应用', disabled: !canReorderApps || appIndex <= 0,
+          onClick: () => moveApp(selectedAppId, appOrder[appIndex - 1], false) },
+        { key: 'down', label: '下移应用', disabled: !canReorderApps || appIndex >= appOrder.length - 1,
+          onClick: () => moveApp(selectedAppId, appOrder[appIndex + 1], true) },
+      ] }}>
+        <Button size="large" icon={<MoreOutlined />} aria-label="应用操作" title="应用操作" disabled={menuBusy} />
+      </Dropdown>}
+    </>
+  );
   const renderFormCard = (form: FormRecord) => {
     return (
       <button
@@ -1446,7 +1507,7 @@ function AssemblyWorkspace({
         disabled={propertySaving}
         aria-current={selectedForm?.id === form.id ? 'true' : undefined}
         title={`${form.name} · ${form.category === 'analytics' ? '数据看板' : '业务表单'}`}
-        onClick={() => { if (selectedForm?.id !== form.id) onSwitch(() => onOpenFormConfig(form.id)); }}
+        onClick={() => selectForm(form.id)}
       >
         <span className="assembly-row-icon" aria-hidden="true">
           {form.category === 'analytics' ? <BarChartOutlined /> : <FormOutlined />}
@@ -1460,13 +1521,10 @@ function AssemblyWorkspace({
       <Input size="small" className="assembly-resource-search" prefix={<SearchOutlined />}
         aria-label={businessData ? '搜索业务数据' : '搜索应用'} placeholder="搜索" allowClear
         value={resourceQuery} onChange={event => setResourceQuery(event.target.value)} />
-      <Button size="small" type="text" icon={<PlusOutlined />}
-        aria-label={businessData ? '新增业务数据' : '新增应用'}
-        title={businessData ? '新增业务数据' : '新增应用'} disabled={propertySaving}
-        onClick={businessData ? onCreateForm : () => onSwitch(() => { onCreateApp(); setPropertyTarget('app'); })} />
+      {addResource}
     </div>
   );
-  const resourceList = (
+  const resourceList = !compact && (
     <div className="assembly-form-list">
       {canReorderApps && draggedAppId !== undefined &&
         <OrderDropEdge label="移到应用列表首位" onDrop={() => dropAppAtEdge(false)} />}
@@ -1507,14 +1565,7 @@ function AssemblyWorkspace({
           aria-current={app.id === selectedAppId ? 'true' : undefined}
           title={canReorderApps ? `${app.name} · 拖动排序，或按 Alt + ↑ / ↓` : app.name}
           disabled={menuBusy}
-          onClick={() => {
-            if (app.id === selectedAppId && propertyTarget === 'app') return;
-            onSwitch(() => {
-              if (menuClipboard && app.id > 0) menuDropzone.current?.focus({ preventScroll: true });
-              onSelectApp(app.id);
-              setPropertyTarget('app');
-            });
-          }}
+          onClick={() => selectApp(app.id)}
         >
           <span className="assembly-row-icon">
             {shellIcon(app.id === selectedAppId && appEditing && propertyTarget === 'app'
@@ -1533,9 +1584,13 @@ function AssemblyWorkspace({
     <div className="app-assembly-workspace">
       <Row className="assembly-grid">
         <Col className="assembly-app-column">
-          <section className="assembly-workspace-panel assembly-resources-card" aria-label={businessData ? '业务数据列表' : '应用'}>
-            <PropertyInspectorHeader title={businessData ? '业务数据' : '应用'} className="property-inspector-header-compact" actions={resourceToolbar} />
-            <div className="assembly-workspace-list">{resourceList}</div>
+          <section key={compact ? 'picker' : 'list'} ref={bindResourcePanel} tabIndex={-1}
+            className={compact ? 'assembly-resource-picker' : 'assembly-workspace-panel assembly-resources-card'}
+            aria-label={businessData && !compact ? '业务数据列表' : resourceName}>
+            {compact ? picker : <>
+              <PropertyInspectorHeader title={resourceName} className="property-inspector-header-compact" actions={resourceToolbar} />
+              <div className="assembly-workspace-list">{resourceList}</div>
+            </>}
           </section>
         </Col>
 
@@ -1616,7 +1671,7 @@ function AssemblyWorkspace({
                     />
                     {draggedMenuKey && !menuBusy &&
                       <OrderDropEdge label="移到菜单根级末尾" onDrop={() => dropMenuAtEdge('last')} />}
-                  </> : <Empty description="暂无菜单，请新建菜单或添加分组" />}
+                  </> : menuSyncing ? <Spin size="small" aria-label="正在读取菜单" /> : <Empty description="暂无菜单，请新建菜单或添加分组" />}
                 </div>
                 </div>
               </section>
@@ -1631,7 +1686,7 @@ function AssemblyWorkspace({
                 } />
               <div className="assembly-workspace-list">
                 {activeForm ? <FieldStructurePanel fields={activeForm.fieldRows ?? []} selectedId={fieldId} onSelect={showFieldProperties} disabled={propertySaving} />
-                  : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="请从左侧选择业务数据" />}
+                  : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="请选择业务数据" />}
               </div>
             </section>
           ) : <section className="assembly-workspace-panel property-inspector assembly-workspace-inspector" aria-label="应用与菜单属性">
@@ -1784,7 +1839,7 @@ function AssemblyWorkspace({
                     </div>
                   </fieldset>
                 ) : <div className="property-inspector-compact-body">
-                  <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="请从左侧选择业务数据" />
+                  <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="请选择业务数据" />
                 </div> },
                 { key: 'field', label: '字段属性', forceRender: true, children: fieldProperties(fieldActionsTarget) },
               ]} />

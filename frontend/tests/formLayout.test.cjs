@@ -4,6 +4,32 @@ const {normalizeLayout,placeLayoutControl,unwrapLayoutControl,cloneLayoutSubtree
 const rules={visible:{enabled:true},readonly:{enabled:false}};
 const group={id:'g',controlType:'container',name:'基础信息',width:'full',rules};
 const field={id:'f',controlType:'field',fieldKey:'name',name:'姓名',width:'half',rules};
+const historyModule = { exports: {} };
+vm.runInNewContext(ts.transpileModule(fs.readFileSync(require('node:path').join(__dirname,'../src/pages/FormSettings/layoutHistory.ts'),'utf8'),
+  { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, historyModule);
+const { initialLayoutHistory, stepLayoutHistory, updateLayoutHistory, layoutChanged } = historyModule.exports;
+test('undo to the saved form layout clears the change indicator, redo restores it', () => {
+  const start = initialLayoutHistory([field]);
+  const changed = updateLayoutHistory(start, [{ ...field, name: '姓名修改' }]);
+  assert.equal(layoutChanged(changed), true);
+  const restored = stepLayoutHistory(changed, 'undo');
+  assert.equal(layoutChanged(restored), false);
+  assert.equal(layoutChanged(stepLayoutHistory(restored, 'redo')), true);
+  assert.equal(layoutChanged(updateLayoutHistory(changed, [{ ...field }])), false);
+  assert.equal(changed.controls[0].name, '姓名修改');
+});
+test('saving sets a new baseline and a new edit replaces redo without changing that baseline', () => {
+  let state = initialLayoutHistory([field]);
+  for (let n = 0; n < 30; n++) state = updateLayoutHistory(state, [{ ...field, name: String(n) }]);
+  assert.equal(state.history.length, 20);
+  const saved = { ...state, saved: state.controls };
+  const undo = stepLayoutHistory(saved, 'undo');
+  assert.equal(layoutChanged(undo), true);
+  assert.equal(layoutChanged(stepLayoutHistory(undo, 'redo')), false);
+  const branch = updateLayoutHistory(undo, [group, field]);
+  assert.equal(stepLayoutHistory(branch, 'redo'), branch);
+  assert.equal(branch.saved, saved.controls);
+});
 const asJSON=x=>JSON.parse(JSON.stringify(x));
 const payload=(c,readonly)=>({fieldName:c.fieldKey,readonly,required:false});
 test('legacy fields stay at root and malformed/cyclic references cannot hide fields',()=>{

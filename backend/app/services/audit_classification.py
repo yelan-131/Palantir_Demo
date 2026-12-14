@@ -74,6 +74,9 @@ def category_expression(model=AuditLog):
             _events(model, ("ai_agent_run",), ("ai_agent_message",)),
         ), "ai"),
         (or_(
+            _events(model, ("database_backup",), ("backup_create", "backup_verify", "backup_drill", "backup_restore",
+                                                  "backup_plan", "backup_replicate", "backup_catalog", "backup_fetch")),
+            _events(model, ("audit_retention",), ("request_policy_change", "request_archive", "cancel_archive")),
             _events(model, _CONFIGURATION_RESOURCES, ("create", "update", "delete", "publish", "save_draft")),
             _events(model, ("application",), ("update_bindings", "reorder")),
             _events(model, ("form",), (
@@ -109,6 +112,8 @@ def category_expression(model=AuditLog):
 def risk_expression(model=AuditLog):
     """Flag specific security-sensitive or consequential operations."""
     high_risk = or_(
+        _events(model, ("database_backup",), ("backup_create", "backup_restore", "backup_drill", "backup_plan", "backup_replicate", "backup_fetch")),
+        _events(model, ("audit_retention",), ("request_policy_change",)),
         _events(model, ("auth",), ("change_password", "password_reset_confirmed", "mfa_disabled")),
         _events(model, ("password_reset_token",), ("platform_password_reset",)),
         _events(model, ("user",), ("delete", "update_user_security", *_ACCOUNT_ACCESS_ACTIONS)),

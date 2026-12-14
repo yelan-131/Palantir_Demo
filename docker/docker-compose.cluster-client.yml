@@ -1,0 +1,42 @@
+# Apply after release.yml and database.yml with Docker Compose supporting !override.
+# The app host never runs the old single server or samples its unused data volume.
+x-connections: &connections
+  POSTGRES_HOST: ${CLUSTER_WRITERS:?Use the three generated private writer IPs}
+  POSTGRES_PORT: "6432"
+  PGSSLMODE: verify-full
+  PGSSLROOTCERT: /run/secrets/cluster_ca
+
+services:
+  postgres:
+    profiles: [legacy-database]
+  database-disk:
+    profiles: [legacy-database]
+  backend:
+    environment:
+      <<: *connections
+      DATABASE_BACKEND: postgresql
+      DATABASE_DISK_DIR: ""
+      DATABASE_DR_MEMBER: ${CLUSTER_REMOTE:?Name of the off-site member}
+      DATABASE_EXPECTED_STANDBYS: ${DATABASE_EXPECTED_STANDBYS:-2}
+    secrets: [cluster_ca]
+    depends_on: !override
+      neo4j:
+        condition: service_healthy
+      database-init:
+        condition: service_completed_successfully
+  migrate:
+    environment:
+      <<: *connections
+      DATABASE_BACKEND: postgresql
+    secrets: [cluster_ca]
+  database-backup:
+    environment:
+      PGHOST: ${CLUSTER_WRITERS:?Use the three generated private writer IPs}
+      PGPORT: "6432"
+      PGSSLMODE: verify-full
+      PGSSLROOTCERT: /run/secrets/cluster_ca
+    secrets: [cluster_ca]
+
+secrets:
+  cluster_ca:
+    file: ${CLUSTER_CA_FILE:?Absolute path to the public PostgreSQL CA certificate}

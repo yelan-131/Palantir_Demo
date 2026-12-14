@@ -10,6 +10,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.database_domains import domains_enabled
 from app.core.audit import write_audit_log
 from app.core.principal import current_tenant_id, current_user_id, ensure_admin
 from app.models.relational import Application, ApplicationForm, Form, FormAction, FormLayout
@@ -18,8 +19,8 @@ from app.services.form_definition import _form_payload, _uid
 from app.services.form_engine import (
     _ensure_physical_form_table,
     _physical_table_name_for_form,
-    _validate_physical_table_name,
 )
+from app.services.form_engine.physical import require_unused_form_table
 from app.services.form_fields import add_form_fields
 from app.services.form_schemas import FormCreate
 from app.services.workflow_definitions import WorkflowDefCreate
@@ -62,13 +63,15 @@ async def stage_form_definition(
     _validate_form_code(body.code)
     config = dict(body.config)
     config.pop("_designerDraftReceipt", None)
-    table_name = body.table_name
+    table_name = body.table_name or None
     storage_mode = body.storage_mode
     if storage_mode == "dynamic" and not table_name:
         storage_mode = "physical_table"
         table_name = _physical_table_name_for_form(tenant_id, body.code, config)
+    if domains_enabled() and (storage_mode not in {"physical_table", "business_table"} or not table_name):
+        raise HTTPException(400, "请使用有效的表单物理表名和存储方式")
     if table_name:
-        _validate_physical_table_name(tenant_id, table_name)
+        await require_unused_form_table(db, tenant_id, table_name)
 
     if body.application_id is not None:
         app = await db.get(Application, body.application_id)

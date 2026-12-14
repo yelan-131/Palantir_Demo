@@ -6,12 +6,6 @@
   margin-bottom: 18px;
 }
 
-.data-center-workspace-loading {
-  display: flex;
-  justify-content: center;
-  padding: 60px 0;
-}
-
 .data-center-empty {
   display: grid;
   justify-items: start;

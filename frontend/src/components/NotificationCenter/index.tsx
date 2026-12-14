@@ -1,6 +1,8 @@
 import { BellOutlined, ReloadOutlined } from '@/components/Icon/ant';
 import { Alert, Badge, Button, Empty, Pagination, Popover, Space, Spin, Tag, Typography, message } from 'antd';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { deferEffect } from '@/utils/deferEffect';
+import { onWindowReturn } from '@/utils/refresh';
 import { useNavigate } from 'react-router-dom';
 import { getUnreadCount, listNotifications, markAllNotificationsRead, markNotificationRead } from '@/services/api';
 import { useAuthStore } from '@/stores/authStore';
@@ -29,42 +31,71 @@ export default function NotificationCenter() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const generation = useRef(0);
-  const load = useCallback(async () => {
+  const viewRevision = useRef(0);
+  const openRef = useRef(open);
+  openRef.current = open;
+  const pending = useRef(false);
+  const load = useCallback(async (withItems = true) => {
     if (!user) return;
     const current = ++generation.current;
-    setLoading(true);
+    pending.current = true;
+    setLoading(withItems);
     try {
-      const [list, count] = await Promise.all([listNotifications({ page, page_size: PAGE_SIZE }), getUnreadCount(user.id)]);
-      if (current !== generation.current) return;
-      setItems(list.data.data || []);
-      setTotal(list.data.total || 0);
-      setUnread(count.data.unread_count ?? count.data.count ?? list.data.unread_count ?? 0);
+      // The paged response includes the unread count for the whole inbox.
+      if (withItems) {
+        const { data } = await listNotifications({ page, page_size: PAGE_SIZE });
+        if (current !== generation.current) return;
+        setItems(data.data || []);
+        setTotal(data.total || 0);
+        setUnread(data.unread_count ?? 0);
+      } else {
+        const { data } = await getUnreadCount(user.id);
+        if (current !== generation.current) return;
+        setUnread(data.unread_count ?? data.count ?? 0);
+      }
       setError('');
     } catch {
       if (current === generation.current) setError('通知读取失败，请重试');
     } finally {
-      if (current === generation.current) setLoading(false);
+      if (current === generation.current) {
+        pending.current = false;
+        setLoading(false);
+      }
     }
-  }, [page, user?.id]);
-  useEffect(() => {
-    void load();
-    const refresh = () => { void load(); };
-    const interval = window.setInterval(refresh, 30000);
+  }, [page, user?.id, user?.tenant_id]);
+  // Invalidate the old page at commit, before queued read receipts can start another load.
+  useLayoutEffect(() => () => {
+    ++viewRevision.current;
+    ++generation.current;
+  }, [load]);
+  useEffect(() => deferEffect(() => {
+    const view = viewRevision.current;
+    const refresh = () => { if (view === viewRevision.current) void load(openRef.current); };
+    const poll = () => { if (!document.hidden && !pending.current) refresh(); };
+    refresh();
+    const interval = window.setInterval(poll, 30000);
+    const stopResume = onWindowReturn(poll);
     window.addEventListener(APPROVAL_NOTIFICATIONS_CHANGED, refresh);
-    window.addEventListener('focus', refresh);
     return () => {
-      ++generation.current;
+      stopResume();
       window.clearInterval(interval);
       window.removeEventListener(APPROVAL_NOTIFICATIONS_CHANGED, refresh);
-      window.removeEventListener('focus', refresh);
     };
-  }, [load]);
+  }), [load]);
 
   const openNotice = async (notice: Notice) => {
+    const view = viewRevision.current;
     try {
-      if (!notice.is_read) await markNotificationRead(notice.id);
-      await load();
-    } catch { message.error('标记已读失败，请重试'); return; }
+      if (!notice.is_read) {
+        await markNotificationRead(notice.id);
+        if (view !== viewRevision.current) return;
+        await load(openRef.current);
+      }
+    } catch {
+      if (view === viewRevision.current) message.error('标记已读失败，请重试');
+      return;
+    }
+    if (view !== viewRevision.current) return;
     if (!notice.target_url) {
       if (['todo', 'result', 'approval', 'approval_result'].includes(notice.category || '')) message.info('该流程已不可查看或当前账号没有访问权限');
       return;
@@ -76,8 +107,13 @@ export default function NotificationCenter() {
   };
   const markAll = async () => {
     if (!user) return;
-    try { await markAllNotificationsRead(user.id); await load(); }
-    catch { message.error('全部已读失败，请重试'); }
+    const view = viewRevision.current;
+    try {
+      await markAllNotificationsRead(user.id);
+      if (view === viewRevision.current) await load(openRef.current);
+    } catch {
+      if (view === viewRevision.current) message.error('全部已读失败，请重试');
+    }
   };
   const content = <div style={{ width: 'min(380px, calc(100vw - 48px))' }}>
     <Space style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 12 }}>
@@ -85,7 +121,7 @@ export default function NotificationCenter() {
       <Space size={4}><Button size="small" type="text" aria-label="刷新通知" icon={<ReloadOutlined />} onClick={() => void load()} /><Button size="small" disabled={!unread || loading} onClick={markAll}>全部已读</Button></Space>
     </Space>
     {error && <Alert type="error" showIcon message={error} action={<Button size="small" onClick={() => void load()}>重试</Button>} />}
-    <Spin spinning={loading}>
+    <Spin spinning={loading} delay={150}>
       <div style={{ maxHeight: 'min(480px, 60vh)', overflowY: 'auto' }}>
         {!items.length && !error ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无通知" /> : items.map(notice => <button
           key={notice.id} onClick={() => void openNotice(notice)}

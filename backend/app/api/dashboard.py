@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, Query, HTTPException
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.database_domains import business_schema
 from app.core.identifiers import assert_safe_identifier
 from app.api.deps import current_tenant_id, get_current_user, get_db, require_admin
 from app.core.db import safe_db_call as _try_db
@@ -200,7 +201,8 @@ async def _table_exists(db: AsyncSession, table_name: str) -> bool:
                 {"table_name": table_name},
             )
         )
-    return bool(await db.scalar(text("SELECT to_regclass(:table_name) IS NOT NULL"), {"table_name": f"public.{table_name}"}))
+    return bool(await db.scalar(text("SELECT to_regclass(:table_name) IS NOT NULL"),
+                                {"table_name": f"{business_schema()}.{table_name}"}))
 
 
 async def _dashboard_records(db, table_name, tenant_id, user):

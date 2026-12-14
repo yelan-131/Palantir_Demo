@@ -14,6 +14,7 @@ if str(BACKEND) not in sys.path:
 import psycopg2
 
 from app.config import settings
+from app.core.database_domains import fixed_table_sql
 
 
 TARGETS = [
@@ -31,10 +32,11 @@ def main() -> None:
     ) as conn:
         with conn.cursor() as cur:
             for table, column in TARGETS:
+                qualified = fixed_table_sql(table)
                 cur.execute(
                     f"""
                     SELECT id, {column}
-                    FROM {table}
+                    FROM {qualified}
                     WHERE {column} IS NOT NULL
                     ORDER BY id
                     """
@@ -44,7 +46,7 @@ def main() -> None:
                 for row_id, value in rows:
                     next_text = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
                     cur.execute(
-                        f"UPDATE {table} SET {column} = %s::json WHERE id = %s",
+                        f"UPDATE {qualified} SET {column} = %s::json WHERE id = %s",
                         (next_text, row_id),
                     )
                     changed += cur.rowcount

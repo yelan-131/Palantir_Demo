@@ -12,6 +12,7 @@ from sqlalchemy import and_, delete, func, inspect, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import current_tenant_id, current_user_id, get_current_user, get_db, require_admin
+from app.api.ontology_operations import router as operations_router
 from app.core.production_errors import diagnose_operation
 from app.models.relational import (
     Application,
@@ -53,6 +54,8 @@ from app.services.ontology_candidate_service import (
 from app.services.ontology_ai_candidate_service import OntologyAICandidateError, generate_ai_candidates_from_metadata
 from app.services.metadata_scan_service import parse_connection_config, scan_data_source_metadata
 from app.services.ontology_record_filters import OntologyRecordFilter
+from app.services.ontology_interfaces import MAX_CATALOG_ID
+from app.services.ontology_link_policy import LinkProof
 from app.services.ontology_record_service import (
     MAX_KEY_LENGTH,
     add_explicit_link,
@@ -105,6 +108,7 @@ from app.services.source_modeling_service import (
 )
 
 router = APIRouter()
+router.include_router(operations_router)
 
 
 class OntologyObjectBody(BaseModel):
@@ -156,9 +160,10 @@ class OntologyRecordSearchBody(BaseModel):
 
 
 class OntologyRecordBindingBody(BaseModel):
-    form_id: int = Field(gt=0)
+    form_id: int = Field(gt=0, le=MAX_CATALOG_ID)
     key_field: str = Field(min_length=1, max_length=120)
     property_fields: dict[str, str] | None = None
+    mode: Literal["union", "supplement"] | None = None
 
 
 class OntologySimilarityFeaturesBody(BaseModel):
@@ -172,12 +177,14 @@ class OntologyRecordLinkBody(BaseModel):
     target_field: str = Field(min_length=1, max_length=120)
 
 
-class OntologyExplicitLinkBody(BaseModel):
+class OntologyExplicitLinkBody(LinkProof):
     model_config = ConfigDict(extra="forbid")
 
-    relation_id: int = Field(gt=0)
+    relation_id: int = Field(gt=0, le=MAX_CATALOG_ID)
     source_key: Annotated[str, StringConstraints(min_length=1, max_length=MAX_KEY_LENGTH)]
     target_key: Annotated[str, StringConstraints(min_length=1, max_length=MAX_KEY_LENGTH)]
+    source_instance_id: str | None = Field(default=None, min_length=1, max_length=120)
+    target_instance_id: str | None = Field(default=None, min_length=1, max_length=120)
 
 
 OntologyRecordTag = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
@@ -1558,7 +1565,7 @@ async def bind_ontology_records(
     db: AsyncSession = Depends(get_db),
     user: dict = Depends(require_admin),
 ):
-    obj = await set_record_binding(db, user, object_id, body.model_dump())
+    obj = await set_record_binding(db, user, object_id, body.model_dump(exclude_none=True))
     payload = object_payload(obj, include_runtime_config=True)
     await db.commit()
     return {"data": payload}
@@ -1643,8 +1650,10 @@ async def add_ontology_explicit_link(
     db: AsyncSession = Depends(get_db),
     user: dict = Depends(require_admin),
 ):
-    link = await add_explicit_link(db, user, body.relation_id, body.source_key, body.target_key)
-    payload = {"id": link.id, **body.model_dump()}
+    proof = body.model_dump(mode="json", include=set(LinkProof.model_fields), exclude_defaults=True)
+    link = await add_explicit_link(db, user, body.relation_id, body.source_key, body.target_key, proof=proof,
+                                   source_ref=body.source_instance_id, target_ref=body.target_instance_id)
+    payload = {"id": link.id, **body.model_dump(exclude_defaults=True)}
     await db.commit()
     return {"data": payload}
 
@@ -1687,11 +1696,14 @@ async def search_ontology_instances(
 @router.get("/ontology-objects/{object_id}/record")
 async def get_ontology_instance(
     object_id: int,
-    key: str = Query(min_length=1, max_length=MAX_KEY_LENGTH),
+    key: str | None = Query(default=None, min_length=1, max_length=MAX_KEY_LENGTH),
+    instance_id: str | None = Query(default=None, min_length=1, max_length=160),
     db: AsyncSession = Depends(get_db),
     user: dict = Depends(get_current_user),
 ):
-    return {"data": await get_instance(db, user, object_id, key)}
+    if (key is None) == (instance_id is None):
+        raise HTTPException(422, "请提供业务主键或稳定对象标识中的一种")
+    return {"data": await get_instance(db, user, object_id, key, instance_id=instance_id)}
 
 
 @router.post("/ontology-records/batch")
@@ -1712,9 +1724,10 @@ async def download_ontology_instance_attachment(
     db: AsyncSession = Depends(get_db),
     user: dict = Depends(get_current_user),
 ):
-    info, path = await get_instance_attachment(db, user, object_id, key, property_code, file_id)
-    return FileResponse(
-        path, filename=info["name"], media_type="application/octet-stream",
+    from app.services import asset_storage
+    info, asset = await get_instance_attachment(db, user, object_id, key, property_code, file_id)
+    return await asset_storage.download_response(
+        asset, info["name"], info["size"], media_type="application/octet-stream",
         headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"},
     )
 
@@ -1978,7 +1991,9 @@ async def list_ontology_candidates(
     user: dict = Depends(get_current_user),
 ):
     tenant_id = current_tenant_id(user)
-    query = select(OntologyCandidate).where(OntologyCandidate.tenant_id == tenant_id).order_by(OntologyCandidate.created_at.desc(), OntologyCandidate.id.desc())
+    query = select(OntologyCandidate).where(
+        OntologyCandidate.tenant_id == tenant_id, OntologyCandidate.candidate_type != "record_link",
+    ).order_by(OntologyCandidate.created_at.desc(), OntologyCandidate.id.desc())
     if status:
         query = query.where(OntologyCandidate.status == status)
     if candidate_type:

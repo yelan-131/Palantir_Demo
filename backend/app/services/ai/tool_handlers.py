@@ -21,7 +21,6 @@ from app.core.db import db_session
 from app.models.relational import Application, ApplicationForm, ApplicationMenuNode, Form, Role, User, UserRole
 
 from .form_record_tools import get_form_record, query_form_records, update_form_record
-from .knowledge_ingestion import search_ingested_knowledge
 from .low_code_tools import execute_add_form_field, execute_create_form_definition
 from .semantic_planner import plan_agent_turn_semantic
 from .tenant_context import require_tenant_id
@@ -58,10 +57,14 @@ async def _knowledge_search(payload: dict[str, Any], context: ToolHandlerContext
     rag = (context.settings or {}).get("ragPolicy") or {}
     limit = max(1, min(int(payload.get("limit") or rag.get("topK", 5)), 20))
     tenant_id = require_tenant_id(context.current_user)
-    results = await _search_knowledge_payload_async(query, limit=limit, document_id=payload.get("document_id"), tenant_id=tenant_id)
+    results = await _search_knowledge_payload_async(
+        query, limit=limit, document_id=payload.get("document_id"), tenant_id=tenant_id, user=context.current_user,
+    )
     if not results and payload.get("document_id"):
         from app.services.knowledge_retrieval import _document_context_payload_async
-        results = (await _document_context_payload_async(str(payload["document_id"]), tenant_id))[:limit]
+        results = (await _document_context_payload_async(
+            str(payload["document_id"]), tenant_id, user=context.current_user,
+        ))[:limit]
     threshold = float(rag.get("similarityThreshold", 0.15))
     max_chars = int(rag.get("maxEvidenceChars", 1200))
     results = [{**row, "content": str(row.get("content") or row.get("chunk_text") or row.get("text") or "")[:max_chars]} for row in results if float(row.get("score", 1)) >= threshold]

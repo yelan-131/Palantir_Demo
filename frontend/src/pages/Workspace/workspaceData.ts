@@ -3,6 +3,7 @@ export interface WorkspaceItem {
   title: string;
   status: string;
   views?: string[];
+  can_approve?: boolean;
   summary?: string;
   route_path?: string | null;
   form?: { id: number; name: string; code?: string } | null;
@@ -22,15 +23,60 @@ export function itemTime(item: WorkspaceItem) {
   return Number.isFinite(time) ? time : 0;
 }
 
-export function workspaceGroups(items: WorkspaceItem[], forms?: Array<{ id: number; approval_configured?: boolean }>) {
-  const sorted = [...items].sort((a, b) => itemTime(b) - itemTime(a));
+type ApprovalForm = { id: number; approval_configured?: boolean };
+
+const statuses = {
+  saved: { label: '已保存', tone: 'success', description: '普通填报，无需审批' },
+  draft: { label: '草稿', tone: 'neutral', description: '已保存，尚未提交审批' },
+  pending: { label: '待审批', tone: 'info', description: '等待审批人处理' },
+  running: { label: '审批中', tone: 'info', description: '申请正在审核中' },
+  done: { label: '已通过', tone: 'success', description: '审批已通过' },
+  returned: { label: '已退回', tone: 'danger', description: '请补充后重新提交' },
+  rejected: { label: '已驳回', tone: 'danger', description: '申请已被驳回' },
+} as const;
+
+// A form can lose its approval binding after an instance was created.
+export function workspaceStatus(item: WorkspaceItem, forms?: ApprovalForm[]) {
+  const saved = item.status === 'draft' && !item.workflow?.id
+    && forms?.some(form => form.id === item.form?.id && form.approval_configured === false);
+  const key = saved ? 'saved' : item.status;
+  const meta = statuses[key as keyof typeof statuses] ?? { label: key, tone: 'neutral', description: key };
+  return { key, ...meta };
+}
+
+// The API returns newest first. Only the first in-scope copy supplies display data.
+export function uniqueWorkflowItems<T extends WorkspaceItem>(items: T[], source?: { formId: number; recordId: number }): T[] {
+  const byId = new Map<string, T>();
+  for (const item of items) {
+    if (source && (item.form?.id !== source.formId || item.record?.id !== source.recordId)) continue;
+    if (!byId.has(item.id)) byId.set(item.id, item);
+  }
+  // Check the full response in either order. Even a copy with no source can veto approval.
+  for (const item of items) {
+    const first = byId.get(item.id);
+    if (!first?.can_approve || first === item) continue;
+    if (!item.can_approve || item.workflow?.id !== first.workflow?.id
+      || item.form?.id !== first.form?.id || item.record?.id !== first.record?.id
+      || !item.views?.includes('pending') || !first.views?.includes('pending')) {
+      byId.set(item.id, { ...first, can_approve: false });
+    }
+  }
+  return [...byId.values()];
+}
+
+export function workspaceGroups(items: WorkspaceItem[], forms?: ApprovalForm[]) {
+  const sorted = uniqueWorkflowItems(items).sort((a, b) => itemTime(b) - itemTime(a));
   const initiated = sorted.filter(item => item.views?.includes('initiated'));
-  const needsContinuation = (item: WorkspaceItem) => item.status === 'returned' || item.status === 'draft' && (!forms || Boolean(item.workflow?.id) || forms.some(form => form.id === item.form?.id && form.approval_configured));
+  const unfinished = initiated.filter(item => ['returned', 'draft'].includes(workspaceStatus(item, forms).key));
+  const unfinishedIds = new Set(unfinished.map(item => item.id));
   return {
-    unfinished: initiated.filter(needsContinuation),
+    all: sorted,
+    initiated,
+    unfinished,
     waiting: initiated.filter(item => ['pending', 'running'].includes(item.status)),
     pending: sorted.filter(item => item.views?.includes('pending')),
-    recent: sorted.filter(item => !(item.views?.includes('initiated') && needsContinuation(item))),
+    processed: sorted.filter(item => item.views?.includes('processed')),
+    recent: sorted.filter(item => !unfinishedIds.has(item.id)),
   };
 }
 
@@ -56,7 +102,7 @@ export function workspaceOverview(items: WorkspaceItem[], now = Date.now()) {
   };
 }
 
-export function workspaceItemRoute(item: WorkspaceItem, view: 'initiated' | 'pending' = 'initiated') {
+export function workspaceItemRoute(item: WorkspaceItem, view: 'initiated' | 'pending' | 'processed' = 'initiated') {
   if (view === 'pending' && item.workflow?.id) return `/workflow?tab=pending&instance_id=${item.workflow.id}`;
   if (item.form?.id && item.record?.id) return `/dynamic/${item.form.id}?recordId=${item.record.id}`;
   // Runtime record pages preserve their existing permission checks and edit flow.
@@ -67,7 +113,3 @@ export function workspaceItemRoute(item: WorkspaceItem, view: 'initiated' | 'pen
   if (item.workflow?.id) return `/workflow?tab=${view}&instance_id=${item.workflow.id}`;
   return `/workflow?tab=${view}`;
 }
-
-export const workspaceStatus: Record<string, string> = {
-  draft: '草稿', returned: '已退回', rejected: '已驳回', pending: '待审批', running: '审批中', done: '已通过',
-};

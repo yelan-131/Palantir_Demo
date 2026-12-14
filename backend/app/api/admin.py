@@ -10,6 +10,7 @@ from sqlalchemy import func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
+from app.api.database_operations import router as operations_router
 from app.api.deps import current_tenant_id, current_user_id, get_db, require_admin, require_platform_admin
 from app.config import settings
 from app.core.audit import write_audit_log
@@ -18,11 +19,13 @@ from app.core.permissions import evaluate_form_permission, has_permission
 from app.core.security import hash_password
 from app.models.relational import AuditLog, OrgUnit, Tenant
 from app.services.audit_classification import category_expression, risk_expression
+from app.services.audit_query import AuditCursor, audit_timestamp, exact_summary, fetch_page
 from app.services.iam import ROLE_TEMPLATES, get_oidc_config, load_iam_settings, revoke_session, save_iam_settings, validate_password_policy
 from app.services.roles import stage_role
 from app.services.tenant_onboarding import assert_tenant_quota
 
 router = APIRouter(dependencies=[Depends(require_admin)])
+router.include_router(operations_router)
 
 
 # ── Schemas ───────────────────────────────────────────────
@@ -1192,12 +1195,23 @@ async def list_audit_logs(
     group_batches: bool = False,
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
+    cursor: Annotated[str | None, Query(max_length=128)] = None,
+    include_summary: bool = True,
     user: dict = Depends(require_admin),
 ):
-    """审计日志查询."""
+    """游标优先于页码。汇总涵盖所有符合筛选条件的事件，可在续页时关闭。"""
+    tenant_id = current_tenant_id(user)
+    keyword = (keyword or "").strip()
+    cursors = AuditCursor(
+        tenant_id, resource_type=resource_type or None, action=action or None, user_id=user_id,
+        keyword=keyword, start_time=start_time, end_time=end_time, category=category, risk=risk,
+        operation_source=operation_source, group_batches=group_batches,
+    )
+    position = cursors.decode(cursor) if cursor is not None else None
+
     async def _query(db):
-        tenant_id = current_tenant_id(user)
         filters = [AuditLog.tenant_id == tenant_id]
+        timestamp = audit_timestamp(db)
         event_category = category_expression()
         event_risk = risk_expression()
         detail = aliased(AuditLog)
@@ -1207,10 +1221,6 @@ async def list_audit_logs(
         ).correlate(AuditLog)
         if group_batches:
             filters.append(AuditLog.parent_event_id.is_(None))
-        if category:
-            filters.append(event_category == category)
-        if risk:
-            filters.append(event_risk == risk)
         if operation_source == "unrecorded":
             filters.append(AuditLog.operation_source.is_(None))
         elif operation_source:
@@ -1222,11 +1232,11 @@ async def list_audit_logs(
         if user_id is not None:
             filters.append(AuditLog.user_id == user_id)
         if start_time:
-            filters.append(AuditLog.timestamp >= start_time)
+            filters.append(timestamp >= start_time)
         if end_time:
-            filters.append(AuditLog.timestamp <= end_time)
-        if keyword and keyword.strip():
-            pattern = f"%{keyword.strip()}%"
+            filters.append(timestamp <= end_time)
+        if keyword:
+            pattern = f"%{keyword}%"
             matches = [
                 AuditLog.action.ilike(pattern),
                 AuditLog.resource_type.ilike(pattern),
@@ -1238,29 +1248,18 @@ async def list_audit_logs(
                 matches.append(related.where(or_(detail.old_values.ilike(pattern), detail.new_values.ilike(pattern))).exists())
             filters.append(or_(*matches))
 
-        counts = await db.execute(
-            select(AuditLog.resource_type, AuditLog.action, event_category, event_risk, func.count())
-            .where(*filters)
-            .group_by(AuditLog.resource_type, AuditLog.action, event_category, event_risk)
-        )
-        resource_counts, action_counts, category_counts, risk_counts = {}, {}, {}, {}
-        total = 0
-        for resource, event_action, kind, level, count in counts:
-            for tally, key in (
-                (resource_counts, resource or "unknown"), (action_counts, event_action or "unknown"),
-                (category_counts, kind), (risk_counts, level),
-            ):
-                tally[key] = tally.get(key, 0) + count
-            total += count
-
-        result = await db.execute(
-            select(AuditLog, event_category, event_risk, related.exists())
-            .where(*filters)
-            .order_by(AuditLog.timestamp.desc(), AuditLog.id.desc())
-            .offset((page - 1) * page_size)
-            .limit(page_size)
-        )
-        rows = result.all()
+        total, summary = await exact_summary(db, filters, category, risk) if include_summary else (None, None)
+        if category:
+            filters.append(event_category == category)
+        if risk:
+            filters.append(event_risk == risk)
+        query = select(AuditLog, event_category, event_risk, related.exists()).where(*filters)
+        rows = await fetch_page(db, query, timestamp, position, page, page_size)
+        next_cursor = None
+        if len(rows) > page_size:
+            rows = rows[:page_size]
+            last = rows[-1][0]
+            next_cursor = cursors.encode(last.timestamp, last.id)
         form_context = await _audit_form_context(db, tenant_id, [row[0] for row in rows])
         return {
             "data": [
@@ -1268,21 +1267,17 @@ async def list_audit_logs(
                 for event, kind, level, has_details in rows
             ],
             "total": total, "page": page, "page_size": page_size,
-            "summary": {
-                "resource_counts": resource_counts,
-                "action_counts": action_counts,
-                "category_counts": category_counts,
-                "risk_counts": risk_counts,
-            },
+            "summary": summary, "next_cursor": next_cursor,
         }
 
     result = await _try_db(_query)
     return result if result is not None else _admin_db_fallback({
         "data": [],
-        "total": 0,
+        "total": 0 if include_summary else None,
         "page": page,
         "page_size": page_size,
-        "summary": {"resource_counts": {}, "action_counts": {}, "category_counts": {}, "risk_counts": {}},
+        "summary": {"resource_counts": {}, "action_counts": {}, "category_counts": {}, "risk_counts": {}} if include_summary else None,
+        "next_cursor": None,
     })
 
 

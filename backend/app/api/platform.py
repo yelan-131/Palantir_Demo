@@ -14,6 +14,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy import desc, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.database_domains import fixed_table_sql
+from app.core.config_documents import DOCUMENTS_V1
 from app.api.deps import current_user_id, get_db, require_platform_admin
 from app.core.audit import write_audit_log
 from app.core.security import hash_password
@@ -131,8 +133,10 @@ def _redact(value: Any, key_hint: str = "") -> Any:
     return value
 
 
-def _export_payload(row) -> dict[str, Any]:
-    return {key: _redact(value, key) for key, value in dict(row).items()}
+def _export_payload(row, table_name: str) -> dict[str, Any]:
+    # Derived copies are internal and must not become a second export format.
+    shadow = DOCUMENTS_V1[table_name][1] + "_jsonb" if table_name in DOCUMENTS_V1 else None
+    return {key: _redact(value, key) for key, value in dict(row).items() if key != shadow}
 
 
 def _export_response(row) -> dict[str, Any]:
@@ -785,9 +789,10 @@ async def create_tenant_export(
         for table_name in EXPORT_TABLES:
             nested = await db.begin_nested()
             try:
-                sql = "SELECT * FROM tenants WHERE id = :tenant_id" if table_name == "tenants" else f"SELECT * FROM {table_name} WHERE tenant_id = :tenant_id"
+                key = "id" if table_name == "tenants" else "tenant_id"
+                sql = f"SELECT * FROM {fixed_table_sql(table_name)} WHERE {key} = :tenant_id"
                 rows = (await db.execute(text(sql), {"tenant_id": tenant_id})).mappings().all()
-                payload["tables"][table_name] = [_export_payload(row) for row in rows]
+                payload["tables"][table_name] = [_export_payload(row, table_name) for row in rows]
                 await nested.commit()
             except Exception:
                 await nested.rollback()

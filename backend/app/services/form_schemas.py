@@ -1,6 +1,6 @@
 """Shared form schemas contracts for HTTP and tool callers."""
 from __future__ import annotations
-from typing import Any, Literal, Optional
+from typing import Annotated, Any, Literal, Optional
 from pydantic import BaseModel, Field, ValidationInfo, field_validator
 from app.services.workflow_definitions import WorkflowDefCreate
 
@@ -152,10 +152,16 @@ class DynamicRecordCreate(BaseModel):
     status: str = "active"
 
 
+_StrictPositiveInt = Annotated[int, Field(strict=True, gt=0)]
+
+
 class DynamicRecordUpdate(BaseModel):
     data: Optional[dict] = None
     status: Optional[str] = None
     expected_values: Optional[dict] = None
+    expected_row_version: _StrictPositiveInt | None = None
+    detail_row_ids: dict[str, list[_StrictPositiveInt | None]] | None = None
+    deleted_detail_row_ids: dict[str, list[_StrictPositiveInt]] | None = None
 
 
 class MenuNodeCreate(BaseModel):
@@ -239,4 +245,5 @@ class WorkflowBindingUpdate(BaseModel):
 
 class FormApplicationSubmit(BaseModel):
     expected_status: str
+    expected_row_version: _StrictPositiveInt | None = None
 

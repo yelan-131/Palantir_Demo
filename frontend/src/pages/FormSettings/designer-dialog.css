@@ -1,72 +1,8 @@
-/* Shared chrome for configuration dialogs owned by the form designer.
-   Keep this scoped class on portaled dialogs instead of changing app overlays. */
-body:has(.tech-white-shell) .ant-modal.form-designer-dialog .ant-modal-content {
-  padding: 20px 24px;
-  border: 1px solid #e4e9ed;
-  border-radius: 10px;
-  background: #fff;
-  box-shadow: 0 16px 48px rgb(28 43 56 / 14%);
-}
-body:has(.tech-white-shell) .ant-modal.form-designer-dialog .ant-modal-header {
-  margin: 0 0 16px;
-  padding: 0 32px 0 0;
-  border: 0;
-  background: transparent;
-}
-body:has(.tech-white-shell) .ant-modal.form-designer-dialog .ant-modal-title {
-  color: #344957;
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 22px;
-}
-body:has(.tech-white-shell) .ant-modal.form-designer-dialog .ant-modal-close {
-  top: 16px;
-  inset-inline-end: 16px;
-  color: #8b969f;
-}
-body:has(.tech-white-shell) .ant-modal.form-designer-dialog .ant-modal-body { color: #526572; }
-body:has(.tech-white-shell) .ant-modal.form-designer-dialog .ant-modal-footer {
-  display: flex;
-  justify-content: flex-end;
-  align-items: center;
-  gap: 8px;
-  margin: 16px 0 0;
-  padding: 0;
-  border: 0;
-  background: transparent;
-}
-body:has(.tech-white-shell) .ant-modal.form-designer-dialog .ant-modal-footer > .ant-btn + .ant-btn { margin-inline-start: 0; }
-body:has(.tech-white-shell) .ant-modal.form-designer-dialog :is(.ant-modal-footer, .ant-modal-confirm-btns) .ant-btn {
-  height: 32px;
-  padding-inline: 12px;
-  border-radius: 6px;
-  font-size: 12px;
-  font-weight: 400;
-  box-shadow: none;
-}
-body:has(.tech-white-shell) .ant-modal.form-designer-dialog :is(.ant-modal-footer, .ant-modal-confirm-btns) .ant-btn-default:not(.ant-btn-dangerous) {
-  border-color: transparent;
-  background: transparent;
-  color: #72808b;
-}
-body:has(.tech-white-shell) .ant-modal.form-designer-dialog :is(.ant-modal-footer, .ant-modal-confirm-btns) .ant-btn-default:not(.ant-btn-dangerous):hover:not(:disabled) { background: #f3f6f8; color: #344957; }
-body:has(.tech-white-shell) .ant-modal.form-designer-dialog :is(.ant-modal-footer, .ant-modal-confirm-btns) .ant-btn-primary:not(.ant-btn-dangerous):not(:disabled) {
-  min-width: 88px;
-  background: #36566c;
-  border-color: #36566c;
-}
-body:has(.tech-white-shell) .ant-modal.form-designer-dialog :is(.ant-modal-footer, .ant-modal-confirm-btns) .ant-btn-primary:not(.ant-btn-dangerous):hover:not(:disabled) { background: #29475c; border-color: #29475c; }
-body:has(.tech-white-shell) .ant-modal.form-designer-dialog .ant-modal-footer .ant-btn-text.ant-btn-dangerous:not(:disabled) { color: #8b969f; }
-body:has(.tech-white-shell) .ant-modal.form-designer-dialog .ant-modal-footer .ant-btn-text.ant-btn-dangerous:hover:not(:disabled) { color: #bc4a45; background: #fcf2f1; }
+/* Shared dialogs use the application overlay frame. Only designer content needs local layout. */
 .form-designer-dialog .encoding-rule-footer { width: 100%; }
 .form-designer-dialog .encoding-rule-cancel { color: #72808b; }
 body:has(.tech-white-shell) .ant-modal.form-designer-dialog.default-rule-modal .encoding-rule-basics { border-bottom: 0; padding-bottom: 0; }
 
-/* The rule editor keeps its independently scrolling body and fixed actions. */
-body:has(.tech-white-shell) .ant-modal.form-designer-dialog.designer-rule-modal .ant-modal-content { height: auto; padding: 0; max-height: calc(100dvh - 48px); }
-body:has(.tech-white-shell) .ant-modal.form-designer-dialog.designer-rule-modal .ant-modal-header { padding: 20px 56px 0 24px; margin: 0 0 16px; }
-body:has(.tech-white-shell) .ant-modal.form-designer-dialog.designer-rule-modal .ant-modal-body { padding: 0 24px; }
-body:has(.tech-white-shell) .ant-modal.form-designer-dialog.designer-rule-modal .ant-modal-footer { margin: 0; padding: 16px 24px 20px; }
 .form-designer-dialog :is(.designer-rule-form, .designer-rule-window-layout, .designer-rule-group-editor) { min-height: 0; }
 .form-designer-dialog .designer-rule-group-list { padding: 0; border: 0; border-radius: 0; background: transparent; }
 .form-designer-dialog .designer-rule-condition-group { padding: 12px; border-color: #e4e9ed; border-radius: 6px; background: #fff; box-shadow: none; }
@@ -117,23 +53,7 @@ body:has(.tech-white-shell) .ant-modal.form-designer-dialog.designer-rule-modal 
   .formula-branch { grid-template-columns: 40px minmax(0, 1fr); }
 }
 
-@media (max-width: 760px) {
-  body:has(.tech-white-shell) .ant-modal.form-designer-dialog .ant-modal-content { padding: 16px; }
-  body:has(.tech-white-shell) .ant-modal.form-designer-dialog .ant-modal-close { top: 10px; inset-inline-end: 10px; }
-  body:has(.tech-white-shell) .ant-modal.form-designer-dialog .ant-modal-footer { flex-wrap: wrap; margin-top: 12px; }
-  body:has(.tech-white-shell) .ant-modal.form-designer-dialog.designer-rule-modal .ant-modal-content { padding: 0; }
-  body:has(.tech-white-shell) .ant-modal.form-designer-dialog.designer-rule-modal .ant-modal-header { padding: 16px 48px 0 16px; }
-  body:has(.tech-white-shell) .ant-modal.form-designer-dialog.designer-rule-modal .ant-modal-body { padding: 0 16px; }
-  body:has(.tech-white-shell) .ant-modal.form-designer-dialog.designer-rule-modal .ant-modal-footer { margin: 0; padding: 12px 16px 16px; }
-}
-
 /* Trial workspace: fixed controls and actions around a scrolling device canvas. */
-body:has(.tech-white-shell) .ant-modal.form-designer-dialog.designer-preview-modal .ant-modal-content {
-  padding: 0;
-  overflow: hidden;
-  border-radius: 14px;
-  box-shadow: 0 28px 90px rgb(24 43 63 / 22%);
-}
 body:has(.tech-white-shell) .ant-modal.form-designer-dialog.designer-preview-modal .ant-modal-header {
   margin: 0;
   padding: 24px 64px 22px 28px;
@@ -191,7 +111,7 @@ body:has(.tech-white-shell) .ant-modal.form-designer-dialog.designer-preview-mod
   .trial-footer .ant-space { margin-left: auto; }
   body:has(.tech-white-shell) .ant-modal.form-designer-dialog.designer-preview-modal .ant-modal-footer { padding: 14px 20px; }
 }
-body:has(.tech-white-shell) .ant-modal.form-designer-dialog.designer-preview-modal .ant-modal-body { overflow: hidden; }
+body:has(.tech-white-shell) .ant-modal.form-designer-dialog.designer-preview-modal .ant-modal-body { padding: 0; }
 .designer-preview-modal .designer-preview-shell { max-height: min(58dvh, 650px, calc(100dvh - 420px)); }
 @media (max-width: 760px) {
   .designer-preview-modal .designer-preview-shell { max-height: max(100px, calc(100dvh - 500px)); }

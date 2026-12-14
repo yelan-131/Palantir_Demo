@@ -201,30 +201,40 @@ async def preview_option_search_schema(form_id: int, field_name: str, body: Desi
     return await operation(form_id=form_id, field_name=field_name, body=body, db=db, user=user)
 
 
-async def _attachment_field(db, user, form_id, field_name, action):
+async def _attachment_field(db, user, form_id, field_name, action, record_id=None):
     from app.models.relational import Form
     from app.services import records
     form = await db.get(Form, form_id)
     if not form or form.tenant_id != current_tenant_id(user): raise HTTPException(404, 'Form not found')
     await records.require_form_permission(db, user, form_id, action)
     fields = await _runtime_form_fields(db, form.tenant_id, form_id)
-    permitted = await allowed_form_fields(user, form_id, action, fields, db)
+    raw = None
+    if record_id is not None:
+        raw = await records.read_raw(db, form, record_id, fields=fields)
+        await records.require_record_permission(db, user, form, action, raw)
+    permitted = await allowed_form_fields(user, form_id, action, fields, db,
+                                          record_data=records.policy_data(raw) if raw is not None else None)
     field = next((item for item in fields if item.field_name == field_name and not item.archived), None)
     if not field or field_name not in permitted: raise HTTPException(403, 'Field permission denied')
     ui = field.ui_config or {}
     if field.field_type != 'json' or (ui.get('controlType') != 'upload' and ui.get('businessType') != 'attachment'):
         raise HTTPException(422, '该字段不是附件字段')
-    return form, field
+    projected = None
+    if raw is not None:
+        projected = await records.project_record(db, user, form, raw, fields)
+        state = projected["field_states"].get(field_name)
+        if (not state or not state.get("visible") or state.get("masked")
+                or (action == "edit" and state.get("readonly"))):
+            raise HTTPException(403, "Field permission denied")
+    return form, field, projected
 
 
 @router.post('/{form_id}/fields/{field_name}/files')
 async def upload_form_file(form_id: int, field_name: str, file: UploadFile = File(...), record_id: int | None = None,
     db: AsyncSession = Depends(get_db), user: dict = Depends(get_current_user)):
-    from app.services import form_files, records
-    form, field = await _attachment_field(db, user, form_id, field_name, 'edit' if record_id else 'create')
-    if record_id is not None:
-        raw=await records.read_raw(db,form,record_id)
-        await records.require_record_permission(db,user,form,'edit',raw)
+    from app.services import form_files
+    form, field, _ = await _attachment_field(db, user, form_id, field_name,
+                                              'edit' if record_id is not None else 'create', record_id)
     result = await form_files.save(file, form.tenant_id, form_id, field_name, current_user_id(user), (field.ui_config or {}).get('typeSettings') or {})
     return {'data': result}
 
@@ -232,16 +242,19 @@ async def upload_form_file(form_id: int, field_name: str, file: UploadFile = Fil
 @router.get('/{form_id}/fields/{field_name}/files/{file_id}')
 async def download_form_file(form_id: int, field_name: str, file_id: str, record_id: int | None = None,
     db: AsyncSession = Depends(get_db), user: dict = Depends(get_current_user)):
-    from fastapi.responses import FileResponse
-    from app.services import form_files, records
-    form, _ = await _attachment_field(db, user, form_id, field_name, 'view')
-    info, path = form_files.metadata(form.tenant_id, form_id, field_name, file_id)
+    from app.services import asset_storage, form_files
+    form, _, projected = await _attachment_field(db, user, form_id, field_name, 'view', record_id)
     if record_id is not None:
-        record = await records.get_record(form_id, record_id, db, user)
-        values = (record.get('data') or {}).get('data', {}).get(field_name) or []
-        if not any(isinstance(item, dict) and item.get('id') == file_id for item in values): raise HTTPException(403, '记录未关联此附件')
-    elif info['owner_id'] != current_user_id(user): raise HTTPException(403, '附件尚未授权给当前用户')
-    return FileResponse(path, filename=info['name'], media_type='application/octet-stream', headers={'X-Content-Type-Options':'nosniff'})
+        values = projected["data"].get(field_name)
+        if not isinstance(values, list) or not any(isinstance(item, dict) and item.get("id") == file_id for item in values):
+            raise HTTPException(403, "记录未关联此附件")
+    info, asset = form_files.attachment(form.tenant_id, form_id, field_name, file_id)
+    if record_id is None and info["owner_id"] != current_user_id(user):
+        raise HTTPException(403, "附件尚未授权给当前用户")
+    return await asset_storage.download_response(
+        asset, info["name"], info["size"], media_type="application/octet-stream",
+        headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"},
+    )
 
 
 @router.post('/{form_id}/fields/{field_name}/options')
@@ -1419,9 +1432,10 @@ async def delete_dynamic_record(
     record_id: int,
     db: AsyncSession = Depends(get_db),
     user: dict = Depends(get_current_user),
+    expected_row_version: Annotated[int | None, Query(gt=0)] = None,
 ):
     from app.services.records import delete_record
-    return await delete_record(form_id, record_id, db, user)
+    return await delete_record(form_id, record_id, db, user, expected_row_version=expected_row_version)
 
 
 @router.post("/{form_id}/records/{record_id}/submit")
@@ -1429,6 +1443,8 @@ async def submit_form_application(form_id: int, record_id: int, body: FormApplic
     db: AsyncSession = Depends(get_db), user: dict = Depends(get_current_user)):
     from app.models.relational import Form
     from app.services.form_application_lifecycle import enabled, locked_record, metadata, audit, set_status, decorate
+    from app.services.form_engine.detail_rows import require_row_version
+    from app.services.records import project_record, require_record_permission
     form = await db.get(Form, form_id)
     tenant_id = current_tenant_id(user)
     if not form or form.tenant_id != tenant_id:
@@ -1439,7 +1455,6 @@ async def submit_form_application(form_id: int, record_id: int, body: FormApplic
     if not await enabled(db, form):
         raise HTTPException(409, "此表单尚未配置审批流程")
     record = await locked_record(db, form, record_id)
-    from app.services.records import require_record_permission
     await require_record_permission(db, user, form, "edit", record)
     state = await metadata(db, form, record, user)
     if not state:
@@ -1448,6 +1463,7 @@ async def submit_form_application(form_id: int, record_id: int, body: FormApplic
         raise HTTPException(409, "申请状态已变化，请刷新重试")
     if not state['can_submit']:
         raise HTTPException(403, "仅申请人或管理员可以提交")
+    require_row_version(record, body.expected_row_version)
     await _protect_pending_form_record(db, tenant_id, form_id, record_id)
     fields = await _runtime_form_fields(db, tenant_id, form_id)
     from app.services.form_rules import evaluate
@@ -1462,7 +1478,6 @@ async def submit_form_application(form_id: int, record_id: int, body: FormApplic
     await set_status(db, form, record, status, user)
     await audit(db, form, record_id, user, "submit", status=status, workflow_id=instances[0]['instance_id'])
     await db.commit()
-    visible = await _runtime_visible_field_names(user, form_id, fields, db)
-    record['data'] = {key: value for key, value in record['data'].items() if key in visible}
+    record = await project_record(db, user, form, record, fields)
     await decorate(db, form, record, user)
     return {"data": {**record, "workflow_instances": instances}}

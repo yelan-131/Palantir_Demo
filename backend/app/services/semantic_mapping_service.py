@@ -73,7 +73,9 @@ async def get_semantic_mapping_workbench(
         for row in (await db.execute(select(DataSource).where(DataSource.tenant_id == tenant_id, DataSource.id.in_(source_ids)))).scalars().all()
     } if source_ids else {}
 
-    candidate_query = select(OntologyCandidate).where(OntologyCandidate.tenant_id == tenant_id).order_by(OntologyCandidate.created_at.desc(), OntologyCandidate.id.desc())
+    candidate_query = select(OntologyCandidate).where(
+        OntologyCandidate.tenant_id == tenant_id, OntologyCandidate.candidate_type != "record_link",
+    ).order_by(OntologyCandidate.created_at.desc(), OntologyCandidate.id.desc())
     if status:
         candidate_query = candidate_query.where(OntologyCandidate.status == status)
     candidates = (await db.execute(candidate_query)).scalars().all()

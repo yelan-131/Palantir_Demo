@@ -539,10 +539,13 @@ export default function Inspector(props: Props) {
   </>;
   return <section className="property-inspector analytics-editor-panel analytics-editor-form-inspector analytics-editor-panel-embedded" aria-label="页面配置">
     <div className="analytics-editor-heading">
-    <PropertyInspectorHeader className="property-inspector-header-compact" title={panel==='widget'?'组件属性':panel==='add'?'添加组件':'页面与布局'} context={panel==='widget'?widget?.title:undefined} titleAccessory={sourceOpen?<div ref={props.sourceSlots?.status}/>:props.headerStatus} actions={<>
-      {panel==='widget'&&widget&&<><Button type="text" aria-label="复制组件" title="复制组件" size="small" icon={<CopyOutlined />} disabled={disabled||sourceOpen||definition.widgets.length>=30} onClick={copyWidget} />
+    <PropertyInspectorHeader className="property-inspector-header-compact"
+      title={sourceOpen ? (tab === 'form' ? '录入设计' : '流程设计') : panel === 'widget' ? '组件属性' : panel === 'add' ? '添加组件' : '页面与布局'}
+      context={panel === 'widget' ? widget?.title : undefined}
+      titleAccessory={sourceOpen ? <div ref={props.sourceSlots?.status}/> : props.headerStatus} actions={<>
+      {!sourceOpen&&panel==='widget'&&widget&&<><Button type="text" aria-label="复制组件" title="复制组件" size="small" icon={<CopyOutlined />} disabled={disabled||definition.widgets.length>=30} onClick={copyWidget} />
         <Popconfirm title="移除此组件？" description={filterRemovalWarning} onConfirm={()=>removeWidget(widget.id)}>
-          <Button type="text" danger size="small" aria-label="删除组件" title="删除组件" disabled={disabled||sourceOpen} icon={<DeleteOutlined />} />
+          <Button type="text" danger size="small" aria-label="删除组件" title="删除组件" disabled={disabled} icon={<DeleteOutlined />} />
         </Popconfirm>
       </>}
       {sourceOpen?<div className="component-source-actions" ref={props.sourceSlots?.actions}/>:props.headerActions}

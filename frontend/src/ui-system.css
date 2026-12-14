@@ -16,28 +16,6 @@
 .tech-white-shell .shell-hierarchy-menu .ant-menu-sub.ant-menu-inline::before {
   background: var(--ui-side-border);
 }
-.tech-white-shell .shell-search-input {
-  background: var(--mf-sidebar);
-  transition: border-color 160ms ease, background-color 160ms ease;
-}
-.tech-white-shell .shell-search-input:focus-within {
-  border-color: var(--mf-focus);
-  box-shadow: 0 0 0 2px var(--mf-info-border);
-}
-.tech-white-shell .shell-search-shortcut {
-  background: var(--mf-panel);
-  color: var(--mf-muted);
-}
-.tech-white-shell .shell-search-results {
-  border-radius: var(--mf-panel-radius);
-}
-.tech-white-shell .shell-search-result {
-  min-height: 44px;
-  font-size: var(--mf-font-compact);
-}
-.tech-white-shell .shell-search-result small {
-  font-size: var(--mf-font-auxiliary);
-}
 
 /* Keyboard users can bypass both navigation levels. */
 .shell-skip-link {
@@ -102,13 +80,6 @@ body:has(.tech-white-shell) :is(.ant-modal, .ant-drawer) :is(button, a, input, t
 }
 body:has(.tech-white-shell) :is(.ant-modal, .ant-drawer) .ant-form-item-explain-error {
   line-height: 1.6;
-}
-body:has(.tech-white-shell) .ant-drawer-header {
-  border-bottom-color: var(--mf-border);
-}
-body:has(.tech-white-shell) .ant-drawer-title {
-  font-size: var(--mf-font-section);
-  font-weight: 600;
 }
 .tech-white-shell .shell-page-loading {
   width: min(100%, 960px);

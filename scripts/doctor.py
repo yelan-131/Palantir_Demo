@@ -113,11 +113,19 @@ def main() -> int:
             ok = bool(value) and "replace-" not in value
         failed |= not report(f"env {key}", ok)
 
+    layout = os.environ.get("DATABASE_SCHEMA_MODE") or env.get("DATABASE_SCHEMA_MODE") or "public"
+    failed |= not report("database schema mode", layout in {"public", "domains"}, layout)
+    if layout == "domains":
+        login = os.environ.get("APP_DB_USER") or env.get("APP_DB_USER")
+        owner = os.environ.get("POSTGRES_USER") or env.get("POSTGRES_USER") or "manufoundry"
+        password = os.environ.get("APP_DB_PASSWORD") or env.get("APP_DB_PASSWORD")
+        failed |= not report("separate APP_DB_USER and APP_DB_PASSWORD", bool(login and login != owner and password))
+
     for command in (["docker", "--version"], ["docker", "compose", "version"]):
         ok, output = run(command)
         failed |= not report(" ".join(command), ok, output)
 
-    ok, output = run(["docker", "compose", "--env-file", str(env_path), "-f", str(compose_path), "config"], timeout=45)
+    ok, output = run(["docker", "compose", "--env-file", str(env_path), "-f", str(compose_path), "--profile", "maintenance", "config", "--quiet"], timeout=45)
     failed |= not report("docker compose config", ok, output[-300:] if output else "")
 
     for key, default in DEFAULT_PORTS.items():
@@ -145,7 +153,8 @@ def main() -> int:
         failed |= not report("backend health", backend_ok, backend_detail)
         failed |= not report("frontend api proxy", frontend_ok, frontend_detail)
 
-        ok, output = run(["docker", "exec", "manufoundry-backend", "alembic", "current"], timeout=30)
+        ok, output = run(["docker", "compose", "--env-file", str(env_path), "-f", str(compose_path),
+                          "run", "--rm", "--no-deps", "migrate", "alembic", "current"], timeout=30)
         report("alembic current", ok, output[-300:] if output else "")
 
     return 1 if failed else 0

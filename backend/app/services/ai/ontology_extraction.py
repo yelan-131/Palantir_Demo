@@ -30,11 +30,10 @@ from app.models.relational import (
     KnowledgeIngestionJob,
     KnowledgeObjectLink,
 )
+from app.services import asset_storage
 from app.services.ai.tenant_context import require_tenant_id
 from app.services.ai.knowledge_ingestion import (
-    CHUNKS,
-    DOCUMENTS,
-    JOBS,
+    document_visible,
     markdown_to_chunks,
     parse_to_markdown_with_metadata,
 )
@@ -479,77 +478,63 @@ def build_quality_report(result: dict[str, Any], *, parse_error: str | None = No
 
 
 async def persist_ingestion_result(result: dict[str, Any], tenant_id: int | None = None) -> None:
-    """Best-effort persistence for uploaded source material."""
+    """Commit the original reference and index together. Propagate any failed write."""
     job = result.get("job") or {}
     document = result.get("document") or {}
     tenant_id = require_tenant_id({"tenant_id": tenant_id or document.get("tenant_id") or job.get("tenant_id")})
+    if any(item and not _record_belongs_to_tenant(item, tenant_id)
+           for item in (document, job, *(result.get("chunks") or []))):
+        raise ValueError("Knowledge upload tenant mismatch")
     try:
         async with db_session() as session:
-            asset = result.get("asset") or {}
+            # These IDs belong to a fresh upload. A collision must roll back the
+            # entire batch instead of replacing a previous document or its grants.
             if document:
-                existing_doc = await session.scalar(
-                    select(KnowledgeDocument).where(
-                        KnowledgeDocument.tenant_id == tenant_id,
-                        KnowledgeDocument.document_id == document["document_id"],
-                    )
-                )
-                if not existing_doc:
-                    session.add(KnowledgeDocument(
-                        tenant_id=tenant_id,
-                        document_id=document["document_id"],
-                        source_file_name=document["source_file_name"],
-                        source_type=document["source_type"],
-                        title=document["title"],
-                        markdown_content=document["markdown_content"],
-                        permission_scope=document["permission_scope"],
-                        owner_user_id=document.get("owner_user_id"),
-                        source_path=document.get("source_path"),
-                        ocr_result=document.get("ocr_result"),
-                        status=document["status"],
-                    ))
-                else:
-                    existing_doc.markdown_content = document["markdown_content"]
-                    existing_doc.source_path = document.get("source_path")
-                    existing_doc.ocr_result = document.get("ocr_result")
-                    existing_doc.status = document["status"]
+                session.add(KnowledgeDocument(
+                    tenant_id=tenant_id,
+                    document_id=document["document_id"],
+                    source_file_name=document["source_file_name"],
+                    source_type=document["source_type"],
+                    title=document["title"],
+                    markdown_content=document["markdown_content"],
+                    permission_scope=document["permission_scope"],
+                    owner_user_id=document.get("owner_user_id"),
+                    source_path=document.get("source_path"),
+                    ocr_result=document.get("ocr_result"),
+                    status=document["status"],
+                ))
                 for chunk in result.get("chunks") or []:
-                    existing_chunk = await session.scalar(
-                        select(KnowledgeChunk).where(
-                            KnowledgeChunk.tenant_id == tenant_id,
-                            KnowledgeChunk.chunk_id == chunk["chunk_id"],
-                        )
-                    )
-                    if not existing_chunk:
-                        session.add(KnowledgeChunk(
-                            tenant_id=tenant_id,
-                            chunk_id=chunk["chunk_id"],
-                            document_id=chunk["document_id"],
-                            title=chunk["title"],
-                            chunk_text=chunk["chunk_text"],
-                            embedding=chunk.get("embedding"),
-                            source_location=chunk["source_location"],
-                            permission_scope=chunk["permission_scope"],
-                            status=chunk["status"],
-                        ))
-            if job:
-                existing_job = await session.scalar(
-                    select(KnowledgeIngestionJob).where(
-                        KnowledgeIngestionJob.tenant_id == tenant_id,
-                        KnowledgeIngestionJob.job_id == job["job_id"],
-                    )
-                )
-                if not existing_job:
-                    session.add(KnowledgeIngestionJob(
+                    session.add(KnowledgeChunk(
                         tenant_id=tenant_id,
-                        job_id=job["job_id"],
-                        asset_id=job.get("asset_id") or asset.get("asset_id") or "",
-                        document_id=job.get("document_id") or document.get("document_id") or "",
-                        status=job["status"],
-                        error=job.get("error"),
+                        chunk_id=chunk["chunk_id"],
+                        document_id=document["document_id"],
+                        title=chunk["title"],
+                        chunk_text=chunk["chunk_text"],
+                        embedding=chunk.get("embedding"),
+                        source_location=chunk["source_location"],
+                        permission_scope=document["permission_scope"],
+                        status=chunk["status"],
                     ))
+            if job:
+                session.add(KnowledgeIngestionJob(
+                    tenant_id=tenant_id,
+                    job_id=job["job_id"],
+                    asset_id=job.get("asset_id") or (result.get("asset") or {}).get("asset_id") or "",
+                    document_id=job.get("document_id") or document.get("document_id") or "",
+                    status=job["status"],
+                    error=job.get("error"),
+                ))
             await session.commit()
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("Knowledge ingestion persistence skipped: %s", exc)
+    except Exception:
+        source = document.get("source_path")
+        if source:
+            # A fresh DB snapshot cannot rule out a commit still in flight.
+            # Mark this attempt for inventory without moving or hiding its original.
+            try:
+                await asyncio.to_thread(asset_storage.mark_pending_upload, tenant_id, source)
+            except Exception:
+                logger.warning("Could not mark an interrupted knowledge upload. Check asset inventory.")
+        raise
 
 
 async def create_extraction_job(
@@ -564,11 +549,11 @@ async def create_extraction_job(
     tenant_id: int | None = None,
 ) -> dict[str, Any]:
     tenant_id = require_tenant_id({"tenant_id": tenant_id})
-    source_path = save_original_asset(file_name, content)
-    source_type, markdown, metadata = parse_to_markdown_with_metadata(file_name, content)
+    source_type, markdown, metadata = await asyncio.to_thread(parse_to_markdown_with_metadata, file_name, content)
     if source_type not in SUPPORTED_SOURCE_TYPES:
         raise ValueError(f"Unsupported extraction source type: {source_type}")
 
+    source_path = await asyncio.to_thread(save_original_asset, file_name, content, tenant_id=tenant_id)
     document_id = _id("doc")
     asset_id = _id("asset")
     ingestion_job_id = _id("ingest")
@@ -591,10 +576,7 @@ async def create_extraction_job(
         "tenant_id": tenant_id,
     }
     chunks = markdown_to_chunks(markdown, document_id, permission_scope, tenant_id=tenant_id)
-    DOCUMENTS[document_id] = document
-    for chunk in chunks:
-        CHUNKS[chunk["chunk_id"]] = chunk
-    JOBS[ingestion_job_id] = {
+    ingestion_job = {
         "job_id": ingestion_job_id,
         "asset_id": asset_id,
         "document_id": document_id,
@@ -606,7 +588,7 @@ async def create_extraction_job(
     }
 
     await persist_ingestion_result({
-        "job": JOBS[ingestion_job_id],
+        "job": ingestion_job,
         "asset": {
             "asset_id": asset_id,
             "source_file_name": file_name,
@@ -617,7 +599,6 @@ async def create_extraction_job(
         "document": document,
         "chunks": chunks,
     }, tenant_id=tenant_id)
-
     result = deterministic_extract(markdown, domain=domain)
     quality_report = build_quality_report(result)
     job = {
@@ -647,62 +628,45 @@ async def create_extraction_job_from_document(
     prompt_name: str = "manufacturing_ontology_v1",
     model_name: str = "rules-ontology-extractor",
     tenant_id: int | None = None,
+    user: dict | None = None,
 ) -> dict[str, Any] | None:
     """Create ontology candidates from a document that has already been ingested."""
     tenant_id = require_tenant_id({"tenant_id": tenant_id})
-    document = DOCUMENTS.get(document_id)
-    if document and not _record_belongs_to_tenant(document, tenant_id):
-        document = None
-    if not document:
-        try:
-            async with db_session() as session:
-                row = await session.scalar(
-                    select(KnowledgeDocument).where(
-                        KnowledgeDocument.tenant_id == tenant_id,
-                        KnowledgeDocument.document_id == document_id,
-                    )
-                )
-                if row:
-                    document = {
-                        "asset_id": None,
-                        "document_id": row.document_id,
-                        "source_file_name": row.source_file_name,
-                        "source_type": row.source_type,
-                        "title": row.title,
-                        "markdown_content": row.markdown_content,
-                        "ocr_result": row.ocr_result,
-                        "permission_scope": row.permission_scope,
-                        "owner_user_id": row.owner_user_id,
-                        "source_path": row.source_path,
-                        "status": row.status,
-                        "created_at": row.created_at.isoformat() if row.created_at else _now(),
-                        "updated_at": row.updated_at.isoformat() if row.updated_at else _now(),
-                        "tenant_id": tenant_id,
-                    }
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("Document lookup for ontology extraction skipped: %s", exc)
-    if not document:
+    document = None
+    async with db_session() as session:
+        row = await session.scalar(
+            select(KnowledgeDocument).where(
+                KnowledgeDocument.tenant_id == tenant_id,
+                KnowledgeDocument.document_id == document_id,
+            )
+        )
+        if row:
+            document = {
+                "asset_id": None,
+                "document_id": row.document_id,
+                "source_file_name": row.source_file_name,
+                "source_type": row.source_type,
+                "title": row.title,
+                "markdown_content": row.markdown_content,
+                "ocr_result": row.ocr_result,
+                "permission_scope": row.permission_scope,
+                "owner_user_id": row.owner_user_id,
+                "source_path": row.source_path,
+                "status": row.status,
+                "created_at": row.created_at.isoformat() if row.created_at else _now(),
+                "updated_at": row.updated_at.isoformat() if row.updated_at else _now(),
+                "tenant_id": tenant_id,
+            }
+    if not document or not document_visible(document, tenant_id, user):
         return None
 
     markdown = str(document.get("markdown_content") or "")
     if not markdown.strip():
         return None
 
-    DOCUMENTS[document_id] = document
-    chunks = [
-        chunk
-        for chunk in CHUNKS.values()
-        if chunk.get("document_id") == document_id and _record_belongs_to_tenant(chunk, tenant_id)
-    ]
-    if not chunks:
-        chunks = markdown_to_chunks(
-            markdown,
-            document_id,
-            str(document.get("permission_scope") or "enterprise"),
-            tenant_id=tenant_id,
-        )
-        for chunk in chunks:
-            CHUNKS[chunk["chunk_id"]] = chunk
+    chunks = markdown_to_chunks(
+        markdown, document_id, str(document.get("permission_scope") or "enterprise"), tenant_id=tenant_id,
+    )
 
     result = deterministic_extract(markdown, domain=domain)
     quality_report = build_quality_report(result)

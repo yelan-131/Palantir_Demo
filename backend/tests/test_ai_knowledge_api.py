@@ -752,9 +752,12 @@ def test_excel_upload_is_converted_to_markdown_and_searchable(ai_user_client):
 
 
 def test_uploaded_knowledge_search_is_tenant_scoped(monkeypatch, tmp_path):
+    from app.database import init_db
     from app.services.ai import knowledge_ingestion
+    asyncio.run(init_db())
 
-    monkeypatch.setattr(knowledge_ingestion, "save_original_asset", lambda file_name, content: str(tmp_path / file_name))
+    monkeypatch.setattr(knowledge_ingestion, "save_original_asset",
+                        lambda file_name, content, *, tenant_id: str(tmp_path / file_name))
     tenant_one = _knowledge_client_for_tenant(1)
     tenant_two = _knowledge_client_for_tenant(2)
     upload = tenant_one.post(
@@ -819,7 +822,8 @@ def test_demo_knowledge_seed_creates_word_excel_pdf_and_searches_database(ai_use
 def test_image_upload_ocr_result_and_correction_api(ai_user_client, monkeypatch, tmp_path):
     from app.services.ai import knowledge_ingestion
 
-    monkeypatch.setattr(knowledge_ingestion, "save_original_asset", lambda file_name, content: str(tmp_path / file_name))
+    monkeypatch.setattr(knowledge_ingestion, "save_original_asset",
+                        lambda file_name, content, *, tenant_id: str(tmp_path / file_name))
     monkeypatch.setattr(
         knowledge_ingestion,
         "ocr_extract",

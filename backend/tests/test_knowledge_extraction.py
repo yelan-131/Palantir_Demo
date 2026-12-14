@@ -36,7 +36,13 @@ def clear_extraction_stores():
 
 
 @pytest.fixture()
-def client():
+def client(tmp_path, monkeypatch):
+    import asyncio
+    from app.config import settings
+    from app.database import init_db
+
+    monkeypatch.setattr(settings, "KNOWLEDGE_STORAGE_DIR", str(tmp_path))
+    asyncio.run(init_db())
     from app.api.deps import get_current_user
     from app.api.graph import router as graph_router
     from app.api.knowledge import router as knowledge_router

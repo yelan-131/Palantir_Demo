@@ -11,12 +11,26 @@ export const presentationDefaults: ResolvedPresentation = {
 };
 const defined = <T extends object>(v?: Partial<T>|null): Partial<T> => Object.fromEntries(Object.entries(v||{}).filter(([key,value])=>value!==undefined&&(value!==null||key==='background'))) as Partial<T>;
 /** Missing new sections retain the old serialized appearance; false and zero are explicit values. */
-export function resolvePresentation(page: Pick<PageDefinition,'style'>, widget: Pick<PageWidget,'appearance'|'presentation'> & {type?:PageWidget['type']}): ResolvedPresentation {
+export function resolvePresentation(page: Pick<PageDefinition,'style'>, widget: Pick<PageWidget,'appearance'|'presentation'> & {type?:PageWidget['type']}, dashboardView = false): ResolvedPresentation {
   const a=widget.appearance||{}, s=page.style||{};
   const surface=a.surface??s.componentSurface??(widget.type==='workspace'?'plain':'card');
+  // Metric content already supplies its own inset. Saved settings override these reading defaults.
+  const reading = dashboardView && widget.type !== 'record-list' && widget.type !== 'workspace';
   const legacy:ResolvedPresentation={
-    container:{...presentationDefaults.container,surface,border:surface==='card'?(s.cardBorder??'light'):'none',shadow:surface==='card'?'soft':'none',radius:a.radius??s.cardRadius??12,padding:16},
-    header:{...presentationDefaults.header,titleVisible:a.showTitle!==false,descriptionVisible:a.showSubtitle!==false,divider:a.headingStyle!=='inline'},
+    container: {
+      ...presentationDefaults.container,
+      surface,
+      border: surface === 'card' ? s.cardBorder ?? 'light' : 'none',
+      shadow: surface === 'card' && !reading ? 'soft' : 'none',
+      radius: a.radius ?? s.cardRadius ?? 12,
+      padding: reading && widget.type === 'metric' ? 0 : presentationDefaults.container.padding,
+    },
+    header: {
+      ...presentationDefaults.header,
+      titleVisible: a.showTitle !== false,
+      descriptionVisible: a.showSubtitle !== false,
+      divider: a.headingStyle ? a.headingStyle === 'bar' : !reading,
+    },
     content:{...presentationDefaults.content,innerSurface:widget.type==='workspace'?'plain':'card',density:s.tableDensity??'standard'},
   };
   const defaults=s.componentDefaults, own=widget.presentation;

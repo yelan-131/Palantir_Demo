@@ -1,4 +1,4 @@
-/* Shared technology-grey shell. Business canvases keep their own layout and semantics. */
+/* Shared navigation and workspace frame. Business canvases own their presentation. */
 :root {
   --app-ui-scale: 1;
   --shell-avatar-background: #65768a;
@@ -9,47 +9,83 @@
 #root { width: 100%; height: 100vh; min-height: 100vh; min-width: 1024px; transform: none; }
 body:has(.technology-login), body:has(.technology-login) #root { min-width: 0; }
 .tech-white-shell.app-shell { height: 100vh; background: var(--canon-canvas); color: var(--canon-text); flex-direction: row; }
-/* Rail and secondary navigation share the canon palette and a 36px row rhythm. */
+/* Keep the brand and the first rail item centered on the sidebar title and first row. */
 .tech-white-shell {
+  --shell-frame-inset: 0px;
   --shell-nav-hover: var(--canon-hover);
   --shell-nav-selected: var(--canon-selected);
   --shell-avatar-background: var(--canon-primary);
   --shell-radius: var(--canon-radius-control);
 }
-.shell-app-rail { flex: 0 0 64px; width: 64px; height: 100%; display: flex; flex-direction: column; align-items: center; padding: 10px 0 12px; background: var(--ui-rail-bg); border-right: 1px solid var(--ui-side-border); z-index: 11; }
-.shell-rail-scroll { flex: 1; min-height: 0; width: 100%; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; align-items: center; gap: 4px; scrollbar-width: none; padding: 2px 0; }
-.shell-rail-scroll::-webkit-scrollbar { display: none; }
-.shell-rail-button, .shell-rail-tooltip {
+.shell-app-rail { flex: 0 0 64px; width: 64px; height: 100%; display: flex; flex-direction: column; align-items: center; padding: calc(8px + var(--shell-frame-inset)) 0 12px; background: var(--ui-rail-bg); border-right: 1px solid var(--ui-side-border); z-index: 11; }
+.shell-rail-scroll {
   --shell-rail-item-size: 44px;
   --shell-rail-item-radius: 10px;
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  min-height: 0;
+  padding: 2px 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
 }
-.shell-rail-button { width: var(--shell-rail-item-size); height: var(--shell-rail-item-size); flex: 0 0 auto; padding: 0; border: 0; border-radius: var(--shell-rail-item-radius); color: var(--ui-rail-icon); background: transparent; cursor: pointer; display: grid; place-items: center; position: relative; transition: color 120ms cubic-bezier(.2, .8, .2, 1), background-color 120ms cubic-bezier(.2, .8, .2, 1); }
+.shell-rail-scroll::-webkit-scrollbar { display: none; }
+.shell-rail-divider {
+  width: 28px;
+  flex: 0 0 1px;
+  margin-block: 4px;
+  background: var(--ui-rail-icon);
+  opacity: .28;
+}
+.shell-rail-button { width: var(--shell-rail-item-size); height: var(--shell-rail-item-size); flex: 0 0 auto; padding: 0; border: 0; border-radius: var(--shell-rail-item-radius); color: var(--ui-rail-icon); background: transparent; cursor: pointer; display: grid; place-items: center; position: relative; }
+/* A focused rail item can overlap the next page's controls on narrow screens. */
+.ant-tooltip.shell-rail-hint, .ant-tooltip.shell-rail-hint .ant-tooltip-content { pointer-events: none; }
 .ant-tooltip .ant-tooltip-content .ant-tooltip-inner.shell-rail-tooltip {
-  min-height: var(--shell-rail-item-size);
-  padding: 8px 16px;
-  border-radius: var(--shell-rail-item-radius);
-  display: grid;
-  place-items: center;
+  min-height: 32px;
+  padding: 6px 12px;
+  border-radius: var(--canon-radius-control);
+  background: var(--canon-text);
+  color: var(--canon-surface);
+  font-size: var(--ui-text-control-size);
+  line-height: var(--ui-text-control-line);
+  overflow-wrap: anywhere;
+  box-shadow: var(--ui-shadow-popover);
 }
 .shell-rail-icon { display: grid; place-items: center; width: 20px; height: 20px; font-size: 20px; line-height: 0; }
-.shell-rail-button:hover {
+.shell-rail-button:is(:hover, :focus-visible) {
   color: var(--ui-rail-icon-active);
   background: var(--ui-rail-hover);
 }
 .shell-rail-button.is-active { color: var(--ui-rail-icon-active); background: var(--ui-rail-active); }
-/* Sits on the rail's outer edge: (64px rail - 44px button) / 2. */
-.shell-rail-button.is-active::before { content: ""; position: absolute; left: -10px; top: 12px; bottom: 12px; width: 3px; border-radius: 0 4px 4px 0; background: var(--ui-indicator); }
+/* A static current item also works before layout and with reduced motion. */
+.shell-rail-button.is-active::before {
+  content: "";
+  position: absolute;
+  left: -10px;
+  top: 12px;
+  bottom: 12px;
+  width: 3px;
+  border-radius: 0 4px 4px 0;
+  background: var(--ui-indicator);
+  pointer-events: none;
+}
 .tech-white-shell .shell-app-rail :is(.shell-rail-button, .shell-account-button):focus-visible { outline: 2px solid var(--ui-rail-icon-active); outline-offset: -2px; }
 .shell-rail-user { flex: 0 0 auto; margin-top: 8px; }
 .tech-white-shell .shell-account-button { position: relative; display: grid; place-items: center; width: 40px; height: 40px; padding: 0 !important; border-radius: var(--canon-radius-control) !important; }
 .tech-white-shell .shell-account-button:hover { background: var(--ui-rail-hover) !important; }
 .tech-white-shell .shell-account-button .ant-avatar { width: 28px; height: 28px; line-height: 28px; font-size: 14px; }
-.tech-white-shell .shell-context-menu { background: var(--ui-side-bg) !important; box-shadow: none; height: 100%; border-right: 1px solid var(--ui-side-border); }
+.tech-white-shell .shell-context-menu { background: var(--ui-side-bg) !important; box-shadow: none; height: 100%; padding-top: var(--shell-frame-inset); border-right: 1px solid var(--ui-side-border); }
 .shell-context-menu .ant-layout-sider-children { display: flex; flex-direction: column; min-height: 0; }
 .shell-menu-heading { height: 52px; min-height: 52px; padding: 0 8px 0 16px; display: flex; align-items: center; justify-content: space-between; gap: 8px; border-bottom: 1px solid var(--ui-side-border); }
 .tech-white-shell .shell-menu-heading .ant-typography { font-size: var(--canon-font-section); line-height: 24px; font-weight: 600; color: var(--ui-side-text); min-width: 0; }
 .tech-white-shell .shell-menu-heading .ant-btn { flex-shrink: 0; width: 32px; height: 32px; color: var(--ui-side-muted); }
-.tech-white-shell .shell-menu-heading .ant-btn:hover { color: var(--ui-side-text); background: var(--ui-side-hover); }
+.tech-white-shell .shell-menu-heading .ant-btn:is(:hover, :focus-visible) { color: var(--ui-side-text); background: var(--ui-side-hover); }
 .ant-layout-sider-collapsed .shell-menu-heading { padding: 0; justify-content: center; }
 .shell-workspace-layout { min-width: 0; height: 100%; background: var(--canon-canvas); padding-right: 0 !important; }
 .tech-white-shell .app-header { height: 52px; min-height: 52px; line-height: 20px; background: var(--ui-header-bg); box-shadow: none; backdrop-filter: none; padding: 0 24px; gap: 12px; display: grid; align-items: center; grid-template-columns: minmax(0, 1fr) minmax(240px, 320px) max-content; }
@@ -58,10 +94,10 @@ body:has(.technology-login), body:has(.technology-login) #root { min-width: 0; }
 .tech-white-shell .shell-page-title .shell-page-crumb { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: inherit; }
 .tech-white-shell .shell-page-title a.shell-page-crumb:hover { text-decoration: underline; }
 .tech-white-shell .shell-page-title .shell-page-crumb-separator { flex: none; }
-.tech-white-shell .shell-page-title .shell-page-current { flex: 0 1 auto; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--canon-font-body); line-height: 20px; font-weight: 500; color: var(--canon-text); }
+.tech-white-shell .shell-page-title .shell-page-current { flex: 0 1 auto; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--canon-font-body); line-height: 20px; font-weight: 600; color: var(--canon-text); }
 .shell-header-actions { justify-self: end; }
 .tech-white-shell .shell-header-actions .ant-btn-text { width: 32px; height: 32px; color: var(--canon-muted); }
-.tech-white-shell .shell-header-actions .ant-btn-text:hover { color: var(--canon-text); background: var(--canon-hover); }
+.tech-white-shell .shell-header-actions .ant-btn-text:is(:hover, :focus-visible) { color: var(--canon-text); background: var(--canon-hover); }
 .shell-release-notice { display: flex; align-items: center; min-width: 0; }
 .tech-white-shell .shell-release-notice .ant-btn-link { padding-inline: 0 4px; font-size: var(--canon-font-caption); color: var(--canon-primary); }
 @media (max-width: 760px) {
@@ -71,19 +107,14 @@ body:has(.technology-login), body:has(.technology-login) #root { min-width: 0; }
   .tech-white-shell .app-header > .shell-inline-search { grid-column: 2; grid-row: 1; }
   .tech-white-shell .app-header > .shell-header-actions { grid-column: 3; grid-row: 1; }
 }
-.shell-inline-search { position: relative; width: 100%; min-width: 0; }
-.tech-white-shell .shell-search-input { height: 38px; padding: 4px 15px; border-radius: var(--canon-radius-control); border: 1px solid var(--mf-border); background: var(--mf-rail); color: var(--mf-text); box-shadow: none; }
-.tech-white-shell .shell-search-input:hover, .tech-white-shell .shell-search-input:focus-within { border-color: var(--mf-border-strong); background: var(--mf-surface); }
-.shell-search-input .ant-input { font-size: 12px; background: transparent; }
-.shell-search-input .ant-input-prefix { margin-right: 9px; color: var(--mf-muted); }
-.shell-search-shortcut { padding: 1px 6px; border: 1px solid var(--mf-border); border-radius: 4px; font-family: inherit; font-size: 12px; line-height: 18px; color: var(--mf-muted); white-space: nowrap; }
-.shell-search-results { position: absolute; top: calc(100% + 9px); left: 0; width: 100%; max-height: min(440px, calc(100vh - 96px)); overflow-y: auto; border: 1px solid var(--mf-border); border-radius: 10px; padding: 7px; background: var(--mf-surface); box-shadow: var(--mf-shadow); z-index: 20; }
-.shell-search-results-heading, .shell-search-results-footer { padding: 8px 10px; font-size: 12px; line-height: 1.6; color: var(--mf-muted); }
-.shell-search-results-footer { border-top: 1px solid var(--mf-border); margin-top: 5px; }
-.shell-search-result { display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px; border: 0; border-radius: 6px; background: transparent; color: var(--mf-text); font-size: 12px; text-align: left; cursor: pointer; }
-.shell-search-result.is-selected { background: var(--mf-hover); }
-.shell-search-result-icon { font-size: 17px; color: var(--mf-primary); }
-.shell-search-result small { margin-left: auto; font-size: 12px; color: var(--mf-muted); white-space: nowrap; }
+/* The search field, its icon and its shortcut share one focus outline. */
+.app-header > .gs-root .gs-input.ant-input-affix-wrapper:focus-within {
+  outline: 2px solid var(--canon-focus);
+  outline-offset: -1px;
+  box-shadow: none;
+}
+.app-header > .gs-root .gs-input .ant-input:focus-visible { outline: none; }
+.app-header > .gs-root .gs-input:focus-within .ant-input-prefix { color: var(--canon-primary); }
 .tech-white-shell .app-content { height: calc((100vh / var(--app-ui-scale)) - 52px); padding: var(--density-content-pad); min-width: 0; background: var(--canon-canvas); }
 .tech-white-shell .content-surface { overflow: auto; scrollbar-gutter: stable; }
 .tech-white-shell .ant-card { box-shadow: none; border-color: var(--mf-border); }
@@ -123,7 +154,7 @@ body:has(.technology-login), body:has(.technology-login) #root { min-width: 0; }
   transition: background-color 150ms ease-out, color 150ms ease-out;
 }
 .tech-white-shell:not(.shell-knowledge-workspace):has(.ai-edge-toggle) .shell-header-actions { margin-inline-end: 36px; }
-.tech-white-shell .ai-edge-toggle:hover { background: var(--canon-hover); color: var(--canon-text); }
+.tech-white-shell .ai-edge-toggle:is(:hover, :focus-visible) { background: var(--canon-hover); color: var(--canon-text); }
 .tech-white-shell .ai-edge-toggle[aria-expanded="true"] { background: var(--canon-selected); color: var(--canon-primary); }
 .tech-white-shell.shell-knowledge-workspace .ai-edge-toggle { top: auto; }
 .tech-white-shell .ai-edge-toggle.ant-btn:focus-visible { outline: 2px solid var(--canon-focus); outline-offset: 2px; }
@@ -145,7 +176,7 @@ body:has(.technology-login), body:has(.technology-login) #root { min-width: 0; }
   line-height: 36px;
   margin: 0 0 2px;
   border-radius: var(--canon-radius-control);
-  color: var(--ui-side-text) !important;
+  color: var(--shell-menu-label, var(--ui-side-text)) !important;
   font-size: var(--canon-font-body);
   font-weight: 400;
 }
@@ -155,22 +186,117 @@ body:has(.technology-login), body:has(.technology-login) #root { min-width: 0; }
   color: var(--ui-side-muted);
 }
 .tech-white-shell .shell-hierarchy-menu .app-menu .ant-menu-item-icon + .ant-menu-title-content { margin-inline-start: 8px; }
-.tech-white-shell .shell-hierarchy-menu .app-menu :is(.ant-menu-item:not(.ant-menu-item-selected), .ant-menu-submenu-title):hover {
+.tech-white-shell .shell-hierarchy-menu .app-menu :is(.ant-menu-item:not(.ant-menu-item-selected), .ant-menu-submenu-title):is(:hover, :focus-visible) {
   background: var(--ui-side-hover) !important;
   color: var(--ui-side-text) !important;
 }
 .tech-white-shell .shell-hierarchy-menu .app-menu .ant-menu-item-selected {
   color: var(--ui-side-active-text) !important;
   background: var(--ui-side-active) !important;
-  font-weight: 500;
+  font-weight: 600;
 }
 .tech-white-shell .shell-hierarchy-menu .app-menu .ant-menu-item-selected .ant-menu-item-icon { color: var(--ui-side-active-text); }
-.tech-white-shell .shell-hierarchy-menu .app-menu .ant-menu-item:focus-visible { outline: 2px solid var(--ui-indicator); outline-offset: -2px; }
-.tech-white-shell .shell-hierarchy-menu .app-menu .ant-menu-submenu-selected > .ant-menu-submenu-title { background: transparent; }
-.tech-white-shell .shell-hierarchy-menu .app-menu .ant-menu-sub.ant-menu-inline { padding-inline-start: 16px; }
+.tech-white-shell .shell-hierarchy-menu .app-menu :is(.ant-menu-item, .ant-menu-submenu-title):focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+}
+.tech-white-shell .shell-hierarchy-menu .app-menu .ant-menu-submenu-selected > .ant-menu-submenu-title {
+  background: transparent;
+  font-weight: 500;
+}
+.tech-white-shell .shell-hierarchy-menu .app-menu .ant-menu-sub.ant-menu-inline {
+  --shell-menu-label: color-mix(in srgb, var(--ui-side-text) 76%, var(--ui-side-muted));
+  padding-inline-start: 16px;
+  padding-block-end: 4px;
+}
+.tech-white-shell .shell-hierarchy-menu .app-menu .ant-menu-sub .ant-menu-item { font-size: var(--ui-text-control-size); }
 .tech-white-shell .shell-hierarchy-menu.ant-layout-sider-collapsed .app-menu { padding-inline: 8px; }
 .tech-white-shell .shell-hierarchy-menu .app-menu > .ant-menu-item-divider { margin: 8px; border-color: var(--ui-side-border); }
 .tech-white-shell .shell-account-button.is-active { background: var(--ui-rail-active) !important; box-shadow: inset 0 0 0 1px var(--ui-side-border); }
+
+/* Only the marker and glyphs move. Ant owns the sidebar and submenu geometry. */
+@media (prefers-reduced-motion: no-preference) {
+  .shell-rail-button,
+  .tech-white-shell .shell-menu-heading .ant-btn,
+  .tech-white-shell .shell-hierarchy-menu .app-menu :is(.ant-menu-item, .ant-menu-submenu-title) {
+    transition: color var(--ui-motion-fast) var(--ui-motion-ease),
+      background-color var(--ui-motion-fast) var(--ui-motion-ease),
+      box-shadow var(--ui-motion-standard) var(--ui-motion-ease);
+  }
+  /* Reuse one tile and edge marker. Retargeting a transition keeps rapid switches continuous. */
+  .shell-rail-scroll[data-rail-marker] .shell-rail-button.is-active { background: transparent; }
+  .shell-rail-scroll[data-rail-marker] .shell-rail-button.is-active::before { content: none; }
+  .shell-rail-scroll[data-rail-marker]::before,
+  .shell-rail-scroll[data-rail-marker]::after {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    left: 0;
+    pointer-events: none;
+    transform: translateY(var(--shell-rail-y));
+    transition: transform var(--ui-motion-standard) var(--ui-motion-ease);
+  }
+  .shell-rail-scroll[data-rail-marker]::before {
+    top: 0;
+    right: 0;
+    margin-inline: auto;
+    width: var(--shell-rail-item-size);
+    height: var(--shell-rail-item-size);
+    border-radius: var(--shell-rail-item-radius);
+    background: var(--ui-rail-active);
+  }
+  .shell-rail-scroll[data-rail-marker]::after {
+    top: 12px;
+    height: calc(var(--shell-rail-item-size) - 24px);
+    width: 3px;
+    border-radius: 0 4px 4px 0;
+    background: var(--ui-indicator);
+  }
+  .shell-rail-icon,
+  .shell-header-actions .ant-btn-icon,
+  .app-header > .gs-root .ant-input-prefix,
+  .tech-white-shell .ai-edge-toggle .anticon,
+  .shell-menu-heading .ant-btn-icon,
+  .shell-hierarchy-menu .app-menu .ant-menu-item-icon {
+    transition: transform var(--ui-motion-fast) var(--ui-motion-ease),
+      color var(--ui-motion-fast) var(--ui-motion-ease);
+  }
+  .shell-rail-button:focus-visible .shell-rail-icon,
+  .shell-header-actions .ant-btn:focus-visible .ant-btn-icon,
+  .app-header > .gs-root .gs-input:focus-within .ant-input-prefix,
+  .tech-white-shell .ai-edge-toggle:focus-visible .anticon,
+  .shell-hierarchy-menu .app-menu :is(.ant-menu-item, .ant-menu-submenu-title):focus-visible > .ant-menu-item-icon {
+    transform: scale(1.1);
+  }
+  .shell-rail-button:active .shell-rail-icon,
+  .shell-header-actions .ant-btn:active .ant-btn-icon,
+  .tech-white-shell .ai-edge-toggle:active .anticon,
+  .shell-menu-heading .ant-btn:active .ant-btn-icon,
+  .shell-hierarchy-menu .app-menu :is(.ant-menu-item, .ant-menu-submenu-title):active > .ant-menu-item-icon {
+    transform: scale(.9);
+  }
+  .shell-hierarchy-menu .app-menu .ant-menu-submenu-arrow,
+  .shell-hierarchy-menu .app-menu .ant-menu-submenu-arrow::before,
+  .shell-hierarchy-menu .app-menu .ant-menu-submenu-arrow::after {
+    transition: transform var(--ui-motion-standard) var(--ui-motion-ease),
+      opacity var(--ui-motion-fast) var(--ui-motion-ease);
+  }
+}
+@media (prefers-reduced-motion: no-preference) and (hover: hover) {
+  .shell-rail-button:hover:not(:active) .shell-rail-icon,
+  .shell-header-actions .ant-btn:hover:not(:active) .ant-btn-icon,
+  .tech-white-shell .ai-edge-toggle:hover:not(:active) .anticon,
+  .shell-hierarchy-menu .app-menu :is(.ant-menu-item, .ant-menu-submenu-title):hover:not(:active) > .ant-menu-item-icon {
+    transform: scale(1.1);
+  }
+  .shell-menu-heading .ant-btn:hover:not(:active) .ant-btn-icon { transform: translateX(-2px); }
+  .ant-layout-sider-collapsed .shell-menu-heading .ant-btn:hover:not(:active) .ant-btn-icon { transform: translateX(2px); }
+}
+/* Ant draws the disclosure arrow with pseudo-elements outside the global motion reset. */
+@media (prefers-reduced-motion: reduce) {
+  .shell-hierarchy-menu .app-menu .ant-menu-submenu-arrow::before,
+  .shell-hierarchy-menu .app-menu .ant-menu-submenu-arrow::after { transition: none; }
+}
 
 /* Portaled popups take colors from the active card's Ant theme; only geometry is set here. */
 body:has(.tech-white-shell) .ant-menu-submenu-popup :is(.ant-menu-item, .ant-menu-submenu-title) {
@@ -191,20 +317,22 @@ body:has(.tech-white-shell) .ant-menu-submenu-popup .ant-menu-item-selected { fo
 .shell-settings-popup .user-menu-header > div > span { margin: 2px 0 0; font-size: 12px; }
 .shell-settings-popup .ant-dropdown-menu-item-disabled:has(.user-menu-header) { cursor: default; }
 
-/* Compact, neutral navigation chrome. */
-.tech-white-shell .shell-search-input { border-radius: var(--canon-radius-control); background: var(--mf-sidebar); }
-
 /* Brand tile at the top of the rail; the account entry stays neutral so orange marks only actions. */
-.shell-rail-brand { flex: 0 0 auto; width: 36px; height: 36px; margin: 2px 0 14px; border-radius: 10px; display: grid; place-items: center; background: var(--ui-brand); color: var(--ui-brand-text); font: 700 15px/1 var(--ui-font-numeric); letter-spacing: .02em; user-select: none; }
+.shell-rail-brand { flex: 0 0 auto; width: 36px; height: 36px; margin-bottom: 10px; border-radius: 10px; display: grid; place-items: center; background: var(--ui-brand); color: var(--ui-brand-text); font: 600 15px/1 var(--ui-font-numeric); letter-spacing: .02em; user-select: none; }
 .tech-white-shell .shell-account-button .ant-avatar { background: var(--ui-rail-active) !important; color: var(--ui-rail-icon-active); box-shadow: inset 0 0 0 1px var(--ui-side-border); }
 
 /* Optional floating canvas: the navigation frame surrounds a rounded work area. Narrow screens keep the classic layout. */
 @media (min-width: 901px) {
-  .tech-white-shell.shell-layout-float { background: var(--ui-side-bg); }
+  .tech-white-shell.shell-layout-float { --shell-frame-inset: 8px; background: var(--ui-side-bg); }
   .shell-layout-float .shell-app-rail, .tech-white-shell.shell-layout-float .shell-context-menu { border-right-color: transparent; }
-  .tech-white-shell.shell-layout-float .shell-workspace-layout { height: auto; margin: 8px 8px 8px 0; border: 1px solid var(--ui-side-border); border-radius: var(--ui-radius-overlay); overflow: hidden; box-shadow: var(--ui-shadow-popover); }
-  .tech-white-shell.shell-layout-float .shell-without-context-menu { margin-left: 8px; }
+  .tech-white-shell.shell-layout-float .shell-workspace-layout { height: auto; margin: var(--shell-frame-inset) var(--shell-frame-inset) var(--shell-frame-inset) 0; border-radius: var(--ui-radius-overlay); overflow: hidden; box-shadow: var(--ui-shadow-popover); }
+  .tech-white-shell.shell-layout-float .shell-without-context-menu { margin-left: var(--shell-frame-inset); }
   .tech-white-shell.shell-layout-float .app-content { height: auto; flex: 1 1 0; min-height: 0; }
-  .tech-white-shell.shell-layout-float .app-header { background: var(--canon-canvas); border-bottom-color: var(--canon-border-soft); }
-  .tech-white-shell.shell-layout-float .ai-edge-toggle { top: 18px; right: 32px; }
+  .tech-white-shell.shell-layout-float .app-header { background: var(--canon-canvas); border-bottom-color: transparent; }
+  .shell-layout-float .app-header > .gs-root .gs-input.ant-input-affix-wrapper { background: var(--canon-surface); }
+  .shell-layout-float .app-header > .gs-root .gs-kbd-hint { background: var(--canon-canvas); }
+  .tech-white-shell.shell-layout-float .ai-edge-toggle { top: calc(10px + var(--shell-frame-inset)); right: calc(24px + var(--shell-frame-inset)); }
+}
+@media (min-width: 901px) and (max-width: 1440px) {
+  .tech-white-shell.shell-layout-float .ai-edge-toggle { right: calc(16px + var(--shell-frame-inset)); }
 }

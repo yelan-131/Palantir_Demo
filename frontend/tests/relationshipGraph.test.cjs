@@ -10,7 +10,7 @@ const code = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText;
 
-function runtime(readObjectRecord, listObjectRecords, readObjectRecords, searchObjectRecords) {
+function runtime(readObjectRecord, listObjectRecords, readObjectRecords, searchObjectRecords, readObjectInstance) {
   const exports = { detailBatches: [] };
   const readEach = async (items, signal) => {
     const results = [];
@@ -28,6 +28,7 @@ function runtime(readObjectRecord, listObjectRecords, readObjectRecords, searchO
     axios: require('axios'),
     '../../services/objectRuntime': {
       MAX_RECORD_BATCH: 150,
+      readObjectInstance,
       readObjectRecord,
       readObjectRecords: (items, signal) => {
         exports.detailBatches.push(items.length);
@@ -55,6 +56,36 @@ function relation(id, direction, relatedType, typeName, records, extra = {}) {
 
 const wrap = data => ({ data: { data } });
 const model = typeId => ({ id: String(typeId), name: `对象类型 ${typeId}` });
+
+test('stable graph roots resolve the latest key and never retry a missing instance by key', async () => {
+  let byKey = 0;
+  const { loadRelationshipGraph, relationshipNodeId } = runtime(
+    async () => { byKey++; return wrap(record(1, 'old')); }, undefined, undefined, undefined,
+    async (type, id) => {
+      assert.equal(type, 1);
+      if (id === 'missing') throw new Error('missing');
+      return wrap({ ...record(type, 'renamed'), instance_id: 'stable' });
+    },
+  );
+  const root = { typeId: 1, typeName: '产品', instanceId: 'stable' };
+  const graph = await loadRelationshipGraph(root, 1);
+  assert.equal(graph.rootId, relationshipNodeId(1, 'renamed'));
+  assert.equal(graph.nodes[0].instanceId, root.instanceId);
+  await assert.rejects(loadRelationshipGraph({ ...root, instanceId: 'missing' }, 1), /missing/);
+  await assert.rejects(loadRelationshipGraph({ ...root, instanceId: 'replaced' }, 1), /起点对象已变化/);
+  assert.equal(byKey, 0);
+});
+
+test('an expanded key cannot silently switch to another instance between requests', async () => {
+  const { loadRelationshipGraph } = runtime(async (type, key) => {
+    if (type === 1) return wrap(record(1, key, [relation(1, 'outgoing', 2, '产品', [record(2, 'A')])]));
+    return wrap({ ...record(type, key), instance_id: 'replacement', values: { code: 'different-record' } });
+  });
+  const graph = await loadRelationshipGraph({ typeId: 1, typeName: '交付', key: 'source' }, 2);
+  assert.equal(graph.failedExpansions, 1);
+  assert.equal(graph.nodes[1].instanceId, '2:A');
+  assert.equal(graph.nodes[1].values.code, 'A');
+});
 
 test('a lifecycle path follows confirmed forward links through branches and cycles', () => {
   const { traceRelationshipPath } = runtime();

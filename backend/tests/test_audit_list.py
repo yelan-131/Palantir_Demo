@@ -7,7 +7,7 @@ import pytest
 import pytest_asyncio
 from fastapi import FastAPI, Header
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import null
+from sqlalchemy import MetaData, event, null, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.api import admin
@@ -20,7 +20,10 @@ from app.models.relational import AuditLog, Form
 async def audit_client(monkeypatch):
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     async with engine.begin() as connection:
-        await connection.run_sync(AuditLog.__table__.create)
+        # Revision 0002 allowed NULL timestamps, even though new ORM tables do not.
+        audit = AuditLog.__table__.to_metadata(MetaData())
+        audit.c.timestamp.nullable = True
+        await connection.run_sync(audit.create)
         await connection.run_sync(Form.__table__.create)
     sessions = async_sessionmaker(engine)
     monkeypatch.setattr(db, "AsyncSessionLocal", sessions)
@@ -76,8 +79,8 @@ async def audit_client(monkeypatch):
     application = FastAPI()
     application.include_router(admin.router, prefix="/admin")
 
-    async def principal(x_test_tenant: int = Header(default=1)):
-        return {"tenant_id": x_test_tenant, "uid": 10 * x_test_tenant, "is_admin": True}
+    async def principal(x_test_tenant: int = Header(default=1), x_test_admin: bool = Header(default=True)):
+        return {"tenant_id": x_test_tenant, "uid": 10 * x_test_tenant, "is_admin": x_test_admin}
 
     application.dependency_overrides[get_current_user] = principal
     try:
@@ -194,3 +197,109 @@ async def test_form_context_resolves_without_confusing_record_ids_or_tenants(aud
         19: (None, None),
         20: (None, None),
     }
+
+
+async def _page(client, *, tenant=1, **params):
+    response = await client.get("/admin/audit-logs", params=params, headers={"X-Test-Tenant": str(tenant)})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+@pytest.mark.asyncio
+async def test_cursor_orders_ties_and_newer_inserts_do_not_shift_continuations(audit_client):
+    first = await _page(audit_client, page_size=2)
+    assert [row["id"] for row in first["data"]] == [6, 5]
+    assert first["next_cursor"] and first["total"] == 6
+    async with db.AsyncSessionLocal.begin() as session:
+        session.add_all([
+            AuditLog(id=21, tenant_id=1, resource_type="form", action="publish",
+                     timestamp=datetime(2026, 11, 25, 14, 57, 2)),
+            AuditLog(id=22, tenant_id=1, resource_type="form", action="publish",
+                     timestamp=datetime(2026, 11, 26)),
+        ])
+    second = await _page(audit_client, page=99, page_size=2, cursor=first["next_cursor"], include_summary=False)
+    assert second["page"] == 99 and [row["id"] for row in second["data"]] == [4, 3]
+    assert second["summary"] is None and second["total"] is None
+    final = await _page(audit_client, page=3, page_size=2, cursor=second["next_cursor"])
+    assert [row["id"] for row in final["data"]] == [2, 1] and final["next_cursor"] is None
+    assert final["total"] == 8 and final["summary"]["action_counts"]["publish"] == 2
+    offset = await _page(audit_client, page=2, page_size=2)
+    assert [row["id"] for row in offset["data"]] == [6, 5]
+    assert offset["next_cursor"] == first["next_cursor"]
+
+
+@pytest.mark.asyncio
+async def test_cursor_scope_and_admin_authorization(audit_client):
+    first = await _page(audit_client, page_size=1, keyword="  physical_record ")
+    cursor = first["next_cursor"]
+    assert cursor and "physical_record" not in cursor
+    params = {"cursor": cursor, "keyword": "physical_record"}
+    assert [row["id"] for row in (await _page(audit_client, **params))["data"]] == [4, 3, 2]
+    for change in [
+        {"group_batches": True}, {"user_id": 10}, {"resource_type": "physical_record"},
+        {"risk": "normal"}, {"category": "business"}, {"operation_source": "unrecorded"},
+        {"action": "create"}, {"keyword": "other"}, {"start_time": "2026-01-01T00:00:00"},
+        {"end_time": "2026-12-01T00:00:00"}, {"cursor": ""}, {"cursor": "malformed"},
+        {"cursor": cursor[:-1] + ("a" if cursor[-1] != "a" else "b")}, {"cursor": "x" * 129},
+    ]:
+        response = await audit_client.get("/admin/audit-logs", params={**params, **change})
+        assert response.status_code == 422, (change, response.text)
+    response = await audit_client.get("/admin/audit-logs", params=params, headers={"X-Test-Tenant": "2"})
+    assert response.status_code == 422
+    denied = {"X-Test-Admin": "false"}
+    assert (await audit_client.get("/admin/audit-logs", params=params, headers=denied)).status_code == 403
+    assert (await audit_client.get("/admin/audit-logs/1/details", headers=denied)).status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_classify_only_grouped_pairs_and_do_not_repeat_summary_on_continuation(audit_client):
+    statements = []
+    engine = db.AsyncSessionLocal.kw["bind"].sync_engine
+
+    def capture(_conn, _cursor, statement, *_):
+        statements.append(" ".join(statement.upper().split()))
+
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        params = dict(category="business", risk="normal", page_size=1, group_batches=True)
+        first = await _page(audit_client, **params)
+        assert first["total"] == 2
+        assert first["summary"] == {
+            "resource_counts": {"physical_record": 2}, "action_counts": {"create": 2},
+            "category_counts": {"business": 2}, "risk_counts": {"normal": 2},
+        }
+        summary, = [sql for sql in statements if "GROUP BY" in sql]
+        assert "CASE" not in summary.partition("GROUP BY")[2]
+        assert "GROUP BY AUDIT_LOGS.RESOURCE_TYPE, AUDIT_LOGS.ACTION" in summary
+        statements.clear()
+        last = await _page(audit_client, **params, cursor=first["next_cursor"], include_summary=False)
+        assert last["next_cursor"] is None and [row["id"] for row in last["data"]] == [4]
+        assert last["summary"] is None and last["total"] is None
+        assert statements and not any("GROUP BY" in sql or "COUNT(" in sql for sql in statements)
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+
+
+@pytest.mark.asyncio
+async def test_cursor_crosses_sqlite_precision_boundaries_and_null_tail(audit_client):
+    async with db.AsyncSessionLocal.begin() as session:
+        await session.execute(text("""
+            INSERT INTO audit_logs (id, tenant_id, action, resource_type, timestamp)
+            VALUES (:id, 4, 'create', 'form', :stamp)
+        """), [{"id": key, "stamp": stamp} for key, stamp in [
+            (101, "2026-11-25 14:57:02.000002"), (102, "2026-11-25 14:57:02.000001"),
+            (103, "2026-11-25 14:57:02.000000"), (104, "2026-11-25 14:57:02"),
+            (105, "2026-11-25T14:57:02.0"), (106, None), (107, None),
+        ]])
+    for size in (1, 2, 5, 6):
+        seen, params = [], {}
+        for _ in range(8):
+            result = await _page(audit_client, tenant=4, page_size=size, **params)
+            seen.extend(row["id"] for row in result["data"])
+            if result["next_cursor"] is None:
+                break
+            params = {"cursor": result["next_cursor"], "include_summary": False}
+        assert seen == [101, 102, 105, 104, 103, 107, 106]
+        assert result["next_cursor"] is None
+    exact = await _page(audit_client, tenant=4, start_time="2026-11-25T14:57:02", end_time="2026-11-25T14:57:02")
+    assert exact["total"] == 3 and [row["id"] for row in exact["data"]] == [105, 104, 103]

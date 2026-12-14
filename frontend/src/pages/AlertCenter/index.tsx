@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
+import { useRequestEffect } from '@/hooks/useRequestEffect';
 import { useNavigate } from 'react-router-dom';
 import { isAxiosError } from 'axios';
 import { Alert, Button, DatePicker, Descriptions, Drawer, Empty, Form, Input, Modal, Select, Space, Spin, Statistic, Table, Tag, Timeline, Typography, message } from 'antd';
@@ -28,14 +29,14 @@ export default function AlertCenter({recordId, createOnly=false, readOnly=false,
   const navigate = useNavigate();
   const user = useAuthStore((state) => state.user);
   const [data, setData] = useState<AlertList | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(!embedded);
   const [loadError, setLoadError] = useState('');
   const [query, setQuery] = useState({ q: '', status: '', page: 1, page_size: 20 });
   const [search, setSearch] = useState('');
   const [revision, setRevision] = useState(0);
   const [detailId, setDetailId] = useState<number | null>(recordId??null);
   const [detail, setDetail] = useState<AlertRecord | null>(null);
-  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailLoading, setDetailLoading] = useState(recordId != null);
   const [detailError, setDetailError] = useState('');
   const [createOpen, setCreateOpen] = useState(createOnly);
   const [action, setAction] = useState<AlertAction | null>(null);
@@ -48,7 +49,7 @@ export default function AlertCenter({recordId, createOnly=false, readOnly=false,
   const detailRequest = useRef(0);
   useReportWorkspaceReadiness(Boolean(!embedded && !loading && data && !loadError));
 
-  useEffect(() => {
+  useRequestEffect(() => {
     if (embedded) return;
     const request = ++listRequest.current;
     setLoading(true); setLoadError('');
@@ -61,7 +62,7 @@ export default function AlertCenter({recordId, createOnly=false, readOnly=false,
     }).catch((error) => { if (request === listRequest.current) { setData(null); setLoadError(alertError(error)); } })
       .finally(() => { if (request === listRequest.current) setLoading(false); });
     return () => { listRequest.current++; };
-  }, [query, revision, embedded]);
+  }, [query.q, query.status, query.page, query.page_size, revision, embedded]);
 
   const loadDetail = useCallback(async (id: number) => {
     const request = ++detailRequest.current;
@@ -70,7 +71,7 @@ export default function AlertCenter({recordId, createOnly=false, readOnly=false,
     catch (error) { if (request === detailRequest.current) { setDetail(null); setDetailError(alertError(error)); } }
     finally { if (request === detailRequest.current) setDetailLoading(false); }
   }, []);
-  useEffect(() => {
+  useRequestEffect(() => {
     setDetail(null);
     if (detailId !== null) void loadDetail(detailId);
     return () => { detailRequest.current++; };

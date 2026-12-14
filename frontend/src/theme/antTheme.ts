@@ -1,6 +1,10 @@
 import { theme, type ThemeConfig } from 'antd';
 import { UI_SCALE, UI_TYPE, type ThemeCard } from './cards';
 
+// CSS variables follow live motion preferences. Keep a transitionend for Ant's motion hooks.
+const fast = 'max(1ms, var(--ui-motion-fast, 120ms))';
+const standard = 'max(1ms, var(--ui-motion-standard, 180ms))';
+
 function rgba(hex: string, alpha: number) {
   const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
@@ -20,6 +24,10 @@ export function buildAntTheme(card: ThemeCard, variant: 'root' | 'canon' = 'root
   return {
     algorithm: card.dark ? theme.darkAlgorithm : theme.defaultAlgorithm,
     token: {
+      motionDurationFast: fast,
+      motionDurationMid: standard,
+      motionDurationSlow: standard,
+      motionEaseInOut: 'var(--ui-motion-ease, cubic-bezier(.2, .8, .2, 1))',
       colorPrimary: p.accent,
       colorPrimaryHover: p.accentHover,
       colorPrimaryActive: p.accentActive,
@@ -50,6 +58,7 @@ export function buildAntTheme(card: ThemeCard, variant: 'root' | 'canon' = 'root
       colorBgLayout: p.canvas,
       colorBgContainer: p.surface,
       colorBgElevated: p.surface,
+      colorBgMask: card.dark ? rgba(p.canvas, 0.68) : rgba(p.text, 0.28),
       colorFillAlter: p.sunken,
       colorBorder: p.border,
       colorBorderSecondary: canon ? p.borderSoft : p.border,
@@ -83,6 +92,7 @@ export function buildAntTheme(card: ThemeCard, variant: 'root' | 'canon' = 'root
     },
     components: {
       Button: {
+        motionDurationMid: fast,
         fontWeight: 500,
         defaultColor: p.text,
         defaultBg: p.surface,
@@ -100,15 +110,20 @@ export function buildAntTheme(card: ThemeCard, variant: 'root' | 'canon' = 'root
       },
       Card: { borderRadiusLG: r.panel, paddingLG: 20 },
       Modal: {
+        motionDurationMid: 'var(--ui-motion-modal, 200ms)',
         borderRadiusLG: r.overlay,
         headerBg: p.surface,
         contentBg: p.surface,
         footerBg: p.surface,
         titleColor: p.text,
-        titleFontSize: f.section,
+        titleFontSize: t.heading.size,
         boxShadow: p.shadowModal,
       },
-      Drawer: { footerPaddingBlock: 16, footerPaddingInline: 24 },
+      Drawer: {
+        motionDurationSlow: 'var(--ui-motion-drawer, 240ms)',
+        footerPaddingBlock: 16,
+        footerPaddingInline: 24,
+      },
       Form: { labelColor: p.text, labelFontSize: 13, itemMarginBottom: 16, verticalLabelPadding: '0 0 8px' },
       Select: {
         optionSelectedBg: p.selected,

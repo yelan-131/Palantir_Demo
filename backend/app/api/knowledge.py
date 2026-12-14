@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import datetime
-from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
@@ -12,6 +12,7 @@ from pydantic import BaseModel
 from sqlalchemy import delete, desc, select
 
 from app.api.deps import current_tenant_id, current_user_id, get_current_user
+from app.config import settings
 from app.core.audit import write_audit_log
 from app.core.db import db_session
 from app.models.relational import (
@@ -24,13 +25,12 @@ from app.models.relational import (
     KnowledgeDocument,
     KnowledgeObjectLink,
 )
+from app.services import asset_storage
 from app.services.ai.knowledge_ingestion import (
-    CHUNKS as INGESTED_CHUNKS,
-    DOCUMENTS as INGESTED_DOCUMENTS,
-    JOBS as INGESTION_JOBS,
+    corrected_ocr_result,
+    document_visible,
     ingest_asset,
     markdown_to_chunks,
-    update_ocr_corrections,
 )
 from app.services.ai.agent_items import items_from_steps
 from app.services.ai.ocr_service import ocr_extract
@@ -56,13 +56,10 @@ from app.services.knowledge_retrieval import (
     _document_by_id,
     _document_context_payload_async,
     _get_persisted_document,
-    _ingested_chunks_for_tenant,
-    _ingested_document_for_tenant,
     _list_persisted_chunks,
     _load_document_links,
     _matches_object,
     _now_iso,
-    _record_belongs_to_tenant,
     _search_knowledge_payload_async,
     _source_by_id,
     _static_knowledge_chunks,
@@ -332,6 +329,34 @@ def _user_key(user: dict[str, Any]) -> str:
     return str(user.get("sub") or user.get("username") or user.get("uid") or "guest")
 
 
+def _upload_owner(user: dict, scope: str, requested_owner: str) -> str:
+    if scope.strip().lower() != "private":
+        return requested_owner
+    owner = current_user_id(user) or user.get("sub") or user.get("username")
+    if not owner:
+        raise HTTPException(403, "Private uploads require an authenticated owner")
+    return str(owner)
+
+
+def _upload_name(file: UploadFile) -> str:
+    return (file.filename or "").replace("\\", "/").rsplit("/", 1)[-1] or "uploaded-asset"
+
+
+def _public_document(document: dict) -> dict:
+    return {key: value for key, value in document.items() if key != "source_path"}
+
+
+def _public_ingestion(result: dict) -> dict:
+    if result.get("document"):
+        return {**result, "document": _public_document(result["document"])}
+    return result
+
+
+async def _visible_document(document_id: str, user: dict, *, include_source: bool = False) -> dict | None:
+    tenant_id = current_tenant_id(user)
+    return await _get_persisted_document(document_id, tenant_id, user=user, include_source=include_source)
+
+
 def _serialize_conversation(row: AIConversation) -> dict[str, Any]:
     return {
         "id": row.conversation_id,
@@ -386,44 +411,62 @@ def _serialize_run(row: AIAgentRun) -> dict[str, Any]:
     }
 
 
-async def _persist_document_and_chunks(document: dict[str, Any], tenant_id: int | None = None) -> None:
-    tenant_id = require_tenant_id({"tenant_id": tenant_id})
-    try:
-        async with db_session() as session:
-            row = await session.scalar(
-                select(KnowledgeDocument).where(
-                    KnowledgeDocument.tenant_id == tenant_id,
-                    KnowledgeDocument.document_id == document["document_id"],
-                )
+async def _persist_document_and_chunks(document: dict, chunks: list[dict], user: dict) -> None:
+    tenant_id = current_tenant_id(user)
+    async with db_session() as session:
+        row = await session.scalar(
+            select(KnowledgeDocument).where(
+                KnowledgeDocument.tenant_id == tenant_id,
+                KnowledgeDocument.document_id == document["document_id"],
+            ).with_for_update()
+        )
+        if row is None or not document_visible(_db_document_payload(row), tenant_id, user):
+            raise HTTPException(404, "OCR document not found")
+        if (row.source_path != document.get("source_path")
+                or row.permission_scope != document["permission_scope"]
+                or row.owner_user_id != document.get("owner_user_id")):
+            raise HTTPException(409, "Knowledge document changed. Reload before retrying.")
+        row.markdown_content = document["markdown_content"]
+        row.ocr_result = document["ocr_result"]
+        await session.execute(
+            delete(KnowledgeChunk).where(
+                KnowledgeChunk.tenant_id == tenant_id,
+                KnowledgeChunk.document_id == document["document_id"],
             )
-            if row:
-                row.markdown_content = document["markdown_content"]
-                row.ocr_result = document.get("ocr_result")
-                row.status = document.get("status", row.status)
-            await session.execute(
-                delete(KnowledgeChunk).where(
-                    KnowledgeChunk.tenant_id == tenant_id,
-                    KnowledgeChunk.document_id == document["document_id"],
-                )
-            )
-            for chunk in _ingested_chunks_for_tenant(document["document_id"], tenant_id):
-                session.add(KnowledgeChunk(
-                    tenant_id=tenant_id,
-                    chunk_id=chunk["chunk_id"],
-                    document_id=chunk["document_id"],
-                    title=chunk["title"],
-                    chunk_text=chunk["chunk_text"],
-                    embedding=chunk.get("embedding"),
-                    source_location=chunk["source_location"],
-                    permission_scope=chunk["permission_scope"],
-                    status=chunk["status"],
-                ))
-            await session.commit()
-    except Exception:
-        pass
+        )
+        for chunk in chunks:
+            session.add(KnowledgeChunk(
+                tenant_id=tenant_id,
+                chunk_id=chunk["chunk_id"],
+                document_id=chunk["document_id"],
+                title=chunk["title"],
+                chunk_text=chunk["chunk_text"],
+                embedding=chunk.get("embedding"),
+                source_location=chunk["source_location"],
+                permission_scope=chunk["permission_scope"],
+                status=chunk["status"],
+            ))
+        await session.commit()
 
 
-async def _list_persisted_documents(source_id: str | None = None, tenant_id: int | None = None) -> list[dict[str, Any]]:
+async def _replace_ocr(document: dict, result: dict, user: dict) -> dict:
+    """Update the index and OCR in the same transaction."""
+    tenant_id = current_tenant_id(user)
+    document_id = document["document_id"]
+    updated = {
+        **document, "ocr_result": result, "markdown_content": result["markdown_content"],
+        "ocr_status": "ready", "updated_at": datetime.now().isoformat(),
+    }
+    chunks = markdown_to_chunks(
+        updated["markdown_content"], document_id, document["permission_scope"], tenant_id=tenant_id,
+    )
+    await _persist_document_and_chunks(updated, chunks, user)
+    return {"data": {"document_id": document_id, **result}, "ok": True}
+
+
+async def _list_persisted_documents(
+    source_id: str | None = None, tenant_id: int | None = None, *, user: dict | None = None,
+) -> list[dict[str, Any]]:
     tenant_id = require_tenant_id({"tenant_id": tenant_id})
     if source_id and source_id not in {"database", "uploaded"}:
         return []
@@ -442,7 +485,8 @@ async def _list_persisted_documents(source_id: str | None = None, tenant_id: int
                 ),
             )
             links = await _load_document_links(session, [row.document_id for row in rows], tenant_id)
-            return [_db_document_payload(row, links.get(row.document_id, [])) for row in rows]
+            documents = [_db_document_payload(row, links.get(row.document_id, [])) for row in rows]
+            return [doc for doc in documents if document_visible(doc, tenant_id, user)]
     except Exception:
         return []
 
@@ -497,15 +541,15 @@ async def _generate_knowledge_agent_answer(
     return result.answer, "deepseek-harness", {"mode": "deepseek-harness", "evidence_count": len(evidence), "memory_count": len(memory or [])}
 
 
-def _directory_document_count(directory_id: str, tenant_id: int) -> int:
-    tenant_uploads = [item for item in INGESTED_DOCUMENTS.values() if _record_belongs_to_tenant(item, tenant_id)]
+def _directory_document_count(directory_id: str, tenant_uploads: list[dict], user: dict) -> int:
     static_documents = _static_knowledge_documents()
     if directory_id == "dir-quality":
         return sum(1 for item in static_documents if item["source_id"] in {"quality-sop", "historical-capa"})
     if directory_id == "dir-enterprise":
         return len(static_documents) + len(tenant_uploads)
     if directory_id == "dir-personal":
-        return sum(1 for item in tenant_uploads if item.get("owner_user_id") == "demo-user")
+        owner = str(current_user_id(user) or user.get("sub") or user.get("username") or "")
+        return sum(1 for item in tenant_uploads if owner and item.get("owner_user_id") == owner)
     return 0
 
 
@@ -513,12 +557,22 @@ def _directory_payload(directory: dict[str, Any], tenant_id: int) -> dict[str, A
     return {**directory, "tenant_id": directory.get("tenant_id") or tenant_id}
 
 
-def _directory_tree(tenant_id: int) -> list[dict[str, Any]]:
+async def _directory_tree(tenant_id: int, user: dict) -> list[dict[str, Any]]:
+    uploads = []
+    try:
+        async with db_session() as session:
+            rows = await session.execute(select(
+                KnowledgeDocument.tenant_id, KnowledgeDocument.permission_scope, KnowledgeDocument.owner_user_id,
+            ).where(KnowledgeDocument.tenant_id == tenant_id))
+            uploads.extend(dict(row) for row in rows.mappings() if document_visible(row, tenant_id, user))
+    except HTTPException:
+        if settings.IS_PRODUCTION or settings.DATABASE_BACKEND.lower() != "sqlite":
+            raise
     by_parent: dict[str | None, list[dict[str, Any]]] = {}
     for directory in KNOWLEDGE_DIRECTORIES:
         payload = {
             **_directory_payload(directory, tenant_id),
-            "document_count": _directory_document_count(directory["id"], tenant_id),
+            "document_count": _directory_document_count(directory["id"], uploads, user),
             "children": [],
         }
         by_parent.setdefault(directory.get("parent_id"), []).append(payload)
@@ -545,7 +599,7 @@ async def list_directories(user: dict = Depends(get_current_user)):
     return {
         "data": {
             "items": [_directory_payload(item, tenant_id) for item in KNOWLEDGE_DIRECTORIES],
-            "tree": _directory_tree(tenant_id),
+            "tree": await _directory_tree(tenant_id, user),
         }
     }
 
@@ -751,12 +805,14 @@ async def send_agent_message(
             )
         ).scalars().all()
         intent = agent_runtime.classify_knowledge_intent(content)
-        evidence = await _search_knowledge_payload_async(content, limit=top_k, document_id=conversation.document_id, tenant_id=tenant_id) if intent == "knowledge" and rag_enabled else []
+        evidence = await _search_knowledge_payload_async(
+            content, limit=top_k, document_id=conversation.document_id, tenant_id=tenant_id, user=user,
+        ) if intent == "knowledge" and rag_enabled else []
         if intent == "knowledge" and rag_enabled and (
             not evidence or any(term in content for term in ["document", "content", "contains", "summary", "summarize", "what is", "文档", "内容", "包含", "总结", "概括"])
         ):
             by_id = {item.get("id") or item.get("chunk_id") or item.get("source_location"): item for item in evidence}
-            for item in await _document_context_payload_async(conversation.document_id, tenant_id):
+            for item in await _document_context_payload_async(conversation.document_id, tenant_id, user=user):
                 key = item.get("id") or item.get("chunk_id") or item.get("source_location")
                 by_id.setdefault(key, item)
             evidence = list(by_id.values())[:top_k]
@@ -892,27 +948,8 @@ async def list_documents(source_id: str | None = None, user: dict = Depends(get_
     documents = [] if source_id == "database" else _static_knowledge_documents()
     if source_id and source_id != "database":
         documents = [item for item in documents if item["source_id"] == source_id]
-    persisted = await _list_persisted_documents(source_id, tenant_id)
-    ingested = [
-        {
-            "id": item["document_id"],
-            "tenant_id": item["tenant_id"],
-            "source_id": "uploaded",
-            "title": item["title"],
-            "doc_type": item["source_type"],
-            "status": item["status"],
-            "updated_at": item["updated_at"],
-            "summary": f"Uploaded knowledge asset: {item['source_file_name']}",
-            "ocr_status": "ready" if item.get("ocr_result") else None,
-            "ocr_result": item.get("ocr_result"),
-            "linked_objects": [],
-        }
-        for item in INGESTED_DOCUMENTS.values()
-        if _record_belongs_to_tenant(item, tenant_id)
-    ]
-    persisted_ids = {item["id"] for item in persisted}
-    ingested = [item for item in ingested if item["id"] not in persisted_ids]
-    return {"data": [*documents, *persisted, *ingested]}
+    persisted = await _list_persisted_documents(source_id, tenant_id, user=user)
+    return {"data": [*documents, *persisted]}
 
 
 @router.post("/assets/upload")
@@ -925,23 +962,18 @@ async def upload_knowledge_asset(
     await load_persisted_ai_settings(strict=True)
     tenant_id = current_tenant_id(user)
     content = await file.read()
-    result = ingest_asset(
-        file_name=file.filename or "uploaded-asset",
-        content=content,
-        owner_user_id=owner_user_id,
-        permission_scope=permission_scope,
-        tenant_id=tenant_id,
-    )
-    if result.get("job"):
-        result["job"]["tenant_id"] = tenant_id
-        INGESTION_JOBS[result["job"]["job_id"]]["tenant_id"] = tenant_id
-    if result.get("document"):
-        result["document"]["tenant_id"] = tenant_id
-        result["intake_recommendation"] = build_intake_recommendation_from_document(result["document"])
+    try:
+        result = await asyncio.to_thread(
+            ingest_asset, file_name=_upload_name(file), content=content,
+            owner_user_id=_upload_owner(user, permission_scope, owner_user_id),
+            permission_scope=permission_scope, tenant_id=tenant_id, cache=False,
+        )
+    except asset_storage.AssetError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from None
     await persist_ingestion_result(result, tenant_id=tenant_id)
-    if result["job"]["status"] == "failed":
-        return {"data": result, "ok": False}
-    return {"data": result, "ok": True}
+    if result.get("document"):
+        result["intake_recommendation"] = build_intake_recommendation_from_document(result["document"])
+    return {"data": _public_ingestion(result), "ok": result["job"]["status"] != "failed"}
 
 
 @router.post("/documents/{document_id}/ontology-intake")
@@ -950,10 +982,7 @@ async def create_document_ontology_intake(
     body: OntologyIntakeBody | None = None,
     user: dict = Depends(get_current_user),
 ):
-    tenant_id = current_tenant_id(user)
-    document = _ingested_document_for_tenant(document_id, tenant_id)
-    if not document:
-        document = await _get_persisted_document(document_id, tenant_id)
+    document = await _visible_document(document_id, user)
     if not document:
         raise HTTPException(status_code=404, detail="Knowledge document not found")
     recommendation = build_intake_recommendation_from_document({
@@ -981,10 +1010,11 @@ async def create_document_knowledge_extraction_job(
         prompt_name=request.prompt_name,
         model_name=request.model_name,
         tenant_id=tenant_id,
+        user=user,
     )
     if not result:
         raise HTTPException(status_code=404, detail="Knowledge document not found or has no extracted text")
-    return {"data": result, "ok": True}
+    return {"data": _public_ingestion(result), "ok": True}
 
 
 @router.post("/extraction-jobs")
@@ -1001,30 +1031,39 @@ async def create_knowledge_extraction_job(
     content = await file.read()
     try:
         result = await create_extraction_job(
-            file_name=file.filename or "uploaded-asset",
+            file_name=_upload_name(file),
             content=content,
             domain=domain,
             prompt_name=prompt_name,
             model_name=model_name,
-            owner_user_id=owner_user_id,
+            owner_user_id=_upload_owner(user, permission_scope, owner_user_id),
             permission_scope=permission_scope,
             tenant_id=tenant_id,
         )
-    except Exception as exc:  # noqa: BLE001
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return {"data": result, "ok": True}
+    except asset_storage.AssetError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from None
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(400, "Knowledge extraction failed") from None
+    return {"data": _public_ingestion(result), "ok": True}
+
+
+async def _visible_extraction_job(job_id: str, user: dict) -> dict:
+    job = await get_extraction_job(job_id, tenant_id=current_tenant_id(user))
+    if not job or not await _visible_document(job["document_id"], user):
+        raise HTTPException(status_code=404, detail="Knowledge extraction job not found")
+    return job
 
 
 @router.get("/extraction-jobs/{job_id}")
 async def get_knowledge_extraction_job(job_id: str, user: dict = Depends(get_current_user)):
-    job = await get_extraction_job(job_id, tenant_id=current_tenant_id(user))
-    if not job:
-        raise HTTPException(status_code=404, detail="Knowledge extraction job not found")
-    return {"data": job}
+    return {"data": await _visible_extraction_job(job_id, user)}
 
 
 @router.post("/extraction-jobs/{job_id}/approve")
 async def approve_knowledge_extraction_job(job_id: str, body: ExtractionApproveBody | None = None, user: dict = Depends(get_current_user)):
+    await _visible_extraction_job(job_id, user)
     job = await approve_extraction_job(job_id, body.approved_result if body else None, tenant_id=current_tenant_id(user))
     if not job:
         raise HTTPException(status_code=404, detail="Knowledge extraction job not found")
@@ -1033,6 +1072,7 @@ async def approve_knowledge_extraction_job(job_id: str, body: ExtractionApproveB
 
 @router.post("/extraction-jobs/{job_id}/commit-to-graph")
 async def commit_knowledge_extraction_job_to_graph(job_id: str, user: dict = Depends(get_current_user)):
+    await _visible_extraction_job(job_id, user)
     try:
         result = await commit_extraction_to_graph(job_id, tenant_id=current_tenant_id(user))
     except ValueError as exc:
@@ -1044,9 +1084,7 @@ async def commit_knowledge_extraction_job_to_graph(job_id: str, user: dict = Dep
 
 @router.get("/extraction-jobs/{job_id}/export")
 async def export_knowledge_extraction_job(job_id: str, format: str = "json", user: dict = Depends(get_current_user)):
-    job = await get_extraction_job(job_id, tenant_id=current_tenant_id(user))
-    if not job:
-        raise HTTPException(status_code=404, detail="Knowledge extraction job not found")
+    job = await _visible_extraction_job(job_id, user)
     try:
         media_type, suffix, content = export_extraction(job, format)
     except ValueError as exc:
@@ -1058,47 +1096,36 @@ async def export_knowledge_extraction_job(job_id: str, format: str = "json", use
 @router.get("/ingestion-jobs/{job_id}")
 async def get_ingestion_job(job_id: str, user: dict = Depends(get_current_user)):
     tenant_id = current_tenant_id(user)
-    job = INGESTION_JOBS.get(job_id)
-    if job and not _record_belongs_to_tenant(job, tenant_id):
-        job = None
-    if not job:
-        try:
-            from app.models.relational import KnowledgeIngestionJob
+    job = None
+    from app.models.relational import KnowledgeIngestionJob
 
-            async with db_session() as session:
-                row = await session.scalar(
-                    select(KnowledgeIngestionJob).where(
-                        KnowledgeIngestionJob.tenant_id == tenant_id,
-                        KnowledgeIngestionJob.job_id == job_id,
-                    )
-                )
-                if row:
-                    job = {
-                        "job_id": row.job_id,
-                        "asset_id": row.asset_id,
-                        "document_id": row.document_id,
-                        "status": row.status,
-                        "error": row.error,
-                        "created_at": _now_iso(row.created_at),
-                        "updated_at": _now_iso(row.updated_at),
-                    }
-        except Exception:
-            job = None
-    if not job:
+    async with db_session() as session:
+        row = await session.scalar(
+            select(KnowledgeIngestionJob).where(
+                KnowledgeIngestionJob.tenant_id == tenant_id,
+                KnowledgeIngestionJob.job_id == job_id,
+            )
+        )
+        if row:
+            job = {
+                "job_id": row.job_id,
+                "asset_id": row.asset_id,
+                "document_id": row.document_id,
+                "status": row.status,
+                "error": row.error,
+                "created_at": _now_iso(row.created_at),
+                "updated_at": _now_iso(row.updated_at),
+            }
+    if not job or (job.get("status") == "completed" and not await _visible_document(job["document_id"], user)):
         raise HTTPException(status_code=404, detail="Knowledge ingestion job not found")
     return {"data": job}
 
 
 @router.get("/documents/{document_id}")
 async def get_document(document_id: str, user: dict = Depends(get_current_user)):
-    tenant_id = current_tenant_id(user)
-    ingested = _ingested_document_for_tenant(document_id, tenant_id)
-    if ingested:
-        return {"data": ingested}
-    persisted = await _get_persisted_document(document_id, tenant_id)
-    if persisted:
-        return {"data": persisted}
-    document = next((item for item in _static_knowledge_documents() if item["id"] == document_id), None)
+    document = await _visible_document(document_id, user)
+    if not document:
+        document = next((item for item in _static_knowledge_documents() if item["id"] == document_id), None)
     if not document:
         raise HTTPException(status_code=404, detail="Knowledge document not found")
     return {"data": document}
@@ -1106,18 +1133,8 @@ async def get_document(document_id: str, user: dict = Depends(get_current_user))
 
 @router.get("/documents/{document_id}/markdown")
 async def get_document_markdown(document_id: str, user: dict = Depends(get_current_user)):
-    tenant_id = current_tenant_id(user)
-    ingested = _ingested_document_for_tenant(document_id, tenant_id)
+    ingested = await _visible_document(document_id, user)
     if not ingested:
-        persisted = await _get_persisted_document(document_id, tenant_id)
-        if persisted:
-            return {
-                "data": {
-                    "document_id": document_id,
-                    "markdown_content": persisted["markdown_content"],
-                    "source_file_name": persisted["source_file_name"],
-                }
-            }
         raise HTTPException(status_code=404, detail="Markdown document not found")
     return {
         "data": {
@@ -1130,14 +1147,8 @@ async def get_document_markdown(document_id: str, user: dict = Depends(get_curre
 
 @router.get("/documents/{document_id}/ocr")
 async def get_document_ocr(document_id: str, user: dict = Depends(get_current_user)):
-    tenant_id = current_tenant_id(user)
-    ingested = _ingested_document_for_tenant(document_id, tenant_id)
-    if not ingested:
-        persisted = await _get_persisted_document(document_id, tenant_id)
-        if persisted and persisted.get("ocr_result"):
-            return {"data": {"document_id": document_id, **persisted["ocr_result"]}}
-        raise HTTPException(status_code=404, detail="OCR result not found")
-    ocr_result = ingested.get("ocr_result")
+    document = await _visible_document(document_id, user)
+    ocr_result = (document or {}).get("ocr_result")
     if not ocr_result:
         raise HTTPException(status_code=404, detail="OCR result not found")
     return {"data": {"document_id": document_id, **ocr_result}}
@@ -1145,55 +1156,37 @@ async def get_document_ocr(document_id: str, user: dict = Depends(get_current_us
 
 @router.put("/documents/{document_id}/ocr/corrections")
 async def save_document_ocr_corrections(document_id: str, body: OcrCorrectionBody, user: dict = Depends(get_current_user)):
-    tenant_id = current_tenant_id(user)
-    document = update_ocr_corrections(document_id, body.blocks, tenant_id=tenant_id)
+    document = await _visible_document(document_id, user, include_source=True)
     if not document:
         raise HTTPException(status_code=404, detail="OCR document not found")
-    await _persist_document_and_chunks(document, tenant_id)
-    return {"data": {"document_id": document_id, **(document.get("ocr_result") or {})}, "ok": True}
+    return await _replace_ocr(document, corrected_ocr_result(document, body.blocks), user)
 
 
 @router.post("/documents/{document_id}/ocr/enhance")
 async def enhance_document_ocr(document_id: str, user: dict = Depends(get_current_user)):
-    await load_persisted_ai_settings(strict=True)
     tenant_id = current_tenant_id(user)
-    document = _ingested_document_for_tenant(document_id, tenant_id)
+    # The only path accepted here comes from a tenant-authorized document.
+    document = await _visible_document(document_id, user, include_source=True)
     if not document:
         raise HTTPException(status_code=404, detail="OCR document not found")
     source_path = document.get("source_path")
-    if not source_path or not Path(source_path).exists():
+    if not source_path:
         raise HTTPException(status_code=404, detail="Original source file is not available for OCR enhancement")
+    await load_persisted_ai_settings(strict=True)
     try:
-        content = Path(source_path).read_bytes()
-        ocr_result = ocr_extract(document["source_file_name"], content, force_vision=True)
-    except Exception as exc:  # noqa: BLE001
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    document["ocr_result"] = ocr_result
-    document["markdown_content"] = ocr_result["markdown_content"]
-    for chunk_id in [
-        chunk_id
-        for chunk_id, chunk in INGESTED_CHUNKS.items()
-        if chunk["document_id"] == document_id and _record_belongs_to_tenant(chunk, tenant_id)
-    ]:
-        INGESTED_CHUNKS.pop(chunk_id, None)
-    for chunk in markdown_to_chunks(
-        document["markdown_content"],
-        document_id,
-        document["permission_scope"],
-        tenant_id=tenant_id,
-    ):
-        INGESTED_CHUNKS[chunk["chunk_id"]] = chunk
-    await _persist_document_and_chunks(document, tenant_id)
-    return {"data": {"document_id": document_id, **ocr_result}, "ok": True}
+        content = await asyncio.to_thread(asset_storage.read_knowledge, tenant_id, source_path)
+        result = await asyncio.to_thread(ocr_extract, document["source_file_name"], content, force_vision=True)
+    except asset_storage.AssetError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from None
+    except Exception:
+        raise HTTPException(400, "OCR enhancement failed") from None
+    return await _replace_ocr(document, result, user)
 
 
 @router.get("/documents/{document_id}/chunks")
 async def list_document_chunks(document_id: str, user: dict = Depends(get_current_user)):
     tenant_id = current_tenant_id(user)
-    if _ingested_document_for_tenant(document_id, tenant_id):
-        chunks = _ingested_chunks_for_tenant(document_id, tenant_id)
-        return {"data": chunks}
-    persisted = await _list_persisted_chunks(document_id, tenant_id)
+    persisted = await _list_persisted_chunks(document_id, tenant_id, user=user)
     if persisted:
         return {"data": persisted}
     if not any(item["id"] == document_id for item in _static_knowledge_documents()):
@@ -1294,9 +1287,12 @@ async def get_related_knowledge(object_type: str | None = None, object_id: str |
                 }
                 link_map = await _load_document_links(session, document_ids, tenant_id)
                 for document in documents:
+                    payload = _db_document_payload(document, link_map.get(document.document_id, []))
+                    if not document_visible(payload, tenant_id, user):
+                        continue
                     first_chunk = first_chunks.get(document.document_id)
                     persisted.append({
-                        **_db_document_payload(document, link_map.get(document.document_id, [])),
+                        **payload,
                         "source_name": document.source_file_name,
                         "source_type": document.source_type,
                         "source_ref": first_chunk.source_location if first_chunk else document.source_file_name,
@@ -1320,6 +1316,7 @@ async def search_knowledge(body: KnowledgeSearchBody, user: dict = Depends(get_c
         object_type=body.object_type,
         object_id=body.object_id,
         tenant_id=tenant_id,
+        user=user,
     )
 
     return {

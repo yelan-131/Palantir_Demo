@@ -1,13 +1,25 @@
-from typing import List
+from typing import List, Literal
 
+from pydantic import Field
 from pydantic_settings import BaseSettings
+
+from app.core.postgres_client import postgres_url
 
 
 class Settings(BaseSettings):
     APP_NAME: str = "ManuFoundry"
-    APP_VERSION: str = "0.3.28"
+    APP_VERSION: str = "0.3.29"
     APP_MODE: str = "demo"
     DEBUG: bool = True
+    AUDIT_OPERATIONS_TIMEZONE: str = ""
+    AUDIT_OPERATIONS_DIR: str = ""  # optional local policy / request / receipt exchange only
+    DATABASE_SLOW_MS: int = Field(default=1000, ge=1, le=3600000)
+    DATABASE_DR_MEMBER: str = Field(default="", max_length=63, pattern=r"^([a-z][a-z0-9-]{0,62})?$")
+    DATABASE_EXPECTED_STANDBYS: int = Field(default=0, ge=0, le=16)
+    DATABASE_REPLAY_LIMIT_MIB: int = Field(default=64, ge=1, le=1048576)
+    DATABASE_MONITOR_DIR: str = ""  # private local numeric history, isolated from the business database
+    DATABASE_DISK_DIR: str = ""  # optional read-only PGDATA volume measurements
+    DATABASE_BACKUP_DIR: str = ""  # control exchange only, never a backup destination
     SQL_ECHO: bool = False  # opt-in SQL tracing, independent of web debug mode
 
     POSTGRES_HOST: str = "127.0.0.1"
@@ -16,7 +28,13 @@ class Settings(BaseSettings):
     POSTGRES_PASSWORD: str = "manufoundry123"
     POSTGRES_DB: str = "manufoundry"
     DATABASE_BACKEND: str = "auto"  # auto | postgresql | sqlite
+    DATABASE_SCHEMA_MODE: Literal["public", "domains"] = "public"
+    FORM_DDL_ENABLED: bool | Literal["auto"] = "auto"
     SQLITE_DB_PATH: str = ""
+    WORKFLOW_CONFIG_READ: Literal["legacy", "compare", "jsonb"] = "legacy"
+    FORM_CONFIG_READ: Literal["legacy", "compare", "jsonb"] = "legacy"
+    PAGE_CONFIG_READ: Literal["legacy", "compare", "jsonb"] = "legacy"
+    WORKFLOW_SOURCE_LOOKUP: Literal["legacy", "compare", "compatible"] = "compare"
 
     NEO4J_URI: str = "bolt://localhost:7687"
     NEO4J_USER: str = "neo4j"
@@ -54,6 +72,13 @@ class Settings(BaseSettings):
     AI_TIMEOUT_SECONDS: int = 30
     FORM_FILE_STORAGE_DIR: str = "/data/form_files"
     KNOWLEDGE_STORAGE_DIR: str = "storage/knowledge_assets"
+    ASSET_STORAGE_MODE: Literal["local", "mirror", "s3"] = "local"
+    ASSET_S3_ENDPOINT: str = ""
+    ASSET_S3_BUCKET: str = ""
+    ASSET_S3_REGION: str = "us-east-1"
+    ASSET_S3_PREFIX: str = "manufoundry"
+    ASSET_S3_ACCESS_KEY: str = Field(default="", repr=False, exclude=True)
+    ASSET_S3_SECRET_KEY: str = Field(default="", repr=False, exclude=True)
 
     # Identity access center
     PASSWORD_MIN_LENGTH: int = 10
@@ -94,6 +119,12 @@ class Settings(BaseSettings):
         mode = self.APP_MODE.lower()
         if mode not in {"demo", "production"}:
             raise ValueError("APP_MODE must be either 'demo' or 'production'")
+        if self.ASSET_STORAGE_MODE != "local":
+            from app.services.asset_remote import RemoteError, validate_settings
+            try:
+                validate_settings(self)
+            except RemoteError as exc:
+                raise ValueError(str(exc)) from None
         if not self.IS_PRODUCTION:
             return
         if self.DEMO_AUTH_OPTIONAL:
@@ -113,17 +144,11 @@ class Settings(BaseSettings):
 
     @property
     def DATABASE_URL(self) -> str:
-        return (
-            f"postgresql+asyncpg://{self.POSTGRES_USER}:{self.POSTGRES_PASSWORD}"
-            f"@{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"
-        )
+        return postgres_url(self, sync=False)
 
     @property
     def DATABASE_URL_SYNC(self) -> str:
-        return (
-            f"postgresql+psycopg2://{self.POSTGRES_USER}:{self.POSTGRES_PASSWORD}"
-            f"@{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"
-        )
+        return postgres_url(self, sync=True)
 
     class Config:
         env_file = ".env"

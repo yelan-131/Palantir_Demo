@@ -73,6 +73,7 @@ const SETTINGS_KEYWORDS: Record<string, string[]> = {
   '/data-center/reference': ['字典', '基础档案'],
   '/studio/applications': ['菜单', '页面设计', '表单设计'],
   '/admin/audit': ['日志'],
+  '/admin/database-operations': ['归档', '保留策略', '容量', '冷热数据', '运维中心', '数据库健康', '慢查询', '连接池', '锁等待', '索引', '备份', '恢复', '趋势', '告警', '容灾', '异地', 'SQL', '性能诊断', '索引优化', '主从复制', '故障切换', '容量预测', '企业微信', '钉钉'],
   '/admin/ai': ['模型'],
   '/account-center': ['密码', '个人信息'],
 };

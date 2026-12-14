@@ -1,8 +1,8 @@
 # 知识库架构
 
-更新日期：2026-11-17（对应代码版本 0.3.22 草稿）
+更新于 2026-12-13
 
-本文描述知识库当前的实现：文档与分块的存储、上传解析与 OCR、检索、本体抽取与发布、知识卡片、知识问答会话以及权限边界。
+知识库用关系数据库保存正文、分块、权限和原件引用，由文件存储服务管理原件。检索和问答读取已授权的正文与分块，只有重新识别时才需要读回原件。
 Neo4j 图谱本身见[图谱集成](graph.md)，界面操作步骤见[知识库使用流程](../../guides/knowledge/knowledge-workflow.md)，完整接口清单见 [API 参考](../../development/api-reference.md)中的 `knowledge` 一节。
 
 ## 1. 组成与入口
@@ -11,7 +11,8 @@ Neo4j 图谱本身见[图谱集成](graph.md)，界面操作步骤见[知识库�
 | --- | --- | --- |
 | 前端页面 | `frontend/src/pages/SystemAdmin/KnowledgeCenter.tsx`（导出为 `KnowledgeCenter`） | 路由 `/data-center/knowledge` 与 `/admin/knowledge` 渲染同一个组件；导航中两个入口都标记为仅管理员可见 |
 | 文档图谱面板 | `frontend/src/pages/SystemAdmin/KnowledgeGraphCenter.tsx`（`KnowledgeGraphCenterV2`） | 嵌入知识库页面的“图谱”视图，展示已发布的抽取结果 |
-| 路由 | `backend/app/api/knowledge.py`，挂载在 `/api/v1/knowledge` | 只依赖 `get_current_user`，即任何登录用户都可以调用 |
+| 路由 | `backend/app/api/knowledge.py`，挂载在 `/api/v1/knowledge` | 登录后按租户和文档可见性校验，详见第 10 节 |
+| 原件存储 | `backend/app/services/asset_storage.py` | 保存原件、限制读取路径、校验本地和远程副本 |
 | 解析与分块 | `backend/app/services/ai/knowledge_ingestion.py` | 文件转 Markdown、按标题分块、进程内检索 |
 | OCR | `backend/app/services/ai/ocr_service.py` | RapidOCR 识别与可选的视觉模型增强 |
 | 检索 | `backend/app/services/knowledge_retrieval.py` | 路由与 AI 工具共用的检索和文档上下文读取 |
@@ -22,7 +23,7 @@ Neo4j 图谱本身见[图谱集成](graph.md)，界面操作步骤见[知识库�
 
 ### 2.1 数据库表
 
-知识库使用 5 张关系表，全部带 `tenant_id`，字段详见[数据模型](../data-model.md)：
+知识库使用 5 张带 `tenant_id` 的关系表。PostgreSQL 启用[分域部署](../../design/database/schema-migration.md)后，这些表位于 `knowledge` schema。字段详见[数据模型](../data-model.md)。
 
 | 表 | 内容 |
 | --- | --- |
@@ -36,19 +37,27 @@ Neo4j 图谱本身见[图谱集成](graph.md)，界面操作步骤见[知识库�
 
 ### 2.2 进程内状态与数据库的关系
 
-上传和抽取的结果先写入进程内字典，再尽力写入数据库：
+上传和直接抽取共用 `persist_ingestion_result`，在同一个数据库事务内保存文档、原件引用、分块和解析任务。写入失败会让请求报错，SQLite 也遵守这一规则。已入库文档和分块不再写入进程内字典，服务重启或切换进程后仍可按权限检索和修正 OCR。
 
-- `knowledge_ingestion.py` 中的 `ASSETS`、`DOCUMENTS`、`CHUNKS`、`JOBS`。
-- `ontology_extraction.py` 中的 `EXTRACTION_JOBS`。
+独立调用 Python 函数 `ingest_asset` 时，默认的 `cache=True` 会将结果留在当前进程的 `ASSETS`、`DOCUMENTS`、`CHUNKS` 和 `JOBS` 中。HTTP 上传显式使用 `cache=False`。各进程之间不共享内存数据。
 
-数据库写入失败只记录警告，不会让请求失败。读取时一般先查进程内字典，再查数据库。由此带来两点限制：
-
-- 后端重启后进程内字典清空，只剩数据库中的数据。保存 OCR 修正（`PUT /documents/{id}/ocr/corrections`）和视觉增强（`POST /documents/{id}/ocr/enhance`）只处理进程内的文档，重启后对旧文档调用会返回 404。
-- 多个后端进程之间不共享这些字典。
+本体抽取任务使用独立的 `EXTRACTION_JOBS` 缓存和数据库事务，访问任务时仍要校验关联文档的可见性。
 
 ### 2.3 原始文件
 
-上传的原始文件写入 `KNOWLEDGE_STORAGE_DIR`（默认 `storage/knowledge_assets`，相对于后端进程的工作目录）。文件名会去掉非 ASCII 字符并追加 12 位随机后缀。开发环境下后端源码目录挂载到容器的 `/app`，文件落在宿主机的 `backend/storage/knowledge_assets`；`docker-compose.prod.yml` 和 `docker-compose.release.yml` 没有为这个目录挂载卷，容器重建后原始文件会丢失。
+`KNOWLEDGE_STORAGE_DIR` 默认为后端工作目录下的 `storage/knowledge_assets`。服务端将新文件写入该目录下的 `tenants/<租户 ID>/<32 位随机十六进制标识>`。原始文件名用于展示与识别类型。数据库的 `knowledge_documents.source_path` 保存内部绝对路径，上传、抽取和文档查询响应均不返回该路径。
+
+新文件旁的 `.mf.json` 校验记录包含对象键、字节数、SHA-256 和远程副本核验状态。新格式原件缺少校验记录时拒绝读取。`ASSET_STORAGE_MODE` 决定读写方式。
+
+| 模式 | 新原件写入 | OCR 增强读取 |
+| --- | --- | --- |
+| `local`（默认） | 本地文件和校验记录 | 本地 |
+| `mirror` | 保留本地文件，上传远程副本并读回核验 | 本地 |
+| `s3` | 同 `mirror` | 已核验远程副本的原件从远程读取，其余仍读本地。远程读取失败直接报错 |
+
+切换模式不会自动迁移历史文件。服务端兼容存储根目录下符合旧命名规则的文件，以及租户 1 在演示目录 `ASSET_DIR` 下的原件。旧文件的租户归属取自已鉴权的文档记录。多个租户引用同一路径时，服务端拒绝用该引用修正或增强 OCR。读取原件时还会拒绝跨租户目录、越界路径和符号链接。
+
+开发环境默认挂载后端源码，原件在宿主机的 `backend/storage/knowledge_assets`。生产和发布版 Compose 将 `knowledge_assets` 卷挂载到 `/app/storage/knowledge_assets`，并设置 `nocopy: true`。**升级旧版前，先按[原件迁移与回退](../../design/database/storage.md)导出、核验原件，再重建后端容器。** 新卷不会复制旧容器中的文件。备份和恢复应包含原件与校验记录，并保持容器内绝对路径一致。
 
 ### 2.4 代码内置的演示目录
 
@@ -58,19 +67,19 @@ Neo4j 图谱本身见[图谱集成](graph.md)，界面操作步骤见[知识库�
 | --- | --- | --- |
 | 知识空间（个人、质量团队、质量部门、企业 4 个） | `api/knowledge.py` 的 `KNOWLEDGE_SPACES` | `GET /spaces` 始终返回，仅用于展示 |
 | 知识来源分类（4 个） | `knowledge_retrieval.py` 的 `KNOWLEDGE_SOURCES` | `GET /sources` 始终返回 |
-| 知识目录 | `api/knowledge.py` 的 `KNOWLEDGE_DIRECTORIES` | 增删改只修改进程内列表，重启即丢失；列表接口不按租户过滤；前端没有调用 |
+| 知识目录 | `api/knowledge.py` 的 `KNOWLEDGE_DIRECTORIES` | 新建、重命名和移动只修改进程内列表，重启后重置。目录树中的上传文档计数按可见性计算 |
 | 静态文档 5 篇、分块 7 个、知识卡片 2 张 | `KNOWLEDGE_DOCUMENTS`、`KNOWLEDGE_CHUNKS`、`KNOWLEDGE_CARDS` | 只有设置环境变量 `PALANTIR_ENABLE_STATIC_KNOWLEDGE_RUNTIME` 为 `1`、`true`、`yes` 或 `on` 时才参与文档列表、检索和卡片接口；默认关闭 |
 
 ## 3. 上传与解析
 
-`POST /knowledge/assets/upload` 接收一个文件，参数 `permission_scope`（默认 `enterprise`）和 `owner_user_id`（默认 `demo-user`，前端传 `knowledge-admin`）由客户端提供。处理过程如下：
+`POST /knowledge/assets/upload` 接收一个文件。查询参数 `permission_scope` 默认为 `enterprise`，`owner_user_id` 默认为 `demo-user`。选择 `private` 时，服务端以当前登录用户为所有者，忽略客户端指定的所有者。
 
 1. 读取持久化的 AI 设置（`strict=True`，凭据存储异常时直接报错）。
-2. 保存原始文件，按扩展名识别类型并转为 Markdown。
-3. 按标题切分为分块，写入进程内字典，再写入 `knowledge_documents`、`knowledge_chunks`、`knowledge_ingestion_jobs`。
-4. 生成“本体抽取准备”建议（文档画像、可用能力、建议动作），随响应返回。
+2. 在工作线程中检查文件类型、解析为 Markdown、按标题分块，然后保存原件。
+3. 在同一事务中保存文档、分块和解析任务。
+4. 对已入库的文档生成“本体抽取准备”建议，返回任务结果和建议。
 
-解析在请求内同步完成，任务状态只有 `completed` 或 `failed`。失败时响应的 `ok` 为 `false`，错误写在任务的 `error` 中。
+请求会等待解析结束。文件类型不支持或解析失败时返回 `ok=false`，任务标为 `failed`，`error` 给出简要原因。原件存储或入库失败则返回 HTTP 错误。数据库提交异常时服务为原件写入待核对标记。原件、校验记录和远程副本保持原位。盘点以数据库引用为准，已成功提交的文档仍可读取。
 
 | 扩展名 | 类型 | 转换方式 |
 | --- | --- | --- |
@@ -92,22 +101,23 @@ Neo4j 图谱本身见[图谱集成](graph.md)，界面操作步骤见[知识库�
 3. 按页生成 Markdown，每段前写一行置信度说明，低置信度段带 `low-confidence` 标记。
 4. 平均置信度低于 0.72，或低置信度块超过 20%，或没有识别出任何文字时，尝试视觉增强：通过 Harness 运行时调用 AI 设置中“文档”用途的视觉模型，把页面图片转写为 Markdown。AI 被关闭、视觉模型为 `disabled` 或没有 API Key 时跳过；图片总量超过 15 MB 时报错。增强结果替换 Markdown 正文，错误写入 `vision_error`。
 
-相关接口：
+| 接口 | 原件依赖与行为 |
+| --- | --- |
+| `GET /documents/{id}/ocr` | 读取已保存的 OCR 结果，无须原件 |
+| `PUT /documents/{id}/ocr/corrections` | 按块 ID 合并人工修正，无须重读原件。非空的 `blocks` 决定保存的块及顺序，调用方应提交完整列表 |
+| `POST /documents/{id}/ocr/enhance` | 从当前租户已鉴权的文档记录取得原件引用，调用 `read_knowledge` 读回图片或 PDF，重新识别并尝试视觉增强。客户端无法指定读取路径 |
 
-- `GET /documents/{id}/ocr`：返回 OCR 结果，进程内和数据库中的文档都可读取。
-- `PUT /documents/{id}/ocr/corrections`：按块 ID 合并人工修正，重新生成 Markdown 与分块并写回数据库。
-- `POST /documents/{id}/ocr/enhance`：对原始文件强制执行一次视觉增强，要求原始文件仍在磁盘上。
+修正和增强均支持重启后的持久化文档。写回时重新核对文档归属、权限与原件引用，在同一事务内更新 OCR 结果、Markdown 并替换该租户该文档的分块。重新识别会覆盖先前的识别结果，包括人工修正。无权访问或找不到原件时返回 404，原件校验失败返回 409，存储服务不可用返回 503。
 
 前端 `KnowledgeCenter.tsx` 中有 OCR 修正面板的代码，但页面的视图切换只有“阅读、源码、关联、图谱”四项，没有进入 OCR 面板的入口，所以目前只能通过接口查看和修正 OCR 结果。
 
 ## 5. 检索
 
-`knowledge_retrieval._search_knowledge_payload_async` 合并三路结果，按 `chunk_id` 去重后截取前 N 条（N 限制在 1 到 10）：
+`knowledge_retrieval._search_knowledge_payload_async` 合并数据库与可选静态演示结果，按 `chunk_id` 去重后截取前 N 条（N 限制在 1 到 10）。独立 Python 调用产生的内存分块不参与接口检索。
 
 | 来源 | 范围 | 打分 |
 | --- | --- | --- |
 | 数据库分块 | 当前租户的 `knowledge_chunks` 关联 `knowledge_documents` | 查询与分块的哈希向量余弦值，加上 2 倍的词面得分 |
-| 进程内分块 | 本进程中当前租户上传的分块 | 同上 |
 | 静态演示分块 | 仅在开启 `PALANTIR_ENABLE_STATIC_KNOWLEDGE_RUNTIME` 时 | scikit-learn `TfidfVectorizer`（字符级 2 到 4 元）加余弦相似度 |
 
 需要注意的打分细节：
@@ -119,14 +129,14 @@ Neo4j 图谱本身见[图谱集成](graph.md)，界面操作步骤见[知识库�
 过滤条件：
 
 - `document_id`：限定在一篇文档内。
-- `object_type`、`object_id`：数据库分块先用 `knowledge_object_links` 筛出文档（`object_id` 对对象 ID 和名称做不区分大小写的模糊匹配）；进程内分块在带对象条件时整体跳过；静态分块按文档的 `linked_objects` 匹配。
-- `permission_scope` 只存储，检索时不做过滤。
+- `object_type`、`object_id`：数据库分块先用 `knowledge_object_links` 筛出文档（`object_id` 对对象 ID 和名称做不区分大小写的模糊匹配）。静态分块按文档的 `linked_objects` 匹配。
+- 按所属文档的权限过滤分块。私有文档仅对同租户所有者或管理员可见，缺少用户身份时排除私有文档。
 
 对外入口：
 
 - `POST /knowledge/search`：返回 `results` 和一段固定的提示文字（有结果时提示复核来源，无结果时提示先上传文档），不调用模型。
 - `GET /knowledge/related`：按对象类型和对象 ID 返回关联文档及其第一个分块，数据库结果固定得分 0.9，静态结果固定 0.88 或 0.72。
-- AI 工具 `knowledge.search`（`services/ai/tool_handlers.py`）：调用同一个检索函数，再按 AI 设置中 `ragPolicy` 的 `similarityThreshold`（默认 0.15）过滤，按 `maxEvidenceChars`（默认 1200）截断正文；指定文档却没有命中时，退回到读取该文档的全部分块。
+- AI 工具 `knowledge.search`（`services/ai/tool_handlers.py`）调用同一个检索函数，指定文档却没有命中时尝试读取其可见分块。工具使用当前登录用户身份核对私有文档权限。它按 `ragPolicy.similarityThreshold`（默认 0.15）过滤得分，按 `maxEvidenceChars`（默认 1200）截断正文。
 
 ## 6. 本体抽取、审核与发布
 
@@ -136,10 +146,10 @@ Neo4j 图谱本身见[图谱集成](graph.md)，界面操作步骤见[知识库�
 
 ### 6.2 抽取任务
 
-两个入口最终都调用规则抽取函数 `deterministic_extract`，不调用任何模型：
+两个入口都使用 `deterministic_extract` 做规则抽取。文件解析阶段仍可能触发 OCR 视觉模型。
 
-- `POST /documents/{id}/extraction-jobs`：对已有文档抽取，前端“开始本体抽取”按钮使用这个接口。
-- `POST /extraction-jobs`：上传文件后立即抽取。实际只接受 Markdown 或文本、PDF 和 Excel，Word 和图片会被拒绝。
+- `POST /documents/{id}/extraction-jobs` 从已授权文档的 Markdown 抽取，不重复上传或保存原件。前端“开始本体抽取”按钮使用这个接口。
+- `POST /extraction-jobs` 上传文件后立即抽取，共用第 2 节的原件存储和文档入库流程。`permission_scope` 与 `owner_user_id` 通过表单字段传入，私有文档同样归当前登录用户。支持 Markdown 或文本、PDF 和 Excel，Word 和图片会被拒绝。
 
 请求中的 `prompt_name`、`model_name`（默认 `rules-ontology-extractor`）只作为记录保存。规则如下：
 
@@ -202,7 +212,7 @@ Neo4j 图谱本身见[图谱集成](graph.md)，界面操作步骤见[知识库�
 
 1. 加载 AI 设置，用 `decide_ai_permission` 校验当前用户是否允许使用问答模式，不允许时返回 403。
 2. 读取会话最近 12 条消息作为上下文。
-3. 用意图路由判断是否需要检索。属于知识、业务查询或页面帮助的问题，在 `ragPolicy.enabled` 为真时按 `ragPolicy.topK`（默认 5，最大 20）检索当前文档；问题含“文档、内容、总结”等词或没有检索结果时，补充该文档的全部分块。
+3. 用意图路由判断是否需要检索。属于知识、业务查询或页面帮助的问题，在 `ragPolicy.enabled` 为真时按 `ragPolicy.topK`（默认 5，最大 20）检索当前文档。问题含“文档、内容、总结”等词或没有检索结果时，尝试补充该文档的全部分块。两次读取都带上当前用户身份，并按文档权限过滤。
 4. `memoryPolicy.enabled` 为真时召回相关记忆。
 5. 调用 Harness 运行时（`harness_runtime.run`，上下文 `surface` 为 `knowledge`）生成回答，模型由 AI 设置决定。旧文档中的本地 `knowledge-agent-v1` 模板回答已不再使用。
 6. 在一个事务中写入用户消息、助手消息（带证据）、`ai_agent_runs`（模式 `qa`、风险 `low`）、一条 `knowledge.search` 的 `ai_tool_calls` 记录，以及一条状态为 `candidate` 的记忆。
@@ -219,11 +229,19 @@ AI 运行时的整体说明见 [AI 能力说明](../ai/README.md)。
 
 ## 10. 权限与租户隔离
 
-- 后端所有知识接口只要求登录，没有管理员或角色校验。前端只对管理员显示知识库入口。
-- 文档、分块、解析任务、抽取任务、对象关联、会话、消息都按当前租户过滤；会话还按用户隔离。
-- 文档上的 `permission_scope` 和 `owner_user_id` 只存储和展示，列表和检索都不据此过滤；`owner_user_id` 由客户端参数决定。
-- 知识目录接口不按租户过滤。
-- `/graph/assets/*` 从所有租户已发布的抽取任务中汇总数据，不按租户过滤，见[图谱集成](graph.md#7-权限与租户)。
+前端只对管理员显示知识库入口。后端 `/api/v1/knowledge` 路由要求登录，文档访问由 `knowledge_ingestion.document_visible` 判断。
+
+| 文档范围 | 可访问者 | 所有者来源 |
+| --- | --- | --- |
+| `private` | 同租户的所有者或管理员 | 新上传使用登录身份。数字所有者 ID 匹配 `uid`，历史非数字标识匹配 `sub` 或 `username` |
+| 其他范围，包括 `enterprise`、团队和部门 | 当前租户内的登录用户 | 可由客户端提供，仅作元数据使用 |
+
+文档列表、详情、正文、分块、OCR、检索、关联文档、问答取证和抽取入口共用上述可见性规则。查询已完成的解析任务，以及查看、审核、导出或发布抽取任务时，还要校验关联文档。会话与消息按租户和用户隔离。
+
+### 10.1 目录和图谱的权限边界
+
+- 知识目录名称和层级保存在进程内，目录列表未按租户隔离。目录树统计上传文档时只计当前用户可见的文档。
+- **发布前需确认抽取内容可共享。** `/graph/assets/*` 汇总所有租户已发布的抽取结果，未继承原文档的租户和私有权限，详见[图谱集成](graph.md#7-权限与租户)。
 
 ## 11. 边界与未实现
 
@@ -234,5 +252,5 @@ AI 运行时的整体说明见 [AI 能力说明](../ai/README.md)。
 - 持久化的知识卡片（未实现）：卡片目前只有两张静态示例，没有从文档编写、审核卡片的能力。
 - 对象绑定与主数据匹配（未实现）：没有按名称、编码、别名把抽取实体匹配到 ERP、MES、QMS 主数据的能力，也没有低置信度候选的人工确认队列和别名字典。
 - 基于模型的抽取（未实现）：`parse_llm_extraction_json` 已定义解析与校验格式，但抽取流程尚未调用模型。
-- 知识权限（未实现）：没有按 `permission_scope` 或所有者过滤文档与检索结果。
-- 长任务（未实现）：解析和 OCR 都在请求内同步执行，没有后台队列。
+- 团队和部门权限仍缺少成员关系校验，已发布图谱资产也尚未继承文档权限。
+- 长任务尚无后台队列。保存原件、上传解析和 OCR 增强由工作线程执行，HTTP 请求仍要等待处理结束。

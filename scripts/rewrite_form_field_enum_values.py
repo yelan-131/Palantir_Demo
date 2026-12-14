@@ -14,10 +14,12 @@ if str(BACKEND) not in sys.path:
 import psycopg2
 
 from app.config import settings
+from app.core.database_domains import fixed_table_sql
 
 
 def main() -> None:
     changed = 0
+    table = fixed_table_sql("form_fields")
     with psycopg2.connect(
         host=settings.POSTGRES_HOST,
         port=settings.POSTGRES_PORT,
@@ -27,9 +29,9 @@ def main() -> None:
     ) as conn:
         with conn.cursor() as cur:
             cur.execute(
-                """
+                f"""
                 SELECT id, enum_values
-                FROM form_fields
+                FROM {table}
                 WHERE enum_values IS NOT NULL
                 ORDER BY id
                 """
@@ -40,7 +42,7 @@ def main() -> None:
                     continue
                 next_text = json.dumps(enum_values, ensure_ascii=False, separators=(",", ":"))
                 cur.execute(
-                    "UPDATE form_fields SET enum_values = %s::json WHERE id = %s",
+                    f"UPDATE {table} SET enum_values = %s::json WHERE id = %s",
                     (next_text, field_id),
                 )
                 changed += cur.rowcount

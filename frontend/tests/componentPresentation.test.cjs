@@ -1,6 +1,27 @@
 const {test}=require('node:test');const assert=require('node:assert/strict');const fs=require('node:fs');const path=require('node:path');const vm=require('node:vm');const ts=require('typescript');
 const context={exports:{}};vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname,'../src/pages/ComponentPages/presentation.ts'),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,context);
 const {resolvePresentation}=context.exports;
+test('dashboard reading defaults stay local to dashboard widgets',()=>{
+ const metric=resolvePresentation({}, {type:'metric'},true);
+ assert.equal(metric.container.padding,0);
+ assert.equal(metric.container.shadow,'none');
+ assert.equal(metric.header.divider,false);
+ const original=resolvePresentation({}, {type:'metric'});
+ assert.equal(original.container.padding,16);
+ assert.equal(original.container.shadow,'soft');
+ assert.equal(original.header.divider,true);
+ for (const type of ['workspace','record-list']) {
+  assert.deepEqual(resolvePresentation({}, {type},true),resolvePresentation({}, {type}));
+ }
+});
+test('saved page and widget choices take priority over dashboard reading defaults',()=>{
+ const page={style:{componentDefaults:{container:{shadow:'soft',padding:24},header:{divider:true}}}};
+ const result=resolvePresentation(page,{type:'metric',presentation:{container:{padding:12}}},true);
+ assert.equal(result.container.padding,12);
+ assert.equal(result.container.shadow,'soft');
+ assert.equal(result.header.divider,true);
+ assert.equal(resolvePresentation({}, {type:'metric',appearance:{headingStyle:'bar'}}, true).header.divider,true);
+});
 test('old serialized appearance retains title visibility, radius, border and density',()=>{
  const r=resolvePresentation({style:{cardRadius:8,cardBorder:'strong',tableDensity:'compact'}},{appearance:{showTitle:false,showSubtitle:false,radius:0,headingStyle:'bar'}});
  assert.equal(r.container.radius,0);assert.equal(r.container.border,'strong');assert.equal(r.header.titleVisible,false);assert.equal(r.header.descriptionVisible,false);assert.equal(r.header.actionsVisible,true);assert.equal(r.content.density,'compact');

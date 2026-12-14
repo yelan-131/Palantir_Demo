@@ -8,8 +8,11 @@ from sqlalchemy import select
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 from app.core.db import db_session
+from app.services.asset_storage import source_identity
 from app.models.relational import KnowledgeChunk, KnowledgeDocument, KnowledgeObjectLink
-from app.services.ai.knowledge_ingestion import CHUNKS as INGESTED_CHUNKS, DOCUMENTS as INGESTED_DOCUMENTS, search_ingested_knowledge, cosine_score, lexical_score
+from app.services.ai.knowledge_ingestion import (
+    cosine_score, document_visible, lexical_score,
+)
 from app.services.ai.providers import _stable_embedding
 from app.services.ai.tenant_context import require_tenant_id
 
@@ -203,28 +206,6 @@ def _canonical_document_id(document_id: str | None) -> str | None:
     return document_id
 
 
-def _record_belongs_to_tenant(record: dict[str, Any], tenant_id: int) -> bool:
-    try:
-        return require_tenant_id(record) == tenant_id
-    except ValueError:
-        return False
-
-
-def _ingested_document_for_tenant(document_id: str, tenant_id: int) -> dict[str, Any] | None:
-    document = INGESTED_DOCUMENTS.get(document_id)
-    if not document or not _record_belongs_to_tenant(document, tenant_id):
-        return None
-    return document
-
-
-def _ingested_chunks_for_tenant(document_id: str, tenant_id: int) -> list[dict[str, Any]]:
-    return [
-        chunk
-        for chunk in INGESTED_CHUNKS.values()
-        if chunk["document_id"] == document_id and _record_belongs_to_tenant(chunk, tenant_id)
-    ]
-
-
 def _source_by_id(source_id: str) -> dict[str, Any]:
     return next(item for item in KNOWLEDGE_SOURCES if item["id"] == source_id)
 
@@ -294,7 +275,6 @@ def _db_document_payload(row: KnowledgeDocument, linked_objects: list[dict[str, 
         "ocr_result": row.ocr_result,
         "permission_scope": row.permission_scope,
         "owner_user_id": row.owner_user_id,
-        "source_path": row.source_path,
         "linked_objects": linked_objects or [],
     }
 
@@ -353,7 +333,9 @@ async def _load_document_links(session, document_ids: list[str], tenant_id: int 
     return grouped
 
 
-async def _get_persisted_document(document_id: str, tenant_id: int | None = None) -> dict[str, Any] | None:
+async def _get_persisted_document(
+    document_id: str, tenant_id: int | None = None, *, user: dict | None = None, include_source: bool = False,
+) -> dict[str, Any] | None:
     tenant_id = require_tenant_id({"tenant_id": tenant_id})
     try:
         async with db_session() as session:
@@ -363,15 +345,34 @@ async def _get_persisted_document(document_id: str, tenant_id: int | None = None
                     KnowledgeDocument.document_id == document_id,
                 )
             )
-            if not row:
+            if not row or not document_visible(_db_document_payload(row), tenant_id, user):
                 return None
             links = await _load_document_links(session, [document_id], tenant_id)
-            return _db_document_payload(row, links.get(document_id, []))
+            document = _db_document_payload(row, links.get(document_id, []))
+            if include_source:
+                if row.source_path:
+                    identity = source_identity(row.source_path)
+                    # Keep the runtime collision check identical to the inventory.
+                    # SQL lower() and LIKE do not implement Unicode case folding.
+                    paths = await session.stream_scalars(select(KnowledgeDocument.source_path).where(
+                        KnowledgeDocument.tenant_id != tenant_id,
+                        KnowledgeDocument.source_path.is_not(None),
+                    ).execution_options(yield_per=500))
+                    try:
+                        async for path in paths:
+                            if source_identity(path) == identity:
+                                return None
+                    finally:
+                        await paths.close()
+                document["source_path"] = row.source_path
+            return document
     except Exception:
         return None
 
 
-async def _list_persisted_chunks(document_id: str, tenant_id: int | None = None) -> list[dict[str, Any]]:
+async def _list_persisted_chunks(
+    document_id: str, tenant_id: int | None = None, *, user: dict | None = None,
+) -> list[dict[str, Any]]:
     tenant_id = require_tenant_id({"tenant_id": tenant_id})
     try:
         async with db_session() as session:
@@ -381,7 +382,7 @@ async def _list_persisted_chunks(document_id: str, tenant_id: int | None = None)
                     KnowledgeDocument.document_id == document_id,
                 )
             )
-            if not document:
+            if not document or not document_visible(_db_document_payload(document), tenant_id, user):
                 return []
             rows = (
                 await session.execute(
@@ -404,6 +405,7 @@ async def _search_persisted_knowledge_payload(
     object_type: str | None = None,
     object_id: str | None = None,
     tenant_id: int | None = None,
+    user: dict | None = None,
 ) -> list[dict[str, Any]]:
     tenant_id = require_tenant_id({"tenant_id": tenant_id})
     try:
@@ -438,6 +440,8 @@ async def _search_persisted_knowledge_payload(
             query_embedding = _stable_embedding(query)
             candidates = []
             for chunk, document in (await session.execute(chunk_stmt)).all():
+                if not document_visible(_db_document_payload(document), tenant_id, user):
+                    continue
                 score = cosine_score(query_embedding, chunk.embedding or _stable_embedding(chunk.chunk_text))
                 score += lexical_score(query, chunk.chunk_text) * 2
                 candidates.append(_db_chunk_payload(chunk, document, score))
@@ -446,7 +450,7 @@ async def _search_persisted_knowledge_payload(
         return []
 
 
-def _search_knowledge_payload(
+def _search_static_knowledge_payload(
     query: str,
     *,
     tenant_id: int | None = None,
@@ -459,13 +463,6 @@ def _search_knowledge_payload(
     tenant_id = require_tenant_id({"tenant_id": tenant_id})
     results: list[dict[str, Any]] = []
     canonical_document_id = _canonical_document_id(document_id)
-    for item in search_ingested_knowledge(query, tenant_id=tenant_id, limit=limit):
-        if canonical_document_id and item.get("document_id") != canonical_document_id:
-            continue
-        if object_type or object_id:
-            continue
-        results.append(item)
-
     if not include_static:
         return results[: max(1, min(limit, 10))]
 
@@ -497,6 +494,7 @@ async def _search_knowledge_payload_async(
     query: str,
     *,
     tenant_id: int | None = None,
+    user: dict | None = None,
     limit: int = 5,
     document_id: str | None = None,
     object_type: str | None = None,
@@ -505,13 +503,14 @@ async def _search_knowledge_payload_async(
     tenant_id = require_tenant_id({"tenant_id": tenant_id})
     persisted = await _search_persisted_knowledge_payload(
         query,
+        user=user,
         limit=limit,
         document_id=document_id,
         object_type=object_type,
         object_id=object_id,
         tenant_id=tenant_id,
     )
-    memory_and_static = _search_knowledge_payload(
+    static_results = _search_static_knowledge_payload(
         query,
         tenant_id=tenant_id,
         limit=limit,
@@ -521,7 +520,7 @@ async def _search_knowledge_payload_async(
         include_static=_static_knowledge_runtime_enabled(),
     )
     by_key: dict[str, dict[str, Any]] = {}
-    for item in [*persisted, *memory_and_static]:
+    for item in [*persisted, *static_results]:
         key = str(item.get("chunk_id") or item.get("document_id") or item.get("source_location"))
         if key not in by_key:
             by_key[key] = item
@@ -553,17 +552,19 @@ def _document_context_payload(document_id: str | None) -> list[dict[str, Any]]:
     ]
 
 
-async def _document_context_payload_async(document_id: str | None, tenant_id: int | None = None) -> list[dict[str, Any]]:
+async def _document_context_payload_async(
+    document_id: str | None, tenant_id: int | None = None, *, user: dict | None = None,
+) -> list[dict[str, Any]]:
     tenant_id = require_tenant_id({"tenant_id": tenant_id})
     document_id = _canonical_document_id(document_id)
     if not document_id:
         return []
-    persisted_chunks = await _list_persisted_chunks(document_id, tenant_id)
+    persisted_chunks = await _list_persisted_chunks(document_id, tenant_id, user=user)
     if persisted_chunks:
         for chunk in persisted_chunks:
             chunk.setdefault("score", 1.0)
         return persisted_chunks
-    persisted_document = await _get_persisted_document(document_id, tenant_id)
+    persisted_document = await _get_persisted_document(document_id, tenant_id, user=user)
     if persisted_document:
         return [{
             "document_id": persisted_document["document_id"],
@@ -573,29 +574,6 @@ async def _document_context_payload_async(document_id: str | None, tenant_id: in
             "snippet": persisted_document["markdown_content"][:300],
             "source_location": persisted_document["source_file_name"],
             "linked_objects": persisted_document.get("linked_objects", []),
-            "score": 1.0,
-        }]
-    ingested_document = _ingested_document_for_tenant(document_id, tenant_id)
-    if ingested_document:
-        chunks = _ingested_chunks_for_tenant(document_id, tenant_id)
-        if chunks:
-            return [
-                {
-                    **chunk,
-                    "document_title": ingested_document["title"],
-                    "document_type": ingested_document["source_type"],
-                    "snippet": chunk["chunk_text"][:300],
-                    "source_file_name": ingested_document["source_file_name"],
-                    "score": 1.0,
-                }
-                for chunk in chunks
-            ]
-        return [{
-            "document_id": ingested_document["document_id"],
-            "document_title": ingested_document["title"],
-            "document_type": ingested_document["source_type"],
-            "snippet": ingested_document["markdown_content"][:300],
-            "source_location": ingested_document["source_file_name"],
             "score": 1.0,
         }]
     if not _static_knowledge_runtime_enabled():

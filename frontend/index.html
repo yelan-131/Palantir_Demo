@@ -4,10 +4,16 @@
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/vite.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="stylesheet" href="/src/theme/motion.css" />
     <title>制造数智平台 - 制造业数据操作系统</title>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div class="shell-page-loading" role="status">
+        <span class="mf-loading-track" aria-hidden="true"></span>
+        <span class="shell-loading-label">正在加载页面…</span>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

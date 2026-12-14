@@ -1,4 +1,5 @@
 ﻿import { useEffect, useMemo, useRef, useState } from 'react';
+import { useRequestEffect } from '@/hooks/useRequestEffect';
 import { Button, Dropdown, Input, Modal, Popover, Segmented, Space, Tag, Tooltip, Typography, message as toast } from 'antd';
 import {
   CheckCircleOutlined,
@@ -1201,7 +1202,7 @@ export default function AiChatWidget({ pageTitle, applicationName, applicationId
     }
   }, [activeSession?.id, enabled, open]);
 
-  useEffect(() => {
+  useRequestEffect(() => {
     if (!enabled || sessions.length) return;
     let active = true;
     const contextPayload = {
@@ -1247,7 +1248,7 @@ export default function AiChatWidget({ pageTitle, applicationName, applicationId
     };
   }, [contextKey, intro, enabled, historyLoadAttempt, restoredTab.sessionId]);
 
-  useEffect(() => {
+  useRequestEffect(() => {
     if (!enabled || !activeSession?.id || activeSession.messages.length) return;
     let active = true;
     listAgentConversationMessages(activeSession.id)

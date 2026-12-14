@@ -177,25 +177,29 @@ async def evaluate_form_permission(
     cache: Optional[dict] = None,
 ) -> dict:
     """Return an explainable permission decision for a form action."""
+    from app.models.relational import ApplicationForm, ApplicationRole, Form, FormPermission, RolePermission
+
+    tenant_id = current_tenant_id(user)
+    cache = cache if cache is not None else {}
+    form_cache_key = ("form", form_id)
+    if form_cache_key not in cache:
+        cache[form_cache_key] = await db.get(Form, form_id)
+    form = cache[form_cache_key]
+    # A numeric ID must first resolve inside this tenant. Never use a foreign
+    # form's code to match a local grant, even in an admin permission preview.
+    if not form or form.tenant_id != tenant_id:
+        return {"allowed": False, "source": "form", "reason": "form not found", "matched": []}
     if user.get("is_admin"):
         return {"allowed": True, "source": "admin", "reason": "admin bypass", "matched": []}
 
-    cache = cache if cache is not None else {}
     if "role_ids" not in cache:
         cache["role_ids"] = await get_user_role_ids(user, db)
     role_ids = cache["role_ids"]
     if not role_ids:
         return {"allowed": False, "source": "roles", "reason": "no roles", "matched": []}
 
-    from app.models.relational import ApplicationForm, ApplicationRole, Form, FormPermission, RolePermission
-
-    tenant_id = current_tenant_id(user)
-    form_cache_key = ("form", form_id)
-    if form_cache_key not in cache:
-        cache[form_cache_key] = await db.get(Form, form_id)
-    form = cache[form_cache_key]
     resource_keys = [str(form_id)]
-    if form and form.code:
+    if form.code:
         resource_keys.append(form.code)
 
     role_permissions_key = ("role_permissions", tenant_id, tuple(role_ids))
@@ -369,6 +373,8 @@ async def prefetch_form_permissions(user: dict, forms: list, db: AsyncSession, c
 
 async def allowed_form_fields(user: dict, form_id: int, action: str, fields: list, db: AsyncSession, *, record_data: Optional[dict] = None, cache: Optional[dict] = None) -> set[str]:
     if user.get("is_admin"):
+        if not await has_form_permission(user, form_id, action, db, cache=cache):
+            return set()
         return {field.field_name for field in fields if not getattr(field, "archived", False)}
     allowed: set[str] = set()
     denied: set[str] = set()

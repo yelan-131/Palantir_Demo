@@ -1,44 +1,37 @@
-"""Materialize formal forms into physical tables.
+"""Move one tenant's unbound dynamic forms into new, tenant-scoped tables.
 
-Configuration stays in forms/form_fields/form_layouts. Business facts move out
-of dynamic_records.data JSON and into one table per formal form.
-Existing dynamic_records are kept as migration source records.
+Run with --tenant-id N to preview. Run with --tenant-id N --apply while
+record writers are paused. Existing bindings and dynamic rows are preserved.
 """
-
 from __future__ import annotations
 
 import asyncio
-import json
-import re
-
-from datetime import datetime
 from pathlib import Path
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-BACKEND = ROOT / "backend"
-if str(BACKEND) not in sys.path:
-    sys.path.insert(0, str(BACKEND))
+for directory in (ROOT / "backend", ROOT):
+    if str(directory) not in sys.path:
+        sys.path.insert(0, str(directory))
 
-from sqlalchemy import select, text
+from sqlalchemy import func, or_, select, text
 
-from app.database import AsyncSessionLocal
+from app.core.database_domains import fixed_table_sql, physical_table_sql
 from app.models.relational import DynamicRecord, Form, FormField
+from app.services.field_uniqueness import lock as lock_tenant_writes
+from app.services.form_engine import (
+    _coerce_physical_value,
+    _ensure_physical_code_indexes,
+    _physical_column_name,
+    _physical_column_type,
+    _physical_table_name_for_form,
+    _validate_physical_table_name,
+)
+from scripts.form_maintenance import matching_forms, parse_args, physical_registries
 
 
-FORM_TABLE_OVERRIDES = {
-    "alert-center": "business_alert_center",
-    "production-plan-entry": "business_production_plans",
-    "maintenance-order": "business_maintenance_orders",
-    "equipment-inspection": "business_equipment_inspections",
-    "inspection-batch": "business_inspection_batches",
-    "quality-event": "business_quality_events",
-    "capa-tracking": "business_capa_tracking",
-    "risk-review": "business_risk_reviews",
-    "ai_material_master_form_5": "business_material_master",
-    "ai_material_master_form_6": "business_special_parts",
-}
-
+# These legacy forms may not declare an assembly kind. Only the field aliases
+# remain special: all new tables use the same names as the form designer.
 LEGACY_FIELD_KEYS = {
     "alert-center": {
         "alert_id": "alertId",
@@ -76,52 +69,30 @@ LEGACY_FIELD_KEYS = {
 }
 
 
-def safe_identifier(name: str) -> str:
-    name = re.sub(r"(?<=[a-z0-9])([A-Z])", r"_\1", str(name))
-    normalized = re.sub(r"[^a-z0-9_]+", "_", name.lower()).strip("_")
-    if not normalized or not re.match(r"^[a-z][a-z0-9_]*$", normalized):
-        raise ValueError(f"Unsafe identifier: {name!r}")
-    return normalized
-
-
-def form_kind(form: Form) -> str:
-    config = form.config or {}
-    return str(config.get("assemblyKind") or config.get("kind") or config.get("type") or "").lower()
+LEGACY_FORM_CODES = {*LEGACY_FIELD_KEYS, "ai_material_master_form_6"}
+METADATA = ("id", "tenant_id", "record_status", "created_by", "updated_by",
+            "source_dynamic_record_id", "created_at", "updated_at")
 
 
 def table_name_for_form(form: Form) -> str:
-    if form.code in FORM_TABLE_OVERRIDES:
-        return FORM_TABLE_OVERRIDES[form.code]
-    prefix = "analysis" if form_kind(form) == "analysis" else "business"
-    return f"{prefix}_{safe_identifier(form.code)}"
+    if not form.tenant_id or form.tenant_id < 1:
+        raise ValueError("Missing tenant for form")
+    name = _physical_table_name_for_form(form.tenant_id, form.code, form.config)
+    if len(name) > 63:
+        raise ValueError(f"Form {form.id} would exceed PostgreSQL's identifier length limit")
+    return _validate_physical_table_name(form.tenant_id, name)
 
 
-def sql_type(field_type: str) -> str:
-    kind = (field_type or "string").lower()
-    if kind in {"integer", "int"}:
-        return "INTEGER"
-    if kind in {"number", "decimal", "float"}:
-        return "DOUBLE PRECISION"
-    if kind == "boolean":
-        return "BOOLEAN"
-    if kind == "date":
-        return "DATE"
-    if kind == "datetime":
-        return "TIMESTAMP"
-    return "TEXT"
-
-
-def coerce_value(field: FormField, value):
-    if value in (None, ""):
-        return None
-    kind = (field.field_type or "string").lower()
-    if kind == "date" and isinstance(value, str):
-        return datetime.fromisoformat(value.replace("Z", "+00:00")).date()
-    if kind == "datetime" and isinstance(value, str):
-        return datetime.fromisoformat(value.replace("Z", "+00:00")).replace(tzinfo=None)
-    if isinstance(value, (dict, list)):
-        return json.dumps(value, ensure_ascii=False)
-    return value
+def _field_pairs(fields):
+    seen = {*METADATA, "deleted_at"}
+    pairs = []
+    for field in fields:
+        name = _physical_column_name(field.field_name)
+        if name in seen or len(name) > 63:
+            raise ValueError(f"Form {field.form_id} has a conflicting or oversized column: {name}")
+        seen.add(name)
+        pairs.append((field, name))
+    return pairs
 
 
 def record_value(form_code: str, field: FormField, data: dict):
@@ -133,97 +104,64 @@ def record_value(form_code: str, field: FormField, data: dict):
     return None
 
 
-async def existing_columns(db, table_name: str) -> set[str]:
-    rows = await db.execute(
-        text(
-            """
-            SELECT column_name
-            FROM information_schema.columns
-            WHERE table_schema = 'public' AND table_name = :table_name
-            """
-        ),
-        {"table_name": table_name},
-    )
-    return {row[0] for row in rows.all()}
+async def _require_unused_name(db, name, registries):
+    # Ownership is global, including stale metadata whose table is missing.
+    # Never select a different tenant's business fields or record data.
+    if await db.scalar(select(Form.id).where(or_(
+        Form.table_name == name, Form.config["businessTable"].as_string() == name,
+    )).limit(1)) is not None:
+        raise ValueError(f"Physical name already bound: {name}")
+    for table, column in registries:
+        if await db.scalar(text(
+            f"SELECT 1 FROM {table} WHERE {column} = :name LIMIT 1"
+        ), {"name": name}):
+            raise ValueError(f"Physical name already registered: {name}")
+    if db.get_bind().dialect.name == "postgresql":
+        exists = await db.scalar(text("SELECT to_regclass(:name) IS NOT NULL"), {"name": physical_table_sql(name)})
+    else:
+        exists = await db.scalar(text("SELECT 1 FROM sqlite_master WHERE name = :name COLLATE NOCASE"), {"name": name})
+    if exists:
+        raise ValueError(f"Physical object already exists: {name}")
 
 
-async def ensure_table(db, table_name: str, fields: list[FormField]) -> None:
-    table_name = safe_identifier(table_name)
+async def _create_table(db, table_name, pairs):
+    # Deliberately omit IF NOT EXISTS. A concurrent or unregistered table
+    # must never be treated as an empty destination for this form.
+    pg = db.get_bind().dialect.name == "postgresql"
+    table = physical_table_sql(table_name)
+    primary_key = "SERIAL PRIMARY KEY" if pg else "INTEGER PRIMARY KEY AUTOINCREMENT"
+    extra = "".join(f", {name} {_physical_column_type(field)}" for field, name in pairs)
     await db.execute(text(f"""
-        CREATE TABLE IF NOT EXISTS {table_name} (
-            id SERIAL PRIMARY KEY,
-            tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
+        CREATE TABLE {table} (
+            id {primary_key},
+            tenant_id INTEGER NOT NULL REFERENCES {fixed_table_sql('tenants')}(id),
             record_status VARCHAR(50) NOT NULL DEFAULT 'active',
-            created_by INTEGER NULL REFERENCES users(id),
-            updated_by INTEGER NULL REFERENCES users(id),
+            created_by INTEGER NULL REFERENCES {fixed_table_sql('users')}(id),
+            updated_by INTEGER NULL REFERENCES {fixed_table_sql('users')}(id),
             source_dynamic_record_id INTEGER NULL UNIQUE,
             deleted_at TIMESTAMP NULL,
-            created_at TIMESTAMP NOT NULL DEFAULT now(),
-            updated_at TIMESTAMP NOT NULL DEFAULT now()
+            created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+            {extra}
         )
     """))
-    await db.execute(text(f"CREATE INDEX IF NOT EXISTS ix_{table_name}_tenant_deleted_id ON {table_name} (tenant_id, deleted_at, id)"))
-    columns = await existing_columns(db, table_name)
-    for field in fields:
-        if field.archived:
-            continue
-        column_name = safe_identifier(field.field_name)
-        if column_name not in columns:
-            await db.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {column_name} {sql_type(field.field_type)} NULL"))
-            columns.add(column_name)
+    await db.execute(text(
+        f"CREATE INDEX ix_{table_name}_tenant_deleted_id ON {table} (tenant_id, deleted_at, id)"
+    ))
+    await _ensure_physical_code_indexes(db, table_name, [field for field, _ in pairs], {name for _, name in pairs})
 
 
-async def migrate_form(db, form: Form) -> tuple[str, int]:
-    table_name = table_name_for_form(form)
-    fields = (
-        await db.execute(
-            select(FormField)
-            .where(FormField.form_id == form.id, FormField.tenant_id == form.tenant_id)
-            .order_by(FormField.sort_order, FormField.id)
-        )
-    ).scalars().all()
-    await ensure_table(db, table_name, fields)
-    field_pairs = [(field, safe_identifier(field.field_name)) for field in fields if not field.archived]
-    records = (
-        await db.execute(
-            select(DynamicRecord)
-            .where(DynamicRecord.form_id == form.id, DynamicRecord.tenant_id == form.tenant_id, DynamicRecord.deleted_at.is_(None))
-            .order_by(DynamicRecord.id)
-        )
-    ).scalars().all()
-
-    inserted = 0
-    for record in records:
-        exists = await db.scalar(
-            text(f"SELECT id FROM {table_name} WHERE source_dynamic_record_id = :record_id"),
-            {"record_id": record.id},
-        )
-        data = record.data or {}
-        if exists:
-            assignments = []
-            params = {"record_id": record.id}
-            for field, column_name in field_pairs:
-                assignments.append(f"{column_name} = :{column_name}")
-                params[column_name] = coerce_value(field, record_value(form.code, field, data))
-            assignments.append("updated_at = :updated_at")
-            params["updated_at"] = record.updated_at
-            await db.execute(
-                text(f"UPDATE {table_name} SET {', '.join(assignments)} WHERE source_dynamic_record_id = :record_id"),
-                params,
-            )
-            continue
-        columns = [
-            "tenant_id",
-            "record_status",
-            "created_by",
-            "updated_by",
-            "source_dynamic_record_id",
-            "created_at",
-            "updated_at",
-            *[column_name for _, column_name in field_pairs],
-        ]
+async def _copy_records(db, form, table_name, pairs, source):
+    # Preserve IDs used by approvals, relations, file links and audit history.
+    columns = [*METADATA, *(name for _, name in pairs)]
+    table = physical_table_sql(table_name)
+    insert = text(f"INSERT INTO {table} ({', '.join(columns)}) "
+                  f"VALUES ({', '.join(':' + col for col in columns)})")
+    count = 0
+    async for record in await db.stream_scalars(source.order_by(DynamicRecord.id).execution_options(yield_per=250)):
         params = {
-            "tenant_id": record.tenant_id,
+            "id": record.id,
+            "tenant_id": form.tenant_id,
             "record_status": record.status,
             "created_by": record.created_by,
             "updated_by": record.updated_by,
@@ -231,52 +169,92 @@ async def migrate_form(db, form: Form) -> tuple[str, int]:
             "created_at": record.created_at,
             "updated_at": record.updated_at,
         }
-        for field, column_name in field_pairs:
-            params[column_name] = coerce_value(field, record_value(form.code, field, data))
-        await db.execute(
-            text(
-                f"INSERT INTO {table_name} ({', '.join(columns)}) "
-                f"VALUES ({', '.join(':' + column for column in columns)})"
-            ),
-            params,
+        for field, name in pairs:
+            params[name] = _coerce_physical_value(field, record_value(form.code, field, record.data or {}))
+        await db.execute(insert, params)
+        count += 1
+
+    # Only live rows are copied, but reusing a deleted ID could turn a stale
+    # approval link into a reference to a newly inserted business record.
+    high_water = await db.scalar(select(func.max(DynamicRecord.id)).where(
+        DynamicRecord.tenant_id == form.tenant_id, DynamicRecord.form_id == form.id,
+    ))
+    if high_water:
+        sequence = {"table_name": table, "last_id": high_water}
+        if db.get_bind().dialect.name == "postgresql":
+            await db.execute(text("SELECT setval(pg_get_serial_sequence(:table_name, 'id'), :last_id, true)"),
+                             sequence)
+        elif count:
+            await db.execute(text("UPDATE sqlite_sequence SET seq = :last_id WHERE name = :table_name"), sequence)
+        else:
+            # SQLite creates its sequence row on the first INSERT.
+            await db.execute(text("INSERT INTO sqlite_sequence(name, seq) VALUES (:table_name, :last_id)"), sequence)
+    return count
+
+
+async def materialize(db, tenant_id: int, *, apply: bool = False) -> list[dict]:
+    """Plan all targets before any DDL. The caller owns the transaction."""
+    pg = db.get_bind().dialect.name == "postgresql"
+    if pg and apply:
+        await lock_tenant_writes(db, tenant_id)
+    forms = await matching_forms(db, tenant_id, apply=apply, materialize=True)
+    registries = await physical_registries(db)
+    plan = []
+    names = set()
+    for form in forms:
+        config = form.config or {}
+        if config.get("businessTable"):
+            continue
+        source = select(DynamicRecord).where(
+            DynamicRecord.tenant_id == tenant_id, DynamicRecord.form_id == form.id, DynamicRecord.deleted_at.is_(None),
         )
-        inserted += 1
+        count = await db.scalar(source.with_only_columns(func.count(DynamicRecord.id)))
+        kind = str(config.get("assemblyKind") or config.get("kind") or config.get("type") or "").lower()
+        eligible = kind in {"business", "analysis"} or form.code in LEGACY_FORM_CODES
+        if not count and (form.status == "draft" or not eligible):
+            continue
+        name = table_name_for_form(form)
+        if name in names:
+            raise ValueError(f"Multiple forms resolve to {name}")
+        names.add(name)
+        await _require_unused_name(db, name, registries)
+        fields = (await db.scalars(select(FormField).where(
+            FormField.form_id == form.id, FormField.tenant_id == tenant_id, FormField.archived.is_(False),
+        ).order_by(FormField.sort_order, FormField.id))).all()
+        plan.append((form, name, _field_pairs(fields), source, count))
 
-    form.storage_mode = "physical_table"
-    form.table_name = table_name
-    config = dict(form.config or {})
-    config["storageMode"] = "physical_table"
-    config["businessTable"] = table_name
-    config["dynamicRecordsArchived"] = True
-    form.config = config
-    return table_name, inserted
+    if apply:
+        for form, name, pairs, source, count in plan:
+            await _create_table(db, name, pairs)
+            if await _copy_records(db, form, name, pairs, source) != count:
+                raise ValueError(f"Source rows changed during migration of form {form.id}")
+            form.storage_mode = "physical_table"
+            form.table_name = name
+            form.config = {**(form.config or {}), "storageMode": "physical_table", "businessTable": name}
+        await db.flush()
+    return [{"form_id": form.id, "code": form.code, "table": name, "records": count}
+            for form, name, _, _, count in plan]
 
 
-async def main() -> None:
-    async with AsyncSessionLocal() as db:
-        forms = (
-            await db.execute(select(Form).order_by(Form.code))
-        ).scalars().all()
-        targets = []
-        for form in forms:
-            record_count = await db.scalar(
-                text("SELECT count(*) FROM dynamic_records WHERE form_id = :form_id AND deleted_at IS NULL"),
-                {"form_id": form.id},
-            )
-            if form.status == "draft" and not record_count:
-                continue
-            if form_kind(form) in {"business", "analysis"} or form.code in FORM_TABLE_OVERRIDES or record_count:
-                targets.append(form)
+async def main(tenant_id: int, *, apply: bool = False) -> None:
+    from app.database import AsyncSessionLocal, close_connections
+    from fastapi import HTTPException
+    from sqlalchemy.exc import SQLAlchemyError
 
-        results = []
-        for form in targets:
-            table_name, inserted = await migrate_form(db, form)
-            results.append((form.code, table_name, inserted))
-        await db.commit()
-
-    for code, table_name, inserted in results:
-        print(f"{code}: {table_name}, inserted={inserted}")
+    try:
+        async with AsyncSessionLocal.begin() as db:
+            results = await materialize(db, tenant_id, apply=apply)
+        print(f"forms={len(results)}")
+        for item in results:
+            print("{code} id={form_id} table={table} records={records}".format(**item))
+    except (ValueError, HTTPException) as exc:
+        raise SystemExit(str(exc)) from None
+    except SQLAlchemyError as exc:
+        # Database errors may contain bound business data.
+        raise SystemExit(f"{type(exc).__name__}: materialization failed, check schema and field types") from None
+    finally:
+        await close_connections()
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    asyncio.run(main(**vars(parse_args())))

@@ -4,6 +4,7 @@ import { flushSync } from 'react-dom';
 import { LockKeyhole, ShieldCheck, UserRound } from 'lucide-react';
 import { Icon } from '@/components/Icon';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { useEffect, useRef, useState } from 'react';
 import { authLoginWithMfa, getOidcLoginUrl } from '@/services/api';
 import { useAuthStore } from '@/stores/authStore';
@@ -42,7 +43,7 @@ export default function LoginPage() {
   const [introductionHovered, setIntroductionHovered] = useState(false);
   const [introductionFocused, setIntroductionFocused] = useState(false);
   const [pageHidden, setPageHidden] = useState(document.hidden);
-  const [reduceMotion, setReduceMotion] = useState(window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const reduceMotion = useReducedMotion();
   const introductionTabs = useRef<(HTMLButtonElement | null)[]>([]);
   const introduction = platformIntroductions[introductionIndex];
   const [mfaOpen, setMfaOpen] = useState(false);
@@ -93,13 +94,9 @@ export default function LoginPage() {
   };
 
   useEffect(() => {
-    const media = window.matchMedia('(prefers-reduced-motion: reduce)');
-    const updateMotion = () => setReduceMotion(media.matches);
     const updateVisibility = () => setPageHidden(document.hidden);
-    media.addEventListener('change', updateMotion);
     document.addEventListener('visibilitychange', updateVisibility);
     return () => {
-      media.removeEventListener('change', updateMotion);
       document.removeEventListener('visibilitychange', updateVisibility);
     };
   }, []);
@@ -114,12 +111,12 @@ export default function LoginPage() {
   }, [pendingIntroduction, reduceMotion]);
 
   useEffect(() => {
-    if (entering || introductionHovered || introductionFocused || pageHidden || pendingIntroduction !== null) return;
+    if (reduceMotion || entering || introductionHovered || introductionFocused || pageHidden || pendingIntroduction !== null) return;
     const timer = window.setTimeout(() => {
       setPendingIntroduction((introductionIndex + 1) % platformIntroductions.length);
     }, 6000);
     return () => window.clearTimeout(timer);
-  }, [introductionIndex, pendingIntroduction, entering, introductionHovered, introductionFocused, pageHidden]);
+  }, [introductionIndex, pendingIntroduction, entering, introductionHovered, introductionFocused, pageHidden, reduceMotion]);
 
   const selectIntroduction = (index: number) => {
     setPendingIntroduction(index === introductionIndex ? null : index);

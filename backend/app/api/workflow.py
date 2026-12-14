@@ -10,6 +10,8 @@ from sqlalchemy import func, select
 from app.services.records import change_audit
 from app.services.workflow_audit import changed_workflow_sections, definition_audit_values, instance_audit_values
 from app.services.workflow_definitions import WorkflowDefCreate, stage_workflow_definition, update_workflow_definition
+from app.services.workflow_sources import source_values
+from app.services import ontology_approval
 
 router = APIRouter()
 
@@ -107,6 +109,7 @@ async def _instance_config(db, wf_def, workflow_version: Optional[int]) -> dict:
 
         row = await db.scalar(
             select(WorkflowDefVersion).where(
+                WorkflowDefVersion.tenant_id == wf_def.tenant_id,
                 WorkflowDefVersion.workflow_id == wf_def.id,
                 WorkflowDefVersion.version == int(workflow_version),
             )
@@ -161,7 +164,7 @@ async def list_definitions(user: dict = Depends(get_current_user)):
              "config": json.loads(d.config) if isinstance(d.config, str) else d.config,
              "form_config": json.loads(d.form_config) if isinstance(d.form_config, str) else d.form_config,
              "status": d.status, "version": d.version}
-            for d in defs
+            for d in defs if not ontology_approval.managed(_definition_config(d))
         ]}
 
     return await _try_db(_query)
@@ -192,6 +195,8 @@ async def get_definition(def_id: int, user: dict = Depends(get_current_user)):
 @router.post("/definitions")
 async def create_definition(body: WorkflowDefCreate, user: dict = Depends(require_admin)):
     """创建工作流定义（管理员）."""
+    if ontology_approval.managed(body.config or {}):
+        raise HTTPException(422, "对象审批由对象动作管理")
     async def _query(db):
         tenant_id = current_tenant_id(user)
         d = await stage_workflow_definition(db, body, user)
@@ -224,6 +229,8 @@ async def update_definition(def_id: int, body: WorkflowDefCreate, user: dict = D
             return None
         previous = definition_audit_values(d)
         previous_config = _definition_config(d)
+        if ontology_approval.managed(previous_config) or ontology_approval.managed(body.config or {}):
+            raise HTTPException(409, "请在对象类型中设置审批动作")
         update_workflow_definition(db, d, body, user)
         current = definition_audit_values(d)
         current["changed_configuration"] = changed_workflow_sections(previous_config, _definition_config(d))
@@ -299,13 +306,13 @@ async def _workflow_bound_to_form(db, tenant_id: int, workflow_id: int, form_id:
         WorkflowBinding.form_id == form_id).limit(1)))
 
 
-async def _validate_start_source(db, user: dict, body: WorkflowStartRequest) -> None:
+async def _validate_start_source(db, user: dict, body: WorkflowStartRequest) -> tuple[int | None, int | None]:
     """A manually started instance may reference a business record only with an explicit, readable source form."""
     variables = body.variables or {}
     form_id = variables.get("form_id")
     record_id = variables.get("record_id")
     if body.resource_type != "dynamic_record" and form_id is None and record_id is None:
-        return
+        return None, None
     if record_id is None:
         record_id = body.resource_id
     elif body.resource_id is not None and record_id != body.resource_id:
@@ -323,6 +330,7 @@ async def _validate_start_source(db, user: dict, body: WorkflowStartRequest) -> 
         await require_form_permission(db, user, form_id, "view")
     else:
         await require_record_permission(db, user, form, "view", await read_raw(db, form, record_id))
+    return form_id, record_id
 
 
 async def _instance_read_view(db, instance, approvals, user):
@@ -334,11 +342,17 @@ async def _instance_read_view(db, instance, approvals, user):
     """
     state = _safe_json(instance.workflow_state, {})
     snapshot = _safe_json(instance.form_data, {})
-    if user.get('is_admin'):
+    if state.get("ontology_action"):
+        visible = await ontology_approval.visible_approval(db, user, instance, state)
+        return (visible[0], visible[1], instance.title) if visible else None
+    has_details = "source_detail_row_ids" in state
+    if user.get('is_admin') and not has_details:
         return snapshot, state, instance.title
     variables = state.get('variables') if isinstance(state.get('variables'), dict) else {}
     form_id = variables.get('form_id')
     record_id = variables.get('record_id') or state.get('resource_id')
+    if has_details and (type(form_id) is not int or type(record_id) is not int):
+        return None
     from app.models.relational import Form, DynamicRecord
     if form_id is None and state.get('resource_type') == 'dynamic_record' and type(record_id) is int:
         row = await db.get(DynamicRecord, record_id)
@@ -364,6 +378,14 @@ async def _instance_read_view(db, instance, approvals, user):
         if not await record_allowed(db, user, form, 'view', source):
             return None
         historical = {**source, 'data': snapshot}
+        if has_details:
+            # The live row may have been edited and resubmitted with different IDs.
+            ids = state["source_detail_row_ids"]
+            historical.update(
+                detail_row_ids=ids if isinstance(ids, dict) else {},
+                row_version=state.get("source_row_version"),
+                schema_version=state.get("source_schema_version"),
+            )
         if not await record_allowed(db, user, form, 'view', historical):
             return None
         projected = await project_record(db, user, form, historical)
@@ -374,8 +396,15 @@ async def _instance_read_view(db, instance, approvals, user):
         safe_variables = {key: value for key, value in variables.items() if key in routing}
         safe_variables.update({key: safe_data[key] for key in variables if key in safe_data})
         state_keys = {'current_node', 'current_step', 'resource_type', 'resource_id',
-                      'current_assignee_ids', 'current_assignee_id', 'current_approval_groups'}
+                      'current_assignee_ids', 'current_assignee_id', 'current_approval_groups',
+                      'source_row_version', 'source_schema_version'}
         safe_state = {key: value for key, value in state.items() if key in state_keys}
+        if has_details:
+            safe_state['source_detail_row_ids'] = {
+                key: row_ids for key, row_ids in (projected.get('detail_row_ids') or {}).items()
+                if isinstance(safe_data.get(key), list) and isinstance(row_ids, list)
+                and len(safe_data[key]) == len(row_ids)
+            }
         safe_state['variables'] = safe_variables
         title = instance.title
         if any(isinstance(value, str) and value and value in title and safe_data.get(key) != value
@@ -458,7 +487,7 @@ async def list_instances(
         defs_by_id: dict[int, Any] = {}
         if def_ids:
             def_rows = (await db.execute(
-                select(WorkflowDef).where(WorkflowDef.id.in_(def_ids))
+                select(WorkflowDef).where(WorkflowDef.tenant_id == tenant_id, WorkflowDef.id.in_(def_ids))
             )).scalars().all()
             defs_by_id = {row.id: row for row in def_rows}
         configs_by_instance = await _configs_for_instances(db, instances, defs_by_id)
@@ -520,7 +549,9 @@ async def get_instance(inst_id: int, user: dict = Depends(get_current_user)):
             raise HTTPException(403, 'Workflow access denied')
         safe_data, ws, safe_title = visible
 
-        wf_def = await db.get(WorkflowDef, inst.workflow_id)
+        wf_def = await db.scalar(select(WorkflowDef).where(
+            WorkflowDef.id == inst.workflow_id, WorkflowDef.tenant_id == tenant_id,
+        ))
         config = await _instance_config(db, wf_def, inst.workflow_version)
         steps = _instance_steps(config, _safe_json(inst.workflow_state, {})) if isinstance(config, dict) else []
 
@@ -567,8 +598,10 @@ async def start_instance(def_id: int, body: WorkflowStartRequest, user: dict = D
             return None
         if str(d.status or "").lower() not in STARTABLE_DEFINITION_STATUSES:
             raise HTTPException(409, "Workflow definition is not published")
-        await _validate_start_source(db, user, body)
+        form_id, record_id = await _validate_start_source(db, user, body)
         config = await _instance_config(db, d, int(d.version or 1))
+        if ontology_approval.managed(config) or body.resource_type == "ontology_action":
+            raise HTTPException(409, "请从对象详情或关系图核对证据后申请")
         if (config.get("domainCode") == "material-application-approval"
                 or str(config.get("domainCode") or "").startswith("form-approval:")
                 or (body.variables or {}).get("form_code") == "material-application"):
@@ -618,6 +651,7 @@ async def start_instance(def_id: int, body: WorkflowStartRequest, user: dict = D
             current_step = steps[-1]
         inst = WorkflowInstance(
             tenant_id=tenant_id,
+            **await source_values(db, form_id, record_id),
             workflow_id=def_id, title=body.title,
             workflow_version=int(d.version or 1),
             initiator_id=initiator_id,
@@ -700,6 +734,9 @@ async def _act_on_step(inst_id: int, body: StepApprovalRequest, action: str, use
         # Use the same lock order as material endpoints: request then instance.
         candidate = await db.get(WorkflowInstance, inst_id)
         candidate_state = _safe_json(candidate.workflow_state, {}) if candidate else {}
+        if candidate and candidate.tenant_id == tenant_id and candidate_state.get("ontology_action"):
+            from app.services.field_uniqueness import lock
+            await lock(db, tenant_id)
         candidate_vars = candidate_state.get('variables') or {}
         if candidate and candidate.tenant_id == tenant_id and candidate_vars.get('form_code') == 'material-application':
             from app.models.relational import Form
@@ -776,6 +813,8 @@ async def _act_on_step(inst_id: int, body: StepApprovalRequest, action: str, use
         pending_approvals = [approval for approval in node_approvals if approval.action is None]
 
         acting_approval = next((approval for approval in pending_approvals if approval.approver_id == acting_user_id), None)
+        if state.get("ontology_action"):
+            await ontology_approval.authorize_review(db, user, inst, state, acting_approval, action, body.comment)
         if acting_approval is None:
             if any(a.approver_id == acting_user_id and a.action is not None for a in node_approvals):
                 raise HTTPException(409, "You have already acted on the current step")
@@ -797,12 +836,15 @@ async def _act_on_step(inst_id: int, body: StepApprovalRequest, action: str, use
         previous = instance_audit_values(inst, state)
 
         async def finalize():
+            if state.get("ontology_action"):
+                from app.services.ontology_actions import audit
+                await audit(db, user, inst, state["ontology_action"], action)
             from app.services.material_workflow import sync_material_instance
             await sync_material_instance(db, inst, user=user or {}, action=action, comment=body.comment)
             from app.services.form_application_lifecycle import sync_form_application_instance
             await sync_form_application_instance(db, inst, user=user or {}, action=action, comment=body.comment)
             from app.services.approval_notifications import notify_result
-            await notify_result(db, inst, action=action, comment=body.comment)
+            await notify_result(db, inst, action=action, comment=None if state.get("ontology_action") else body.comment)
             current = instance_audit_values(inst, state)
             if action == "reject":
                 outcome = "rejected" if inst.status == "rejected" else "rerouted"
@@ -977,6 +1019,9 @@ async def cancel_instance(inst_id: int, user: dict = Depends(get_current_user)):
         state = material_state
         previous = instance_audit_values(inst, state)
         inst.status = "cancelled"
+        if state.get("ontology_action"):
+            from app.services.ontology_actions import audit
+            await audit(db, user, inst, state["ontology_action"], "cancel")
         state["current_node"] = "end"
         _set_current_assignees(state, [])
         inst.workflow_state = json.dumps(state, ensure_ascii=False)

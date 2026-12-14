@@ -1,5 +1,7 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { BranchesOutlined, CheckCircleOutlined, DatabaseOutlined, DownloadOutlined, FileSearchOutlined, FileTextOutlined, FolderOutlined, InboxOutlined, LinkOutlined, MenuFoldOutlined, MenuUnfoldOutlined, NodeIndexOutlined, OrderedListOutlined, ReloadOutlined, RobotOutlined, SearchOutlined, SendOutlined, SettingOutlined, UserOutlined } from '@/components/Icon/ant';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useCompactWorkspace } from './useCompactWorkspace';
+import { useRequestEffect } from '@/hooks/useRequestEffect';
+import { BranchesOutlined, CheckCircleOutlined, CloseOutlined, DatabaseOutlined, DownloadOutlined, FileSearchOutlined, FileTextOutlined, FolderOutlined, InboxOutlined, LinkOutlined, MenuFoldOutlined, MenuUnfoldOutlined, NodeIndexOutlined, OrderedListOutlined, ReloadOutlined, RobotOutlined, SearchOutlined, SendOutlined, SettingOutlined, UserOutlined } from '@/components/Icon/ant';
 import { Alert, Button, Card, Col, Divider, Empty, Form, Input, List, Modal, Progress, Row, Segmented, Select, Space, Table, Tabs, Tag, Tooltip, Typography, Upload, message } from 'antd';
 import { useNavigate } from 'react-router-dom';
 import GlobalSearch from '../../components/GlobalSearch';
@@ -198,6 +200,8 @@ function KnowledgeExtractionWorkbench() {
   );
 }
 
+type KnowledgePanel = 'library' | 'inspector';
+
 export function KnowledgeCenter() {
   const navigate = useNavigate();
   const [commandOpen, setCommandOpen] = useState(false);
@@ -212,14 +216,13 @@ export function KnowledgeCenter() {
     window.addEventListener('keydown', keyboard);
     return () => window.removeEventListener('keydown', keyboard);
   }, []);
-  const [spaces, setSpaces] = useState<KnowledgeSpace[]>([]);
-  const [sources, setSources] = useState<KnowledgeSource[]>([]);
+  const [libraryLoaded, setLibraryLoaded] = useState(false);
   const [documents, setDocuments] = useState<KnowledgeDocument[]>([]);
   const [cards, setCards] = useState<KnowledgeCard[]>([]);
-  const [chunks, setChunks] = useState<KnowledgeChunk[]>([]);
   const [selectedDocumentId, setSelectedDocumentId] = useState<string>('');
-  const [documentMarkdown, setDocumentMarkdown] = useState('');
-  const [markdownLoading, setMarkdownLoading] = useState(false);
+  const [markdown, setMarkdown] = useState<{ id: string; text: string }>();
+  const documentMarkdown = markdown?.id === selectedDocumentId ? markdown.text : '';
+  const markdownLoading = !libraryLoaded || Boolean(selectedDocumentId && markdown?.id !== selectedDocumentId);
   const [draftQuery, setDraftQuery] = useState('从当前文档抽取系统、能力和上下游关系');
   const [chatMessages, setChatMessages] = useState<KnowledgeChatMessage[]>([]);
   const [agentConversationId, setAgentConversationId] = useState<string>();
@@ -233,15 +236,65 @@ export function KnowledgeCenter() {
   const [ontologyApproving, setOntologyApproving] = useState(false);
   const [ontologyCommitting, setOntologyCommitting] = useState(false);
   const [mode, setMode] = useState<string | number>('original');
-  const [libraryVisible, setLibraryVisible] = useState(true);
-  const [inspectorVisible, setInspectorVisible] = useState(() => window.innerWidth >= 1200);
+  const compact = useCompactWorkspace();
+  const [desktopLibrary, setDesktopLibrary] = useState(true);
+  const [desktopInspector, setDesktopInspector] = useState<boolean>();
+  const [panel, setPanel] = useState<KnowledgePanel>();
+  const overlay = compact ? panel : undefined;
+  const libraryVisible = compact ? overlay === 'library' : desktopLibrary;
+  const inspectorVisible = compact ? overlay === 'inspector' : desktopInspector ?? window.innerWidth >= 1200;
+  const libraryTrigger = useRef<HTMLButtonElement>(null);
+  const inspectorTrigger = useRef<HTMLButtonElement>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
+  const previousOverlay = useRef<KnowledgePanel>();
+  const closePanel = () => setPanel(undefined);
+  useLayoutEffect(() => {
+    if (!compact) {
+      setDesktopInspector(previous => previous ?? window.innerWidth >= 1200);
+      setPanel(undefined);
+    }
+  }, [compact]);
+  useLayoutEffect(() => {
+    if (overlay) {
+      closeButton.current?.focus({ preventScroll: true });
+    } else {
+      const hidden = document.activeElement?.closest('.knowledge-vault aside[hidden]');
+      const restore = previousOverlay.current ?? (hidden?.classList.contains('knowledge-left-panel')
+        ? 'library' : hidden?.classList.contains('knowledge-inspector') ? 'inspector' : undefined);
+      if (restore) (restore === 'library' ? libraryTrigger : inspectorTrigger).current?.focus({ preventScroll: true });
+    }
+    previousOverlay.current = overlay;
+  }, [compact, overlay]);
+  useEffect(() => {
+    if (!overlay || commandOpen) return;
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+      const target = event.target;
+      // Leave the first Escape to a nested menu, picker, or inline folder editor.
+      if (!(target instanceof Element) || (target !== document.body && !closeButton.current?.closest('aside')?.contains(target))
+        || target.closest('.shelf-name-editor, .ant-select-open, .ant-dropdown-open, .ant-popover-open')) return;
+      event.preventDefault();
+      setPanel(undefined);
+    };
+    window.addEventListener('keydown', escape);
+    return () => window.removeEventListener('keydown', escape);
+  }, [overlay, commandOpen]);
+  const panelClose = overlay && (
+    <Button ref={closeButton} type="text" className="knowledge-panel-close" icon={<CloseOutlined />}
+      aria-label={overlay === 'library' ? '关闭文档目录' : '关闭文档信息'} onClick={closePanel} />
+  );
   const [inspectorTab, setInspectorTab] = useState<string | number>('outline');
   const [openDocumentIds, setOpenDocumentIds] = useState<string[]>([]);
   const readerRef = useRef<HTMLDivElement | null>(null);
   const openDocument = (id: string) => {
-    if (id !== selectedDocumentId) setDocumentMarkdown('');
+    closePanel();
     setSelectedDocumentId(id);
     setMode('original');
+  };
+  const goToHeading = (id: string) => {
+    closePanel();
+    setMode('original');
+    requestAnimationFrame(() => readerRef.current?.querySelector(`#${id}`)?.scrollIntoView({ block: 'start' }));
   };
   const [ocrBlocks, setOcrBlocks] = useState<EditableOcrBlock[]>([]);
   const [ocrLoading, setOcrLoading] = useState(false);
@@ -327,34 +380,29 @@ export function KnowledgeCenter() {
 
   const loadKnowledge = async () => {
     try {
-      const [spaceRes, sourceRes, documentRes, cardRes] = await Promise.all([
-        listKnowledgeSpaces(),
-        listKnowledgeSources(),
+      const [documentRes, cardRes] = await Promise.all([
         listKnowledgeDocuments('database'),
-        listKnowledgeCards(),
-        getKnowledgeOcrPipeline().catch(() => null),
+        listKnowledgeCards().catch(() => null),
       ]);
       const nextDocuments = documentRes.data?.data ?? [];
-      setSpaces(spaceRes.data?.data ?? []);
-      setSources(sourceRes.data?.data ?? []);
       setDocuments(nextDocuments);
-      setCards(cardRes.data?.data ?? []);
+      setCards(cardRes?.data?.data ?? []);
       setSelectedDocumentId((prev) => (
         nextDocuments.some((item: any) => (item.id ?? item.document_id) === prev)
           ? prev
           : nextDocuments[0]?.id ?? nextDocuments[0]?.document_id ?? ''
       ));
     } catch {
-      setSpaces([]);
-      setSources([]);
       setDocuments([]);
       setCards([]);
-      setSelectedDocumentId((prev) => prev ?? '');
+      setSelectedDocumentId('');
+    } finally {
+      setLibraryLoaded(true);
     }
   };
 
-  useEffect(() => {
-    loadKnowledge();
+  useRequestEffect(() => {
+    void loadKnowledge();
   }, []);
 
   const loadOcr = async () => {
@@ -396,16 +444,6 @@ export function KnowledgeCenter() {
   };
 
   useEffect(() => {
-    if (!selectedDocumentId) {
-      setChunks([]);
-      return;
-    }
-    listKnowledgeChunks(selectedDocumentId)
-      .then((res) => setChunks(res.data?.data ?? []))
-      .catch(() => setChunks([]));
-  }, [selectedDocumentId]);
-
-  useEffect(() => {
     let cancelled = false;
     const loadIntake = async () => {
       setOntologyJob(null);
@@ -435,35 +473,18 @@ export function KnowledgeCenter() {
     };
   }, [selectedDocumentId]);
 
-  useEffect(() => {
+  useRequestEffect(() => {
+    if (!selectedDocumentId) return;
     let cancelled = false;
-    const loadMarkdown = async () => {
-      if (!selectedDocumentId) {
-        setDocumentMarkdown('');
-        return;
-      }
-      setMarkdownLoading(true);
-      try {
-        const res = await getKnowledgeDocumentMarkdown(selectedDocumentId);
-        const payload = res.data?.data ?? res.data ?? {};
-        if (!cancelled) {
-          setDocumentMarkdown(payload.markdown_content ?? '');
-        }
-      } catch {
-        if (!cancelled) {
-          setDocumentMarkdown((selectedDocument as any)?.markdown_content ?? '');
-        }
-      } finally {
-        if (!cancelled) {
-          setMarkdownLoading(false);
-        }
-      }
-    };
-    loadMarkdown();
-    return () => {
-      cancelled = true;
-    };
-  }, [selectedDocumentId, selectedDocument]);
+    getKnowledgeDocumentMarkdown(selectedDocumentId).then(res => {
+      const payload = res.data?.data ?? res.data ?? {};
+      if (!cancelled) setMarkdown({ id: selectedDocumentId, text: payload.markdown_content ?? '' });
+    }).catch(() => {
+      // The document list may already contain an inline copy, used by selectedRawText.
+      if (!cancelled) setMarkdown({ id: selectedDocumentId, text: '' });
+    });
+    return () => { cancelled = true; };
+  }, [selectedDocumentId, selectedDocument?.updated_at, selectedDocument?.markdown_content]);
 
   useEffect(() => {
     if (mode === 'ocr') {
@@ -485,7 +506,7 @@ export function KnowledgeCenter() {
         });
         const conversation = conversationRes.data?.data;
         const nextConversationId = conversation?.conversation_id ?? conversation?.id;
-        if (!nextConversationId) return;
+        if (cancelled || !nextConversationId) return;
         const messagesRes = await listKnowledgeAgentMessages(nextConversationId);
         if (!cancelled) {
           setAgentConversationId(nextConversationId);
@@ -775,8 +796,12 @@ export function KnowledgeCenter() {
     <div className="knowledge-center knowledge-vault">
       <div className={`knowledge-workbench unified-knowledge-workbench knowledge-vault-grid${libraryVisible ? '' : ' is-library-hidden'}${inspectorVisible ? '' : ' is-inspector-hidden'}`} style={{ '--knowledge-library-width': `${libraryWidth}px`, '--knowledge-inspector-width': `${inspectorWidth}px` } as CSSProperties}>
 
-        <aside className="knowledge-left-panel" hidden={!libraryVisible} aria-label="文档目录">
-          <Card className="knowledge-panel-card knowledge-library-card" title={<Space><FolderOutlined />知识库</Space>} extra={<Tooltip title="刷新文档"><Button type="text" size="small" icon={<ReloadOutlined />} aria-label="刷新文档" onClick={loadKnowledge} /></Tooltip>}>
+        {overlay && <div className="knowledge-panel-backdrop" aria-hidden="true" onClick={closePanel} />}
+        <aside id="knowledge-library" className="knowledge-left-panel" hidden={!libraryVisible} aria-label="文档目录">
+          <Card className="knowledge-panel-card knowledge-library-card" title={<Space><FolderOutlined />知识库</Space>} extra={<>
+            <Tooltip title="刷新文档"><Button type="text" size="small" icon={<ReloadOutlined />} aria-label="刷新文档" onClick={loadKnowledge} /></Tooltip>
+            {overlay === 'library' && panelClose}
+          </>}>
             <KnowledgeExplorer documents={explorerDocuments} selectedId={selectedDocumentId} onOpen={openDocument} />
             <Upload.Dragger className="knowledge-upload-dragger" customRequest={handleUpload} showUploadList={false} disabled={uploading}>
               <p className="ant-upload-drag-icon"><InboxOutlined /></p>
@@ -785,17 +810,26 @@ export function KnowledgeCenter() {
             </Upload.Dragger>
           </Card>
           <button type="button" className="knowledge-vault-switcher" onClick={() => navigate('/data-center/assets')}><DatabaseOutlined /><span>数据中心</span><SettingOutlined /></button>
-          {renderResizeHandle('library')}
+          {!compact && renderResizeHandle('library')}
         </aside>
 
-        <main className="knowledge-main-panel">
+        <main className="knowledge-main-panel" {...(overlay ? { inert: '' } : {})}>
           <div className="knowledge-tab-row">
-            <Tooltip title={libraryVisible ? '收起文档目录' : '展开文档目录'}><Button className="knowledge-sidebar-toggle" type="text" aria-label={libraryVisible ? '收起文档目录' : '展开文档目录'} aria-pressed={libraryVisible} icon={libraryVisible ? <MenuFoldOutlined /> : <MenuUnfoldOutlined />} onClick={() => setLibraryVisible(!libraryVisible)} /></Tooltip>
+            <Tooltip title={libraryVisible ? '收起文档目录' : '展开文档目录'}>
+              <Button ref={libraryTrigger} className="knowledge-sidebar-toggle" type="text"
+                aria-label={libraryVisible ? '收起文档目录' : '展开文档目录'} aria-expanded={libraryVisible} aria-controls="knowledge-library"
+                icon={libraryVisible ? <MenuFoldOutlined /> : <MenuUnfoldOutlined />}
+                onClick={() => compact ? setPanel('library') : setDesktopLibrary(!libraryVisible)} />
+            </Tooltip>
           <Tabs className="knowledge-file-tabs" type="editable-card" hideAdd activeKey={selectedDocumentId} onChange={openDocument} onEdit={(key, action) => { if (action === 'remove') closeDocument(String(key)); }} items={openDocumentIds.filter(id => documents.some(item => getKnowledgeDocumentId(item) === id)).map(id => ({ key: id, label: <span title={getKnowledgeDocumentTitle(documents.find(item => getKnowledgeDocumentId(item) === id)!)}><FileTextOutlined /> {getKnowledgeDocumentTitle(documents.find(item => getKnowledgeDocumentId(item) === id)!)}</span>, closable: openDocumentIds.length > 1 }))} />
           <div className="knowledge-tab-actions">
             <Tooltip title="搜索工作空间 · Ctrl / ⌘ K"><Button type="text" icon={<SearchOutlined />} aria-label="搜索工作空间" onClick={() => setCommandOpen(true)} /></Tooltip>
             <NotificationCenter />
-            <Tooltip title={inspectorVisible ? '收起文档信息' : '展开文档信息'}><Button type="text" icon={<OrderedListOutlined />} aria-label={inspectorVisible ? '收起文档信息' : '展开文档信息'} aria-pressed={inspectorVisible} onClick={() => setInspectorVisible(!inspectorVisible)} /></Tooltip>
+            <Tooltip title={inspectorVisible ? '收起文档信息' : '展开文档信息'}>
+              <Button ref={inspectorTrigger} type="text" icon={<OrderedListOutlined />}
+                aria-label={inspectorVisible ? '收起文档信息' : '展开文档信息'} aria-expanded={inspectorVisible} aria-controls="knowledge-inspector"
+                onClick={() => compact ? setPanel('inspector') : setDesktopInspector(!inspectorVisible)} />
+            </Tooltip>
           </div>
           </div>
           <Card
@@ -828,12 +862,12 @@ export function KnowledgeCenter() {
             ) : mode === 'graph' ? (
               <KnowledgeGraphCenterV2 embedded sourceDocumentId={selectedDocumentId} />
             ) : (
-              <article className="knowledge-note-content" ref={readerRef} aria-label="文档阅读区">
+              <article className="knowledge-note-content" ref={readerRef} aria-label="文档阅读区" tabIndex={0}>
                 {documentHeading}
                 {markdownLoading ? <Progress percent={70} status="active" showInfo={false} /> : null}
                 {selectedRawText ? (
                   mode === 'source' ? <pre className="knowledge-original-text">{selectedRawText}</pre> : <KnowledgeReader source={readerSource} />
-                ) : (
+                ) : !markdownLoading && (
                   <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前文档暂无可展示原文" />
                 )}
               </article>
@@ -841,12 +875,15 @@ export function KnowledgeCenter() {
           </Card>
         </main>
 
-        <aside className="knowledge-rag-panel knowledge-inspector" hidden={!inspectorVisible} aria-label="文档信息">
-          {renderResizeHandle('inspector')}
-          <div className="knowledge-inspector-tabs"><Segmented block value={inspectorTab} onChange={setInspectorTab} options={[{ label: '大纲', value: 'outline', icon: <OrderedListOutlined /> }, { label: '关联', value: 'links', icon: <LinkOutlined /> }, { label: '助手', value: 'assistant', icon: <RobotOutlined /> }]} /></div>
+        <aside id="knowledge-inspector" className="knowledge-rag-panel knowledge-inspector" hidden={!inspectorVisible} aria-label="文档信息">
+          {!compact && renderResizeHandle('inspector')}
+          <div className="knowledge-inspector-tabs">
+            <Segmented block value={inspectorTab} onChange={setInspectorTab} options={[{ label: '大纲', value: 'outline', icon: <OrderedListOutlined /> }, { label: '关联', value: 'links', icon: <LinkOutlined /> }, { label: '助手', value: 'assistant', icon: <RobotOutlined /> }]} />
+            {overlay === 'inspector' && panelClose}
+          </div>
           <div className="knowledge-inspector-body">
-          {inspectorTab === 'outline' && <section className="knowledge-outline-panel"><header><strong>文档大纲</strong><span>{outline.length} 个标题</span></header>{outline.length ? outline.map(item => item.type === 'heading' && <button key={item.id} type="button" style={{ paddingLeft: 12 + (item.level - 1) * 12 }} onClick={() => { setMode('original'); requestAnimationFrame(() => readerRef.current?.querySelector(`#${item.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })); }}>{item.text}</button>) : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前文档暂无标题" />}<div className="knowledge-inspector-properties"><h3>文档属性</h3><dl><dt>更新于</dt><dd>{selectedUpdatedAt === '-' ? '—' : new Date(selectedUpdatedAt).toLocaleString('zh-CN')}</dd><dt>关联对象</dt><dd>{selectedLinks.length} 个</dd><dt>内容长度</dt><dd>{selectedRawText.length.toLocaleString()} 字符</dd></dl></div></section>}
-          {inspectorTab === 'links' && <section className="knowledge-links-panel"><header><strong>关联对象</strong><span>{selectedLinks.length} 个</span></header>{selectedLinks.length ? selectedLinks.map((item, index) => <div className="knowledge-linked-object" key={index}><BranchesOutlined /><div><strong>{item.name || item.object_name || item.id || item.object_id}</strong><small>{item.type || item.object_type} · {item.id || item.object_id}</small></div></div>) : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无已确认关联" />}<Button block icon={<NodeIndexOutlined />} onClick={() => setMode('graph')}>查看文档图谱</Button></section>}
+          {inspectorTab === 'outline' && <section className="knowledge-outline-panel"><header><strong>文档大纲</strong><span>{outline.length} 个标题</span></header>{outline.length ? outline.map(item => item.type === 'heading' && <button key={item.id} type="button" style={{ paddingLeft: 12 + (item.level - 1) * 12 }} onClick={() => goToHeading(item.id)}>{item.text}</button>) : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前文档暂无标题" />}<div className="knowledge-inspector-properties"><h3>文档属性</h3><dl><dt>更新于</dt><dd>{selectedUpdatedAt === '-' ? '—' : new Date(selectedUpdatedAt).toLocaleString('zh-CN')}</dd><dt>关联对象</dt><dd>{selectedLinks.length} 个</dd><dt>内容长度</dt><dd>{selectedRawText.length.toLocaleString()} 字符</dd></dl></div></section>}
+          {inspectorTab === 'links' && <section className="knowledge-links-panel"><header><strong>关联对象</strong><span>{selectedLinks.length} 个</span></header>{selectedLinks.length ? selectedLinks.map((item, index) => <div className="knowledge-linked-object" key={index}><BranchesOutlined /><div><strong>{item.name || item.object_name || item.id || item.object_id}</strong><small>{item.type || item.object_type} · {item.id || item.object_id}</small></div></div>) : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无已确认关联" />}<Button block icon={<NodeIndexOutlined />} onClick={() => { closePanel(); setMode('graph'); }}>查看文档图谱</Button></section>}
           <div className="knowledge-assistant-tools" hidden={inspectorTab !== 'assistant'}>
           <Card
             className="knowledge-rag-card knowledge-intake-card"

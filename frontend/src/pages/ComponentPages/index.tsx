@@ -1,11 +1,19 @@
 import {flushSync} from 'react-dom';
+import { ArrowUpRight, TableProperties, X } from 'lucide-react';
+import RefreshButton from '@/components/RefreshButton';
+import OverlayHeading from '@/components/OverlayHeading';
 import React, {lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {useBlocker, useNavigate, useParams, useSearchParams} from 'react-router-dom';
-import {Alert, Button, Card, Col, Dropdown, Drawer, Modal, Popconfirm, Row, Select, Space, Spin, Tooltip, Typography, message} from 'antd';
+import {Alert, Button, Card, Col, Dropdown, Modal, Popconfirm, Row, Select, Space, Spin, Tooltip, Typography, message} from 'antd';
+import RecordDrawer from '@/components/RecordDrawer';
+import PageLoader from '@/components/PageLoader';
+import {deferEffect} from '@/utils/deferEffect';
+import { canKeepPreviousResult, currentResult, onWindowReturn, type QueryResult } from '@/utils/refresh';
 import {CheckCircleOutlined, DatabaseOutlined, FilterOutlined, HolderOutlined, HistoryOutlined, PlusOutlined, RedoOutlined, SaveOutlined, SkinOutlined, UndoOutlined} from '@/components/Icon/ant';
 import {ListConfigurationPreviewProvider} from './ListConfigurationPreview';
 import ResizeHandle from './ResizeHandle';
-import {dashboardStyleDefaults} from '../AppPrograms/analyticsWidgetAppearance';
+import {useComponentDrag} from './useComponentDrag';
+import {dashboardStyleDefaults, widgetAppearance} from '../AppPrograms/analyticsWidgetAppearance';
 import api, {getPlatformForm, listPlatformForms, type PlatformForm} from '@/services/api';
 import {diagnosticReference} from '@/services/errorDiagnostics';
 import {useAuthStore} from '@/stores/authStore';
@@ -19,8 +27,8 @@ import DynamicPage from '../DynamicPage';
 import type {RuntimeAnalyticsData} from '../AppPrograms/analyticsTypes';
 import {
   businessDataComponent, canvasDataDefinition, componentQuery, contextSourceId, listFilters, mergeListFilters, moveWidget,
-  pageDataSignature, pagePresentation, pendingDataCard, pendingSharedFilter, retainFilters, retainWidgetFilterQueries, widgetFilterSignature, widgetFrameHeight, widgetSourceId,
-  type FilterContribution, type PageDefinition, type PageState, type PageWidget, type SubmittedFilter,
+  pageDataSignature, pageFilterState, pagePresentation, pendingDataCard, pendingSharedFilter, retainFilters, retainWidgetFilterQueries, widgetFilterSignature, widgetFrameHeight, widgetSourceId,
+  widgetsById, type FilterContribution, type PageDefinition, type PageState, type PageWidget, type SubmittedFilter,
 } from './model';
 import Inspector, {pageSections, type BusinessTab, type Panel, type PropertyTarget, type WidgetTab} from './Inspector';
 import {defaultInspectorTab} from './inspectorCapabilities';
@@ -30,6 +38,12 @@ import '../AppPrograms/analytics-workspace.css';
 import './style.css';
 import '../AppPrograms/analytics-paper.css';
 import './surfaces.css';
+import { useEditorMotion } from './useEditorMotion';
+import './editMotion.css';
+import ChartViewSwitch from './ChartViewSwitch';
+import { sharedReference } from './readingMeasure';
+import { aggregateLinks, chartLinkText, dashboardScopes, fieldLabels, linkedChart, querySummary, statisticalResultComplete, widgetQueryKeys } from './dashboardContext';
+import './dashboardReading.css';
 import WidgetFrame from './WidgetFrame';
 import {resolvePresentation} from './presentation';
 import {normalizePublishCheck, type PublishCheck} from './publishCheck';
@@ -54,6 +68,17 @@ const unwrap = <T,>(response: {data: unknown}): T => {
 const isRevisionConflict = (failure: unknown) =>
   (failure as {response?: {status?: number}})?.response?.status === 409;
 const filterOperators: Record<string, string> = {contains:'包含', equals:'=', between:'范围', gte:'≥', lte:'≤', in:'属于'};
+function WidgetPending({ item }: { item: PageWidget }) {
+  if (item.type !== 'metric' && item.type !== 'chart') {
+    return <div className="component-widget-preview"><Spin delay={150} /></div>;
+  }
+  const appearance = widgetAppearance({ id: item.id, type: item.chartType ?? item.type, title: item.title, appearance: item.appearance });
+  const height = item.type === 'chart' ? (item.height ?? appearance.height)
+    : Math.round(appearance.valueFontSize * 1.2) + appearance.contentPadding * 2;
+  return <div className="component-widget-preview statistic-pending" style={{ height }} role="status" aria-label={`正在加载${item.title}`}>
+    <Spin delay={180} />
+  </div>;
+}
 type RouteExit = {proceed: () => void; reset: () => void};
 function NavigationGuard({enabled,reopensSource,onBlocked}: {enabled: boolean;reopensSource: boolean;onBlocked:(value: RouteExit)=>void}) {
   const blocker = useBlocker(({currentLocation,nextLocation})=>{
@@ -88,7 +113,7 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
   const [historyLoading,setHistoryLoading] = useState(false);
   const [pageHistory,setPageHistory] = useState<Array<{version:number;publishedAt:string;title:string;widgetCount:number}>>();
   const [draft, setDraft] = useState<PageDefinition>();
-  const [sources, setSources] = useState<Record<number, PlatformForm>>({});
+  const [sourceSnapshot, setSourceSnapshot] = useState<{scope: string; forms: Record<number, PlatformForm>}>();
   const [sourceErrors, setSourceErrors] = useState<Record<number,string>>({});
   const [publishedSourceState, setPublishedSourceState] = useState<{key:string; form?:PlatformForm; error?:string}>();
   const [editing, setEditing] = useState(false);
@@ -124,16 +149,23 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
   const pendingWidgetTab = useRef<WidgetTab>();
   const pageElement = useRef<HTMLDivElement>(null);
   const [chartFilters, setChartFilters] = useState<Record<string,string>>({});
-  const [drilldown, setDrilldown] = useState<{formId:number;field?:string;value?:string;title:string;search:string;filters:FilterContribution['filters']}>();
+  const [chartTables, setChartTables] = useState<Record<string, boolean>>({});
+  const [drilldown, setDrilldown] = useState<{formId:number;title:string;search:string;filters:FilterContribution['filters']}>();
+  const [drilldownActions, setDrilldownActions] = useState<HTMLDivElement | null>(null);
   const [submittedFilters, setSubmittedFilters] = useState<Record<string, SubmittedFilter>>({});
+  const [filterReset, setFilterReset] = useState(0);
   const [filters, setFilters] = useState<Record<string, string>>({});
-  const [data, setData] = useState<ComponentPageAnalyticsData>();
+  const [analyticsResult, setAnalyticsResult] = useState<QueryResult<ComponentPageAnalyticsData & {updatedAt?: Date}> & {
+    scope:string; widgetKeys:Map<string,string>;
+  }>();
+  const manualRefresh = useRef<{key:string; resolve:(ok:boolean)=>void}>();
   const [refreshKey, setRefreshKey] = useState(0);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [draftSaving, setDraftSaving] = useState(false);
   const [error, setError] = useState('');
   const [dataError, setDataError] = useState('');
-  const [loadingData, setLoadingData] = useState(false);
+  const [dataRequest, setDataRequest] = useState<{key: string; loading: boolean}>();
   const request = useRef(0);
   const resolvedIdentity = useRef<string>();
   const openedDesignLink = useRef<string>();
@@ -144,19 +176,28 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
     ()=>active && (canvasUsesDraft ? canvasDataDefinition(active) : active),
     [active,canvasUsesDraft],
   );
-  const widgetFilters = Object.fromEntries(
-    Object.entries(retainWidgetFilterQueries(dataDefinition,submittedFilters)).map(([id,{query}])=>[id,query]),
+  const loadIdentity = JSON.stringify([code,accountKey,startInEditor,businessDataFormId]);
+  const pageResolved = state?.code === code && resolvedIdentity.current === loadIdentity;
+  const publishedVersion = state?.publishedVersion;
+  const editingCanvas = editing && !previewing;
+  const designerSource = editingCanvas && admin;
+  const sourceScope = JSON.stringify([loadIdentity, designerSource]);
+  const sources = sourceSnapshot?.scope === sourceScope ? sourceSnapshot.forms : {};
+  const filterSession = JSON.stringify([loadIdentity, editing, publishedVersion, filterReset]);
+  const {queries: widgetFilters, pendingTargets, unavailableTargets} = pageFilterState(
+    dataDefinition, submittedFilters, filterSession, sources, sourceErrors,
   );
   const visibleChartFilters = canvasUsesDraft ? Object.fromEntries(
     Object.entries(chartFilters).filter(([id])=>dataDefinition?.widgets.some(item=>
       item.type==='chart'&&item.id===id&&item.dimension&&(item.interaction??'filter')==='filter')),
   ) : chartFilters;
-  const editingCanvas = editing && !previewing;
   const previewCanvas = previewing || draftPreview;
   const pageNoun = workspace ? '工作台' : ['analysis', 'analytics', 'dashboard', 'report'].includes(state?.hostForm?.kind ?? '') ? '看板' : '页面';
   const selectedWidget = active?.widgets.find(item=>item.id===selected);
   const sourceId = sourceEditor?.formId ?? (panel === 'widget' ? widgetSourceId(active, selectedWidget) : active?.sourceFormId);
   const sourceActive = Boolean(editing && draft && sourceEditor && sourceId);
+  const editorMode = sourceActive ? 'source' : editingCanvas ? 'edit' : previewCanvas ? 'preview' : 'view';
+  const captureOrder = useEditorMotion(pageElement, draft, editorMode === 'edit');
   const sourceDirty = sourceActive && sourceDraftStatus.dirty;
   const exitBusy = leaving || saving || (sourceActive && sourceDraftStatus.saving);
   const exitDirty = dirty || sourceDirty;
@@ -176,18 +217,17 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
     {label: '应用配置', to: '/studio'},
     {label: '业务数据', to: `/studio/business-data?form=${businessDataFormId}`},
   ], [businessDataFormId]);
-  useShellPageTitle(active?.title || '页面与组件', true, businessDataTrail);
+  useShellPageTitle(active?.title, true, businessDataTrail);
 
-  const loadIdentity = JSON.stringify([code,accountKey,startInEditor,businessDataFormId]);
-  useEffect(() => {
+  useEffect(() => deferEffect(() => {
     // Fast Refresh reruns effects: keep a loaded session for the same page/user kind.
-    // Mark only completed loads, so StrictMode's cancelled first request still retries.
     if(resolvedIdentity.current===loadIdentity)return;
     resolvedIdentity.current=undefined;
+    setChartTables({});
     let current = true;
     setSourceEditor(undefined);sourceInitialTab.current=undefined;pendingWidgetTab.current=undefined;setWidgetTab('basic');setPropertyTarget(undefined);
     setVersionConflict(false);setReloadPrompt(false);
-    setLoading(true); setError(''); setState(undefined); setDraft(undefined); setData(undefined); setFilters({}); setEditing(false); setPreviewing(false); setSources({}); setSelected(undefined); setPanel('widget');setPast([]);setFuture([]);
+    setLoading(true); setError(''); setState(undefined); setDraft(undefined); setAnalyticsResult(undefined); setFilters({}); setEditing(false); setPreviewing(false); setSourceSnapshot(undefined); setSelected(undefined); setPanel('widget');setPast([]);setFuture([]);
     (async () => {
       try {
         if (!code) return;
@@ -217,7 +257,7 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
       finally { if (current) setLoading(false); }
     })();
     return () => { current = false; };
-  }, [code, admin, loadIdentity, startInEditor, businessDataFormId]);
+  }), [code, admin, loadIdentity, startInEditor, businessDataFormId]);
 
   useEffect(() => {
     if (!designNavigationKey || !designTab || !editing || !state || !draft || !businessDataFormId || openedDesignLink.current === designNavigationKey) return;
@@ -249,7 +289,7 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
     setSourceEditor({tab:designTab,formId:businessDataFormId});
   }, [designNavigationKey, designTab, editing, state, draft, businessDataFormId, sourceEditor]);
 
-  useEffect(() => {
+  useEffect(() => deferEffect(() => {
     if (!admin) return;
     let current = true;
     Promise.allSettled([listPlatformForms(), api.get('/admin/roles')]).then(results => {
@@ -261,22 +301,29 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
       if (results[1].status === 'fulfilled') setRoles(unwrap(results[1].value));
     });
     return () => { current = false; };
-  }, [admin, refreshKey]);
+  }), [accountKey, admin, refreshKey]);
 
-  const sourceIdsKey = JSON.stringify([...new Set([active?.sourceFormId, ...(active?.widgets || []).map(item=>widgetSourceId(active,item))].filter((id): id is number=>Boolean(id)))].sort());
+  const sourceIds = new Set([active?.sourceFormId, ...(active?.widgets || []).map(item=>widgetSourceId(active,item))].filter((id): id is number=>Boolean(id)));
+  const sourceIdsKey = JSON.stringify([...sourceIds].sort());
   useEffect(() => {
+    if (!pageResolved) return;
     let current = true;
     const ids: number[] = JSON.parse(sourceIdsKey);
-    setSources(previous=>Object.fromEntries(Object.entries(previous).filter(([id])=>ids.includes(Number(id)))));
+    setSourceSnapshot(previous=>({
+      scope: sourceScope,
+      forms: previous?.scope === sourceScope
+        ? Object.fromEntries(Object.entries(previous.forms).filter(([id])=>ids.includes(Number(id)))) : {},
+    }));
     setSourceErrors({});
     Promise.all(ids.map(async id => {
       try {
-        const response = await getPlatformForm(id, editingCanvas && admin ? {schema:'draft', scope:'designer'} : {schema:'published',scope:'list'});
-        if(current)setSources(previous=>({...previous,[id]:unwrap<PlatformForm>(response)}));
+        const response = await getPlatformForm(id, designerSource ? {schema:'draft', scope:'designer'} : {schema:'published',scope:'list'});
+        if(current)setSourceSnapshot(previous=>previous?.scope === sourceScope
+          ? {scope: sourceScope, forms: {...previous.forms, [id]: unwrap<PlatformForm>(response)}} : previous);
       } catch(failure) { if(current)setSourceErrors(previous=>({...previous,[id]:errorText(failure)})); }
     }));
     return ()=>{current=false;};
-  }, [sourceIdsKey, refreshKey, editingCanvas, admin]);
+  }, [pageResolved, sourceScope, sourceIdsKey, refreshKey, designerSource]);
 
   useEffect(() => {
     if (!publishedSourceId || !publishedSourceKey) return;
@@ -291,9 +338,22 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
 
   const filterFieldsKey = JSON.stringify(active?.filterFields || []);
   useEffect(() => { setFilters(previous => retainFilters(previous, JSON.parse(filterFieldsKey))); }, [filterFieldsKey]);
-  const publishedVersion = state?.publishedVersion;
   const dataSignature = pageDataSignature(dataDefinition);
-  const filterSignature = JSON.stringify([filters,visibleChartFilters,widgetFilters]);
+  const aggregateCharts = aggregateLinks(dataDefinition, visibleChartFilters);
+  const aggregateFilters = aggregateLinks(dataDefinition, widgetFilters);
+  const filterSignature = JSON.stringify([aggregateCharts,aggregateFilters]);
+  // Refreshes keep mounted charts and their current legend/scroll state. Never present
+  // the previous account, version, draft or filter's result as a new query.
+  const scope = JSON.stringify([loadIdentity, publishedVersion, canvasUsesDraft, dataSignature, filters]);
+  const analyticsKey = JSON.stringify([scope, filterSignature]);
+  const widgetKeys = useMemo(() => widgetQueryKeys(dataDefinition, aggregateFilters, aggregateCharts), [dataDefinition, filterSignature]);
+  const data = currentResult(analyticsResult, analyticsKey);
+  // A new query is already pending on its first render, before the request effect runs.
+  const waitingForFilters = pendingTargets.size > 0;
+  const loadingData = Boolean(code && dataDefinition && (publishedVersion || canvasUsesDraft)
+    && (waitingForFilters || dataRequest?.key !== analyticsKey || dataRequest.loading));
+  const dataForWidget = (id: string) => data ?? (loadingData && analyticsResult?.scope === scope
+    && widgetKeys.has(id) && analyticsResult.widgetKeys.get(id) === widgetKeys.get(id) ? analyticsResult.value : undefined);
   useLayoutEffect(() => {
     if (!editingCanvas || !draft || saving || sourceActive) return;
     const {definition, merged} = mergeListFilters(draft);
@@ -308,42 +368,65 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
   }, [draft, editingCanvas, saving, selected, sourceActive]);
 
   const refresh = useCallback(() => setRefreshKey(value => value + 1), []);
+  const refreshDashboard = () => new Promise<boolean>(resolve => {
+    if (manualRefresh.current || loadingData) return resolve(false);
+    manualRefresh.current = {key:analyticsKey, resolve};
+    refresh();
+  });
   useEffect(() => {
-    if (editing || !publishedVersion) return;
-    const resume = () => { if (document.visibilityState === 'visible') refresh(); };
-    window.addEventListener('focus', resume);
-    document.addEventListener('visibilitychange', resume);
-    return () => { window.removeEventListener('focus', resume); document.removeEventListener('visibilitychange', resume); };
-  }, [editing, publishedVersion, refresh]);
-  const chartBindingsSignature = JSON.stringify(dataDefinition?.widgets.filter(item=>item.type==='chart')
+    if (!pageResolved || editing || !publishedVersion || loadingData) return;
+    return onWindowReturn(refresh);
+  }, [pageResolved, editing, publishedVersion, loadingData, refresh]);
+  const chartBindingsSignature = JSON.stringify(dataDefinition && widgetsById(dataDefinition.widgets.filter(item=>item.type==='chart'))
     .map(item=>[item.id,widgetSourceId(dataDefinition,item),item.targetWidgetIds,item.dimension,item.interaction]));
   useEffect(() => {setChartFilters({});setDrilldown(undefined);},[code,chartBindingsSignature,editing,publishedVersion]);
-  useEffect(()=>{setSubmittedFilters({});},[code,editing,publishedVersion]);
-  useEffect(()=>{setSubmittedFilters(current=>retainWidgetFilterQueries(active,current));},[active]);
+  useEffect(()=>{setSubmittedFilters(current=>retainWidgetFilterQueries(active,current,filterSession));},[active,filterSession]);
   useEffect(()=>{setFilters({});},[active?.sourceFormId]);
   useEffect(() => {
     const seconds = active?.style?.refreshInterval || 0;
-    if (editing || seconds <= 0) return;
+    if (!pageResolved || editing || loadingData || seconds <= 0) return;
     const timer = window.setInterval(()=>{if(document.visibilityState==='visible')refresh();},seconds*1000);
     return ()=>window.clearInterval(timer);
-  },[editing,active?.style?.refreshInterval,refresh]);
+  },[pageResolved,editing,loadingData,active?.style?.refreshInterval,refresh]);
   useEffect(() => {
-    if (!code || !dataDefinition || (!publishedVersion && !canvasUsesDraft)) return;
+    if (!pageResolved || waitingForFilters || !code || !dataDefinition || (!publishedVersion && !canvasUsesDraft)) return;
     let current = true;
     const token = ++request.current;
-    setLoadingData(true); setDataError(''); setData(undefined);
-    const query = {filters,filter_queries:widgetFilters,chart_values:visibleChartFilters};
+    const manual = manualRefresh.current;
+    let applied = false;
+    const finish = (ok: boolean) => {
+      if (!manual || manualRefresh.current !== manual) return;
+      manualRefresh.current = undefined;
+      manual.resolve(ok && manual.key === analyticsKey);
+    };
+    setDataRequest({key: analyticsKey, loading: true});
+    if (!data) setDataError('');
+    const query = {filters,filter_queries:aggregateFilters,chart_values:aggregateCharts};
     api.post(`/pages/${code}/${canvasUsesDraft?'preview':'data'}`, canvasUsesDraft?{definition:dataDefinition,...query}:query).then(response => {
       if (!current || token !== request.current) return;
       if (!canvasUsesDraft && response.data.publishedVersion !== publishedVersion) {
+        setAnalyticsResult(undefined);
         setDataError('页面已发布新版本，请重新加载页面'); return;
       }
       const analytics = response.data.analyticsData;
-      setData(analytics ? {...analytics, diagnostic: diagnosticReference(response.headers)} : undefined);
-    }).catch(failure => { if (current) setDataError(errorText(failure)); })
-      .finally(() => { if (current) setLoadingData(false); });
-    return () => { current = false; };
-  }, [code, filterSignature, dataSignature, publishedVersion, refreshKey, canvasUsesDraft]);
+      applied = statisticalResultComplete(dataDefinition, analytics);
+      const updatedAt = applied ? new Date() : data?.updatedAt;
+      setDataError('');
+      setAnalyticsResult(analytics ? {key: analyticsKey, scope, widgetKeys,
+        value: {...analytics, updatedAt, diagnostic: diagnosticReference(response.headers)}} : undefined);
+    }).catch(failure => {
+      if (!current || token !== request.current) return;
+      if (!canKeepPreviousResult(failure)) setAnalyticsResult(undefined);
+      setDataError(errorText(failure));
+    })
+      .finally(() => {
+        if (current && token === request.current) {
+          setDataRequest({key: analyticsKey, loading: false});
+          finish(applied);
+        }
+      });
+    return () => { current = false; finish(false); };
+  }, [pageResolved, waitingForFilters, analyticsKey, refreshKey]);
 
   useEffect(() => {
     if (!exitDirty && !exitBusy) return;
@@ -354,6 +437,7 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
   const reportBlocked = useCallback((value:RouteExit)=>{routeExit.current=value;setExitError('');setExitPrompt(true);},[]);
   const changeDraft = (next:PageDefinition) => {
     if (!draft || saving || JSON.stringify(next)===JSON.stringify(draft)) return;
+    captureOrder(next);
     setPast(history=>[...history.slice(-79),draft]);setFuture([]);setDraft(next);setPublishCheck(undefined);
   };
   const componentPageTitle = active?.title || draft?.title;
@@ -408,10 +492,12 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
   });
   const undo = () => {
     if (!draft || !past.length || saving) return;
+    captureOrder(past[past.length - 1]);
     setFuture(history=>[draft,...history]);setDraft(past[past.length-1]);setPast(history=>history.slice(0,-1));setPublishCheck(undefined);
   };
   const redo = () => {
     if (!draft || !future.length || saving) return;
+    captureOrder(future[0]);
     setPast(history=>[...history,draft]);setDraft(future[0]);setFuture(history=>history.slice(1));setPublishCheck(undefined);
   };
 
@@ -481,6 +567,8 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
     if (applied.search) conditions.push(`关键词 ${applied.search}`);
     const wait = !selectedSource ? '请先选择业务来源'
       : selectedWidget.type==='chart' && !selectedWidget.dimension ? '请先选择分组字段'
+      : pendingTargets.has(id) ? '正在加载筛选条件'
+      : unavailableTargets.has(id) ? '关联筛选暂不可用'
       : !applied.ready ? '请先填写必填筛选条件并查询' : undefined;
     return {
       signature: JSON.stringify([code, id, selectedSource, selectedWidget.dimension, selectedWidget.chartType,
@@ -511,6 +599,7 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
   });
   const save = async (publish: boolean) => {
     if (!draft || !state || saving || versionConflict) return false;
+    setDraftSaving(!publish);
     setSaving(true);setError('');setPublishError('');
     try {
       const response = await api.request<PageState>({url: `/pages/${code}/${publish ? 'publish' : 'draft'}`, method: publish ? 'POST' : 'PUT', data: {definition: draft, expectedRevision: state.revision}});
@@ -524,7 +613,7 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
       else setError(errorText(failure));
       return false;
     }
-    finally { setSaving(false); }
+    finally { setDraftSaving(false); setSaving(false); }
   };
   const closeSourceEditor = () => {
     setSourceEditor(undefined);
@@ -594,7 +683,9 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
     const target = draft.widgets[index + offset];
     if (target) changeDraft(moveWidget(draft, id, target.id));
   };
+  const componentDrag = useComponentDrag(editingCanvas && !sourceActive && !loading);
   const dropComponent = (event: React.DragEvent, target?: string) => {
+    componentDrag.finish();
     if (!editingCanvas || !draft) return;
     event.preventDefault(); event.stopPropagation();
     const type = event.dataTransfer.getData('component/type');
@@ -689,7 +780,7 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
       const selection = latest.definition.widgets.find(widget=>widget.id===selected) ?? latest.definition.widgets.find(widget=>widget.type!=='record-filter') ?? latest.definition.widgets[0];
       setState(latest);setDraft(latest.definition);setSelected(selection?.id);setPropertyTarget(undefined);
       setError('');setPublishError('');setSectionError('');setVersionConflict(false);setReloadPrompt(false);
-      setPast([]);setFuture([]);setFilters({});setChartFilters({});setSubmittedFilters({});refresh();
+      setPast([]);setFuture([]);setFilters({});setChartFilters({});setFilterReset(value=>value+1);refresh();
       message.success('已加载最新草稿');
     } catch (failure) {
       setReloadError(errorText(failure));
@@ -740,7 +831,7 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
     const pageFilters = formId===active.sourceFormId ? externalFilters : [];
     setDrilldown({formId,title:`${item.title} · 来源明细`,search:query.search,filters:[...pageFilters,...query.filters]});
   };
-  const renderWidget = (item: PageWidget, fitTableHeight: boolean) => {
+  const renderWidget = (item: PageWidget, fitTableHeight: boolean, chartAsTable: boolean, chartValue?: string) => {
     const registration = widgetRegistry[item.type];
     const Renderer = widgetRenderers.get(item.type);
     if (!Renderer) return <Alert type="warning" showIcon message="此组件未注册" />;
@@ -759,18 +850,25 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
       if (!boundId) return <Alert type="info" showIcon message="请为此组件选择业务数据来源" description="右键打开组件属性，选择业务来源。" />;
       if (sourceErrors[boundId]) return <Alert type="warning" showIcon message="此组件的数据来源暂不可用" description={sourceErrors[boundId]} />;
       source = sources[boundId];
-      if (!source) return <div className="component-widget-preview"><Spin /></div>;
+      if (!source) return <WidgetPending item={item} />;
       pageFilters = boundId === active?.sourceFormId ? externalFilters : [];
       if (canvasUsesDraft && active && pendingDataCard(active, item) === 'dimension') {
         return <Alert type="info" showIcon message="请选择分组字段" description="在组件属性的「数据」页签选择新来源的分组字段。" />;
       }
     }
+    if (pendingTargets.has(item.id) && registration.usesPageQuery) return <WidgetPending item={item} />;
+    if (unavailableTargets.has(item.id) && registration.usesPageQuery) {
+      return <Alert type="warning" showIcon message="关联筛选暂不可用" description="请检查筛选栏的加载提示后重试。" />;
+    }
     const query = registration.usesPageQuery && dataDefinition
       ? componentQuery(dataDefinition, widgetFilters, visibleChartFilters, item.id) : undefined;
     if (registration.usesPageQuery && !query?.ready) {
-      return <Alert type="info" showIcon message="请先填写必填筛选条件并查询" description="关联的筛选组件校验通过后，将显示列表数据。" />;
+      return <Alert type="info" showIcon message="请先填写必填筛选条件并查询" />;
     }
 
+    const chartInteractive = editingCanvas || Boolean(source && query && item.dimension && item.interaction !== 'none'
+      && (item.interaction === 'navigate' ? source.code : item.interaction === 'drilldown' || item.targetWidgetIds?.length
+        || (source.id === active?.sourceFormId && active.filterFields.includes(item.dimension))));
     const onChartInteract = (value: string) => {
       if(editingCanvas){selectWidget(item.id);return;}
       if(!source||!query||!item.dimension||item.interaction==='none')return;
@@ -781,20 +879,29 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
         }
         return;
       }
-      if(item.interaction==='drilldown'){setDrilldown({formId:source.id,field:item.dimension,value,title:item.title+' · '+value,search:query.search,filters:[...pageFilters,...query.filters,{field:item.dimension,op:'equals',value}]});return;}
+      if(item.interaction==='drilldown'){setDrilldown({formId:source.id,title:item.title+' · 来源明细',search:query.search,filters:[...pageFilters,...query.filters,{field:item.dimension,op:'equals',value}]});return;}
       if(item.targetWidgetIds?.length){setChartFilters(previous=>{const next={...previous};if(next[item.id]===value)delete next[item.id];else next[item.id]=value;return next;});}
       else if(source.id===active?.sourceFormId&&active?.filterFields.includes(item.dimension))chooseFilter(item.dimension,value);
     };
-    return <Suspense fallback={<div className="component-widget-preview"><Spin /></div>}>
-      <Renderer widget={item} definition={active} source={source} query={query} pageFilters={pageFilters}
+    const widgetData = dataForWidget(item.id);
+    if ((item.type === 'chart' || item.type === 'metric') && loadingData && !widgetData) return <WidgetPending item={item} />;
+    return <Suspense fallback={<WidgetPending item={item} />}>
+      <Renderer key={item.type==='record-filter' ? filterSession : undefined}
+        dashboardView={dashboardView} widget={item} definition={active} source={source} query={query} pageFilters={pageFilters}
         fitTableHeight={fitTableHeight} editing={editing} editingCanvas={editingCanvas} previewCanvas={previewCanvas}
-        publishedVersion={publishedVersion} refreshKey={refreshKey} loadingData={loadingData} data={data} dataError={dataError}
-        onFilterChange={filter=>setSubmittedFilters(previous=>({...previous,[item.id]:{signature:widgetFilterSignature(active!,item),query:filter}}))}
+        publishedVersion={publishedVersion} refreshKey={refreshKey} data={widgetData} dataError={widgetData ? '' : dataError}
+        onFilterChange={filter=>setSubmittedFilters(previous=>{
+          if (filter) return {...previous,[item.id]:{signature:widgetFilterSignature(active!,item,filterSession),query:filter}};
+          const next = {...previous};
+          delete next[item.id];
+          return next;
+        })}
+        chartAsTable={chartAsTable} chartInteractive={chartInteractive} activeCategory={chartValue}
         onChartInteract={onChartInteract} onMutated={refresh} renderWorkspaceWidget={renderWorkspaceWidget} />
     </Suspense>;
   };
 
-  if (loading) return <div className="component-page-loading"><Spin size="large" /></div>;
+  if (loading || (state && !pageResolved)) return <PageLoader />;
   const publishable = Boolean(draft && (!state?.publishedVersion || JSON.stringify(draft)!==JSON.stringify(state.publishedDefinition)));
   const hasUnpublishedDraft = state && JSON.stringify(state.definition)!==JSON.stringify(state.publishedDefinition);
   const selectWidget = (id:string) => {
@@ -813,21 +920,39 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
     ? <Alert type="warning" showIcon message="看板版本已更新" description="本地修改仍保留。可先核对改动，再加载最新草稿继续配置。" action={reloadAction} />
     : error && <Alert type="error" showIcon message={error} />;
   const onlyWidget = active?.widgets.length === 1 ? active.widgets[0] : undefined;
+  const dashboardView = !editingCanvas && !sourceActive && !workspace
+    && Boolean(active?.widgets.some(widget => widget.type === 'metric' || widget.type === 'chart'));
   const singleRecordList = !sourceActive && !workspace && onlyWidget?.type === 'record-list';
-  const showPageFilters = Boolean(active?.filterFields.length || Object.keys(chartFilters).length);
+  const showPageFilters = Boolean(active?.filterFields.length || (!dashboardView && Object.keys(chartFilters).length));
+  const scopes = dashboardView && active ? dashboardScopes(active, widgetFilters, externalFilters, visibleChartFilters, sources) : undefined;
+  const detailConditions = drilldown ? querySummary(drilldown, fieldLabels(sources[drilldown.formId])) : [];
+  const detailSource = drilldown && sources[drilldown.formId]?.name;
+  const detailSummary = [detailSource, ...detailConditions].filter(Boolean).join(' · ');
+  const compactSummary = detailSummary.length <= 18 && detailConditions.length <= 1;
+  const toolbarRefresh = dashboardView && !editing;
+  const showLinkReset = dashboardView && active?.widgets.some(widget => {
+    if (!linkedChart(widget)) return false;
+    const header = resolvePresentation(active, widget, true).header;
+    return !header.visible || !header.actionsVisible;
+  });
   const filterLayout = active?.filterFields.length ? active.style?.filterTheme ?? 'toolbar' : 'toolbar';
   const canvas = <main className={'analytics-workspace-canvas component-page-canvas component-filter-layout-'+filterLayout} aria-label="业务页面画布" tabIndex={admin?0:undefined}>
     {!editingCanvas&&errorNotice}
+    {data && dataError && <Alert type="warning" showIcon message="刷新失败，当前显示上次加载的统计结果。" description={dataError}
+      action={<Button size="small" disabled={loadingData} onClick={refresh}>重试</Button>} />}
     {active&&<>
       {showPageFilters&&<div className="runtime-analytics-filters component-page-filters">
-        <div className="analytics-filter-heading"><span><FilterOutlined /> {active.filterFields.length?'全局筛选':'业务数据'}</span><Button type="text" size="small" aria-label="刷新页面数据" onClick={refresh} loading={loadingData}>刷新</Button></div>
+        <div className="analytics-filter-heading"><span><FilterOutlined /> {active.filterFields.length?'全局筛选':'业务数据'}</span>{!toolbarRefresh && <Button type="text" size="small" aria-label="刷新页面数据" onClick={refresh} loading={loadingData}>刷新</Button>}</div>
         {(!!active.filterFields.length||Object.keys(chartFilters).length>0)&&<Space wrap>{active.filterFields.map(field=><Select key={field} aria-label={globalLabels[field]||field} placeholder={globalLabels[field]||field} allowClear showSearch disabled={!data||Boolean(data.errors?.length)} value={filters[field]} options={(data?.filterOptions?.[field]||[]).map(value=>({label:value,value}))} onChange={value=>chooseFilter(field,value)} />)}<Button onClick={()=>{setFilters({});setChartFilters({});}}>清除全局与图表条件</Button></Space>}
       </div>}
       {!active.widgets.length&&<div className="component-page-empty"><Typography.Title level={4}>空白页面</Typography.Title><Typography.Paragraph>{admin&&!previewCanvas?'右键添加组件，开始搭建业务页面。':'此页面暂未添加组件。'}</Typography.Paragraph></div>}
       <div className="component-page-grid" onDragOver={event=>{if(editingCanvas)event.preventDefault();}} onDrop={event=>dropComponent(event)}>
         <Row gutter={[singleRecordList ? 0 : active.style?.componentGap??12,active.style?.componentGap??12]}>{active.widgets.map(item=>{
           const appearance = item.appearance;
-          const presentation = resolvePresentation(active, item);
+          const presentation = resolvePresentation(active, item, dashboardView);
+          const compactHeading = dashboardView && (item.type === 'metric' || item.type === 'chart')
+            && !presentation.header.divider && item.presentation?.header?.padding == null
+            && active.style?.componentDefaults?.header?.padding == null;
           const titleAlign = appearance?.titleAlign ?? 'left';
           const canonFrame = item.type==='record-list'||item.type==='record-filter';
           const titleStyle: React.CSSProperties = {
@@ -842,39 +967,59 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
           };
           const frameHeight = widgetFrameHeight(item);
           const fitTableHeight = item.type === 'record-list' && frameHeight != null;
+          const canSwitchChart = dashboardView && item.type === 'chart' && item.chartType !== 'rank-table'
+            && presentation.header.visible && presentation.header.actionsVisible;
+          const chartAsTable = canSwitchChart && chartTables[item.id] === true;
+          const scope = scopes?.get(item.id);
+          const linkedField = dashboardView && item.type === 'chart' && (item.interaction ?? 'filter') === 'filter'
+            && !item.targetWidgetIds?.length && item.dimension && active.filterFields.includes(item.dimension)
+            && widgetSourceId(active, item) === active.sourceFormId ? item.dimension : undefined;
+          const chartValue = linkedField ? filters[linkedField] : visibleChartFilters[item.id];
+          const linkControl = dashboardView && (linkedChart(item) || linkedField);
           const columnStyle = {
             '--component-column-width': `${item.width / 24 * 100}%`,
             ...(item.customWidth ? {flex:`0 0 ${item.customWidth}px`,maxWidth:'100%'} : {}),
           } as React.CSSProperties;
-          const showsMetricRecords = !editingCanvas && item.type==='metric' && Boolean(data?.widgets?.[item.id])
-            && !dataError && !(data?.widgetErrors?.[item.id] ?? data?.errors)?.length
+          const widgetData = dataForWidget(item.id);
+          const showsMetricRecords = !editingCanvas && item.type==='metric' && Boolean(widgetData?.widgets?.[item.id])
+            && !dataError && !(widgetData?.widgetErrors?.[item.id] ?? widgetData?.errors)?.length
             && componentQuery(dataDefinition!,widgetFilters,visibleChartFilters,item.id).ready;
-          return <Col key={item.id} span={24} style={columnStyle}>
+          return <Col key={item.id} span={24} style={columnStyle} data-reading-width={dashboardView && !item.customWidth ? item.width : undefined} data-reading-type={item.type}>
           <WidgetFrame data-component-widget-id={item.id} data-fit-list-height={fitTableHeight || undefined} presentation={presentation} canon={canonFrame}
-            style={{height:frameHeight}}
+            data-compact-heading={compactHeading || undefined} style={{height:frameHeight}}
             className={'component-page-widget component-page-widget-'+item.type+(editingCanvas?' analytics-editable-widget':'')+(editingCanvas&&panel==='widget'&&selected===item.id?' analytics-selected-widget':'')}
-            onDragOver={event=>{if(editingCanvas)event.preventDefault();}} onDrop={event=>dropComponent(event,item.id)}
+            onDragOver={componentDrag.over} onDragLeave={componentDrag.leave} onDrop={event=>dropComponent(event,item.id)}
             onClick={event=>{if(editingCanvas&&!(event.target instanceof Element&&event.target.closest('input,textarea,button,a,[role="combobox"]')))selectWidget(item.id);}}
-            heading={<div style={titleStyle}>{editingCanvas?<button className="analytics-widget-select"
+            heading={<div style={titleStyle} title={dashboardView ? sharedReference(item) : undefined}>{editingCanvas?<button className="analytics-widget-select"
               style={{justifyContent:titleAlign==='center'?'center':titleAlign==='right'?'flex-end':'flex-start',textAlign:'inherit'}} type="button" draggable disabled={saving||sourceActive} aria-label={'配置'+item.title}
               onClick={()=>selectWidget(item.id)}
               onKeyDown={event=>{if(event.altKey&&['ArrowUp','ArrowDown'].includes(event.key)){event.preventDefault();move(item.id,event.key==='ArrowUp'?-1:1);}}}
-              onDragStart={event=>{selectWidget(item.id);event.dataTransfer.setData('component/id',item.id);event.dataTransfer.effectAllowed='move';}}
-              onDragOver={event=>event.preventDefault()} onDrop={event=>dropComponent(event,item.id)}><HolderOutlined />{item.title}</button>:item.title}</div>}
+              onDragStart={event=>{selectWidget(item.id);componentDrag.start(event,item.id);}} onDragEnd={componentDrag.finish}
+              onDragOver={event=>event.preventDefault()} onDrop={event=>dropComponent(event,item.id)}><HolderOutlined />{item.title}</button>:item.title}
+              {scope && <Tooltip title={scope.detail} trigger={['hover','focus','click']}>
+                <span tabIndex={0} className="dashboard-scope" data-active={scope.applied || undefined}>{scope.text}</span>
+              </Tooltip>}</div>}
             description={appearance?.subtitle?.trim()?<div style={{fontSize:appearance.subtitleFontSize,color:appearance.subtitleColor,textAlign:appearance.subtitleAlign,lineHeight:appearance.subtitleFontSize?1.5:undefined}}>{appearance.subtitle}</div>:undefined}
-            actions={(item.type==='record-list'||item.type==='record-filter'||chartFilters[item.id]!==undefined||showsMetricRecords)?<Space size={6}>
+            actions={(item.type==='record-list'||item.type==='record-filter'||linkControl||chartValue!==undefined||showsMetricRecords||canSwitchChart)?<Space size={6}>
               {(item.type==='record-list'||item.type==='record-filter')&&<span className="component-list-header-actions" id={`component-toolbar-${item.id}`} />}
-              {chartFilters[item.id]!==undefined&&<Button type="text" size="small" onClick={()=>setChartFilters(previous=>{const next={...previous};delete next[item.id];return next;})}>清除联动</Button>}
-              {showsMetricRecords&&<Tooltip title="查看当前筛选范围内的来源记录"><Button type="text" size="small"
-                aria-label={`查看${item.title}来源明细`} onClick={()=>openMetricRecords(item)}>查看明细</Button></Tooltip>}
+              {(linkControl || chartValue !== undefined) && <button type="button" className="dashboard-link-value"
+                aria-label={`清除${item.title}的联动条件 ${chartValue ?? ''}`} title={`清除联动 · ${chartValue ?? ''}`}
+                disabled={chartValue === undefined} onClick={()=>linkedField ? chooseFilter(linkedField) :
+                  setChartFilters(previous=>{const next={...previous};delete next[item.id];return next;})}>
+                <span>{chartValue !== undefined && (chartLinkText(chartValue) || '空值')}</span><X size={14} strokeWidth={1.85} aria-hidden />
+              </button>}
+              {canSwitchChart && <ChartViewSwitch widget={item} table={chartAsTable}
+                onChange={table => setChartTables(current => ({ ...current, [item.id]: table }))} />}
+              {showsMetricRecords&&<Tooltip title="查看当前筛选范围内的来源记录"><Button type="text" size="small" className="metric-record-link"
+                aria-label={`查看${item.title}来源明细`} onClick={()=>openMetricRecords(item)}>查看明细<ArrowUpRight aria-hidden size={14} strokeWidth={1.75}/></Button></Tooltip>}
             </Space>:undefined}
             editorHandle={editingCanvas&&(!presentation.header.visible||!presentation.header.titleVisible)?<button className="analytics-widget-select"
               style={{justifyContent:titleAlign==='center'?'center':titleAlign==='right'?'flex-end':'flex-start',textAlign:'inherit'}} type="button" draggable disabled={saving||sourceActive} aria-label={'配置'+item.title}
               onClick={()=>selectWidget(item.id)}
               onKeyDown={event=>{if(event.altKey&&['ArrowUp','ArrowDown'].includes(event.key)){event.preventDefault();move(item.id,event.key==='ArrowUp'?-1:1);}}}
-              onDragStart={event=>{selectWidget(item.id);event.dataTransfer.setData('component/id',item.id);event.dataTransfer.effectAllowed='move';}}
+              onDragStart={event=>{selectWidget(item.id);componentDrag.start(event,item.id);}} onDragEnd={componentDrag.finish}
               onDragOver={event=>event.preventDefault()} onDrop={event=>dropComponent(event,item.id)}><HolderOutlined />{item.title}</button>:undefined}>
-            {renderWidget(item, fitTableHeight)}
+            {renderWidget(item, fitTableHeight, chartAsTable, chartValue)}
             {editingCanvas&&!saving&&!sourceActive&&<ResizeHandle title={item.title} onCommit={size=>{if(draft)changeDraft({...draft,widgets:draft.widgets.map(widget=>widget.id===item.id?{...widget,...size,...(size.customHeight!=null?{heightPercent:null}:{})}:widget)});}}/>}
           </WidgetFrame>
         </Col>;})}</Row>
@@ -920,7 +1065,12 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
     <Tooltip title="重做"><Button type="text" aria-label="重做" icon={<RedoOutlined />} disabled={!future.length||saving||sourceActive} onClick={redo} /></Tooltip>
     {panel==='widget'&&selectedWidget&&<Tooltip title="组件版本管理"><Button type="text" aria-label="组件版本管理" icon={<HistoryOutlined />} loading={historyLoading} disabled={saving||historyLoading||sourceActive||(widgetTab!=='basic'&&widgetTab!=='data')} onClick={()=>void openSectionHistory()} /></Tooltip>}
   </Space></div>;
-  const page = <div ref={pageElement} style={{'--analytics-paper':active?.style?.background||dashboardStyleDefaults.background, '--analytics-grid-size':`${active?.style?.gridSize??dashboardStyleDefaults.gridSize}px`, '--analytics-card-opacity':active?.style?.cardOpacity??dashboardStyleDefaults.cardOpacity, '--analytics-card-blur':`${active?.style?.cardBlur??dashboardStyleDefaults.cardBlur}px`} as React.CSSProperties} data-card-border={active?.style?.cardBorder??'light'} className={'component-page analytics-workspace'+(workspace?' component-workbench':'')+(editingCanvas?' analytics-workspace-configuring':'')+(sourceActive?' component-page-source-open':'')}
+  const editLabel = sourceActive ? '正在编辑业务来源' : previewCanvas ? '草稿预览' : editing ? '编辑草稿' : '已发布版本';
+  const editorSaving = sourceActive ? sourceDraftStatus.saving : draftSaving;
+  const editorChanged = sourceActive ? sourceDirty : dirty;
+  const editState = editorSaving ? '正在保存…' : editorChanged ? '未保存修改' : sourceActive ? ''
+    : (editing || previewCanvas) && hasUnpublishedDraft ? '草稿待发布' : state?.publishedVersion ? 'v' + state.publishedVersion : '';
+  const page = <div ref={pageElement} data-editor-mode={editorMode} data-dashboard-view={dashboardView || undefined} style={{'--analytics-paper':active?.style?.background||(dashboardView?'var(--mf-bg)':dashboardStyleDefaults.background), '--analytics-grid-size':`${active?.style?.gridSize??dashboardStyleDefaults.gridSize}px`, '--analytics-card-opacity':active?.style?.cardOpacity??dashboardStyleDefaults.cardOpacity, '--analytics-card-blur':`${active?.style?.cardBlur??dashboardStyleDefaults.cardBlur}px`} as React.CSSProperties} data-card-border={active?.style?.cardBorder??'light'} className={'component-page analytics-workspace'+(workspace?' component-workbench':'')+(editingCanvas?' analytics-workspace-configuring':'')+(sourceActive?' component-page-source-open':'')}
     onContextMenuCapture={admin ? event=>{
       const target = event.target;
       if (!(target instanceof Element) || !event.currentTarget.contains(target) ||
@@ -934,23 +1084,34 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
       flushSync(()=>setContextWidgetId(id));
     } : undefined}>
     <NavigationGuard enabled={exitDirty||exitBusy} reopensSource={sourceActive&&businessDataFormId!==undefined} onBlocked={reportBlocked} />
-    {admin && state && <div className="component-page-editor-toolbar" role="group" aria-label={pageNoun+'编辑操作'}>
-      <Typography.Text type="secondary" role="status">
-        {sourceActive ? '正在编辑业务来源' : previewCanvas ? '草稿预览' : editing ? '编辑草稿' : '已发布版本'}
-        {!sourceActive && (dirty ? ' · 未保存修改' : (editing || previewCanvas) && hasUnpublishedDraft ? ' · 草稿待发布' : state.publishedVersion ? ' · v'+state.publishedVersion : '')}
-      </Typography.Text>
-      <Space size={8} wrap>
+    {(admin || toolbarRefresh) && state && <div className="component-page-editor-toolbar" role="group" aria-label={pageNoun+(toolbarRefresh?'操作':'编辑操作')}>
+      <div className="dashboard-toolbar-meta">
+      {admin && <Typography.Text type="secondary" role="status" aria-atomic="true">
+        {editLabel}
+        {editState && <span key={editState} className="component-edit-state" data-dirty={editorChanged && !editorSaving || undefined}>{editState}</span>}
+      </Typography.Text>}
+      {toolbarRefresh && <>
+        <span className="dashboard-updated-at">
+          {data?.updatedAt ? <time dateTime={data.updatedAt.toISOString()} title={'统计结果最近更新于 ' + data.updatedAt.toLocaleString('zh-CN')}>
+            统计更新于 {data.updatedAt.toLocaleTimeString('zh-CN', {hour12:false})}
+          </time> : loadingData ? '正在读取统计' : '统计未更新'}
+        </span>
+        <RefreshButton aria-label="刷新页面数据" type="text" size="small" iconOnly busy={loadingData} onRefresh={refreshDashboard} />
+      </>}
+      {showLinkReset && <Button size="small" type="text" disabled={!Object.keys(chartFilters).length} onClick={()=>setChartFilters({})}>清除图表联动</Button>}
+      </div>
+      {admin && <Space size={8} wrap>
         {sourceActive ? <Button size="small" disabled={exitBusy} onClick={()=>requestSourceExit()}>返回{pageNoun}编辑</Button>
           : previewing ? <Button size="small" onClick={()=>setPreviewing(false)}>返回编辑</Button>
           : editing ? <>
             <Button size="small" disabled={saving} onClick={()=>{setPropertyTarget(undefined);setPanel('style');}}>页面设置</Button>
             <Button size="small" disabled={saving||historyLoading} onClick={()=>void openPageHistory()}>页面版本</Button>
             <Button size="small" disabled={saving} onClick={()=>{setContextOpen(false);setPreviewing(true);}}>预览草稿</Button>
-            <Button size="small" icon={<SaveOutlined />} disabled={!dirty||saving||versionConflict} onClick={()=>void save(false)}>保存草稿</Button>
+            <Button size="small" icon={<SaveOutlined />} loading={draftSaving ? { delay: 160 } : false} disabled={!dirty||saving||versionConflict} onClick={()=>void save(false)}>保存草稿</Button>
             <Button size="small" type="primary" icon={<CheckCircleOutlined />} disabled={!publishable||saving||versionConflict} onClick={()=>void checkPublish()}>发布页面</Button>
             <Button size="small" disabled={saving} onClick={requestExit}>退出编辑</Button>
-          </> : <Button size="small" disabled={saving} onClick={()=>void beginEditing(draft?.widgets.length?'widget':'add')}>编辑{pageNoun}</Button>}
-      </Space>
+          </> : <Button size="small" loading={saving ? { delay: 160 } : false} disabled={saving} onClick={()=>void beginEditing(draft?.widgets.length?'widget':'add')}>编辑{pageNoun}</Button>}
+      </Space>}
     </div>}
     <div className="analytics-workspace-body">
       <div className="component-page-preview">
@@ -986,10 +1147,23 @@ export default function ComponentPages({pageCode, openEditor = false, recordForm
         {!sectionHistory?.items.length&&<Typography.Paragraph>暂无已发布版本</Typography.Paragraph>}
         {sectionHistory?.items.map(item=><div key={item.pageVersion} style={{display:'flex',justifyContent:'space-between',padding:'10px 0',borderBottom:'1px solid var(--mf-border)'}}><span>版本 {item.version}</span><Button size="small" disabled={saving} onClick={()=>{if(!draft)return;changeDraft({...draft,widgets:draft.widgets.map(w=>w.id===sectionHistory.widgetId?{...w,...item.snapshot,filterSettings:{...w.filterSettings,...item.snapshot.filterSettings},listSettings:{...w.listSettings,...item.snapshot.listSettings}}:w)});setSectionHistory(undefined);message.success('已恢复当前页签到草稿');}}>恢复到草稿</Button></div>)}
       </Modal>
-    <Drawer title={drilldown?.title} open={Boolean(drilldown)} width="min(960px, 100vw)" onClose={()=>setDrilldown(undefined)}>
-      {drilldown&&<>{drilldown.field && <Alert type="info" showIcon message={`${sources[drilldown.formId]?.fields?.find(field=>field.field_name===drilldown.field)?.label||drilldown.field}：${drilldown.value}`} style={{marginBottom:16}} />}<DynamicPage formSlug={String(drilldown.formId)} embedded readOnly display="list" tableDensity={active?.style?.tableDensity} externalSearch={drilldown.search} externalFilters={drilldown.filters} /></>}
-    </Drawer>
+    <RecordDrawer
+      title={drilldown && <OverlayHeading icon={TableProperties} title={drilldown.title} context={compactSummary ? detailSummary : detailSource} />}
+      extra={<div ref={setDrilldownActions} />}
+      open={Boolean(drilldown)} width="min(960px, 100vw)" onClose={()=>setDrilldown(undefined)}
+    >
+      {drilldown && <>
+        {!compactSummary && detailConditions.length > 0 && <div className="dashboard-detail-conditions" aria-label="当前筛选条件" role="group">
+          {detailConditions.map(condition => <span key={condition}>{condition}</span>)}
+        </div>}
+        <DynamicPage formSlug={String(drilldown.formId)} embedded readOnly display="list" drawerActions={drilldownActions}
+          publishedListSource={designerSource ? undefined : sources[drilldown.formId]}
+          tableDensity={active?.style?.tableDensity} externalSearch={drilldown.search} externalFilters={drilldown.filters} />
+      </>}
+    </RecordDrawer>
     {!editing && recordFormId && linkedRecordId && <DynamicPage key={`${recordFormId}:${linkedRecordId}`} formSlug={String(recordFormId)}
+      publishedListSource={sourceIds.has(recordFormId) ? sources[recordFormId] ?? null : undefined}
+      publishedListError={sourceIds.has(recordFormId) ? sourceErrors[recordFormId] : undefined}
       embedded display="record" recordLinkId={linkedRecordId} onCloseRecordLink={closeRecordLink} onMutated={refresh} />}
     <Modal title={routeExit.current?'离开当前页面':'关闭页面配置'} open={exitPrompt} closable={!exitBusy} keyboard={!exitBusy} maskClosable={false} onCancel={cancelExit}
       footer={<Space wrap><Button disabled={exitBusy} onClick={cancelExit}>继续配置</Button>{exitDirty

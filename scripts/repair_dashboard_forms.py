@@ -1,10 +1,9 @@
 """Repair local analytics/dashboard form designs and sample records.
 
-This script intentionally replaces the generic dashboard seed with
-domain-specific dashboard definitions. It only targets known demo dashboard
-forms and keeps the runtime contract simple: date, subject, category, actual,
-target, and status fields are still used by the renderer, but every form gets
-its own labels, metrics, widgets, filters, and records.
+This script installs domain-specific dashboard definitions for known demo
+forms. It adds sample records only to forms without any records, including
+soft-deleted ones. Select one tenant with
+--tenant-id N. Preview lists dynamic forms only. Pass --apply to write.
 """
 
 from __future__ import annotations
@@ -18,11 +17,14 @@ ROOT = Path(__file__).resolve().parents[1]
 BACKEND = ROOT / "backend"
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 from sqlalchemy import func, select
 
 from app.database import AsyncSessionLocal
 from app.models.relational import DynamicRecord, Form, FormField, FormLayout
+from scripts.form_maintenance import matching_forms, parse_args
 
 
 REPAIR_SOURCE = "application-assembly-dashboard-seed"
@@ -782,7 +784,9 @@ def make_view_config(definition: dict) -> dict:
 
 
 async def ensure_layout(db, form: Form, layout_type: str, config: dict) -> bool:
-    layout = await db.scalar(select(FormLayout).where(FormLayout.form_id == form.id, FormLayout.layout_type == layout_type))
+    layout = await db.scalar(select(FormLayout).where(
+        FormLayout.tenant_id == form.tenant_id, FormLayout.form_id == form.id, FormLayout.layout_type == layout_type,
+    ))
     if layout is None:
         db.add(FormLayout(tenant_id=form.tenant_id, form_id=form.id, layout_type=layout_type, config=config))
         return True
@@ -794,7 +798,9 @@ async def upsert_fields(db, form: Form, definition: dict) -> bool:
     changed = False
     existing = {
         field.field_name: field
-        for field in (await db.execute(select(FormField).where(FormField.form_id == form.id))).scalars().all()
+        for field in (await db.scalars(select(FormField).where(
+            FormField.tenant_id == form.tenant_id, FormField.form_id == form.id,
+        ))).all()
     }
     for order, (field_name, label, field_type, required, visible_list, visible_form, searchable, sortable) in enumerate(field_defs(definition)):
         field = existing.get(field_name)
@@ -839,42 +845,23 @@ async def upsert_fields(db, form: Form, definition: dict) -> bool:
     return changed
 
 
-async def replace_seed_records(db, form: Form, definition: dict) -> tuple[bool, int]:
-    records = (
-        await db.execute(
-            select(DynamicRecord)
-            .where(DynamicRecord.form_id == form.id, DynamicRecord.deleted_at.is_(None))
-            .order_by(DynamicRecord.created_at.asc(), DynamicRecord.id.asc())
-        )
-    ).scalars().all()
-    before = len(records)
+async def seed_empty_form(db, form: Form, definition: dict) -> tuple[bool, int]:
+    # A matching demo code does not make existing business data disposable.
+    before = await db.scalar(select(func.count(DynamicRecord.id)).where(
+        DynamicRecord.tenant_id == form.tenant_id, DynamicRecord.form_id == form.id,
+    ))
+    if before:
+        return False, before
     base_time = datetime.now()
     seed_records = definition["records"]
-    changed = False
     for index, data in enumerate(seed_records):
         created_at = base_time - timedelta(days=len(seed_records) - index)
-        if index < len(records):
-            record = records[index]
-            if record.data != data or record.status != str(data.get("status") or "正常"):
-                record.data = data
-                record.status = str(data.get("status") or "正常")
-                record.updated_at = created_at
-                changed = True
-        else:
-            db.add(
-                DynamicRecord(
-                    tenant_id=form.tenant_id,
-                    form_id=form.id,
-                    model_id=form.model_id,
-                    data=data,
-                    schema_version=1,
-                    status=str(data.get("status") or "正常"),
-                    created_at=created_at,
-                    updated_at=created_at,
-                )
-            )
-            changed = True
-    return changed, before
+        db.add(DynamicRecord(
+            tenant_id=form.tenant_id, form_id=form.id, model_id=form.model_id,
+            data=data, schema_version=1, status=str(data.get("status") or "正常"),
+            created_at=created_at, updated_at=created_at,
+        ))
+    return bool(seed_records), 0
 
 
 async def repair_form(db, form: Form, definition: dict) -> dict:
@@ -915,28 +902,22 @@ async def repair_form(db, form: Form, definition: dict) -> dict:
     changed = await upsert_fields(db, form, definition) or changed
     changed = await ensure_layout(db, form, "list", {"viewConfig": view_config}) or changed
     changed = await ensure_layout(db, form, "analytics", {"draft": design, "published": design, "meta": next_meta}) or changed
-    records_changed, record_count = await replace_seed_records(db, form, definition)
+    records_changed, record_count = await seed_empty_form(db, form, definition)
     changed = records_changed or changed
 
     return {"code": form.code, "changed": changed, "records_before": record_count}
 
 
-async def main() -> None:
+async def main(tenant_id: int, *, apply: bool = False) -> None:
     async with AsyncSessionLocal() as db:
-        results = []
-        for code, definition in DASHBOARD_DEFINITIONS.items():
-            form = await db.scalar(select(Form).where(Form.code == code))
-            if form is None:
-                results.append({"code": code, "missing": True})
-                continue
-            results.append(await repair_form(db, form, definition))
+        forms = await matching_forms(db, tenant_id, DASHBOARD_DEFINITIONS.keys(), apply=apply)
+        if not apply:
+            return
+        results = [await repair_form(db, form, DASHBOARD_DEFINITIONS[form.code]) for form in forms]
         await db.commit()
         for result in results:
-            if result.get("missing"):
-                print(f"{result['code']}: missing")
-            else:
-                print(f"{result['code']}: {'updated' if result['changed'] else 'unchanged'}, records_before={result['records_before']}")
+            print(f"{result['code']}: {'updated' if result['changed'] else 'unchanged'}, records_before={result['records_before']}")
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    asyncio.run(main(**vars(parse_args())))

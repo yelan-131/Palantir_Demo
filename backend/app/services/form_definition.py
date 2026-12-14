@@ -598,6 +598,13 @@ async def _build_publish_preview_inner(db: AsyncSession, tenant_id: int, form, *
     report = _publish_impact_report(latest, next_version, snapshot, rows)
     from app.services.form_control_validation import design_errors
     errors=design_errors(form.config or {},snapshot['fields'])
+    from app.services.form_engine.detail_rows import check_publication
+    try:
+        await check_publication(db, form, snapshot)
+    except HTTPException as exc:
+        if exc.status_code != 409:
+            raise
+        errors.append(exc.detail)
     analytics_design = (form.config or {}).get('analyticsDesignDraft', (form.config or {}).get('analyticsDesign'))
     if source_form_only:
         # Protect existing self-source field references without validating an unrelated board draft.

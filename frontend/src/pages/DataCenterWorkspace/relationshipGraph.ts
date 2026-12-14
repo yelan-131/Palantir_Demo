@@ -1,6 +1,6 @@
 import { isAxiosError } from 'axios';
 import {
-  listObjectRecords, MAX_RECORD_BATCH, objectTypeId, readObjectRecord, readObjectRecords, type ObjectBindingForm,
+  listObjectRecords, MAX_RECORD_BATCH, objectTypeId, readObjectInstance, readObjectRecord, readObjectRecords, type ObjectBindingForm,
   type ObjectRecord, type ObjectRecordDetail, type ObjectRecordPage, type ObjectRelationRecords,
   searchObjectRecords, type RelationshipFilter, type RuntimeObjectType,
 } from '../../services/objectRuntime';
@@ -22,6 +22,7 @@ export interface RelationshipRoot {
 }
 
 export interface RelationshipNode extends RelationshipRoot {
+  instanceId?: string;
   id: string;
   values: ObjectRecord['values'];
   maskedFields?: readonly string[];
@@ -40,7 +41,11 @@ export interface RelationshipEdge {
   relationId: number | string;
   code: string;
   kind?: 'candidate';
-  origin?: 'manual' | 'property_match';
+  origin?: 'manual' | 'reviewed' | 'property_match';
+  validFrom?: string;
+  validUntil?: string;
+  evidenceNote?: string;
+  reviewNote?: string;
   linkId?: number;
   symmetric?: boolean;
   strength?: number;
@@ -122,6 +127,7 @@ function makeNode(
 ): RelationshipNode {
   return {
     id: relationshipNodeId(typeId, record.key),
+    ...(record.instance_id && { instanceId: record.instance_id }),
     typeId,
     typeName,
     key: record.key,
@@ -135,6 +141,7 @@ function makeNode(
 }
 
 function addRecordDetail(node: RelationshipNode, detail: ObjectRecordDetail) {
+  node.instanceId = detail.instance_id ?? node.instanceId;
   node.values = detail.values;
   node.maskedFields = detail.masked_fields;
   node.updatedAt = detail.updated_at;
@@ -148,10 +155,14 @@ function makeEdge(
 ): RelationshipEdge {
   const [source, target] = relation.direction === 'outgoing' ? [nodeId, relatedId] : [relatedId, nodeId];
   const id = relationshipEdgeId(relation.id, source, target);
-  const evidence = record.evidence ?? (record.origin === 'manual' ? undefined : relation.evidence);
+  const evidence = record.evidence ?? (record.link_id ? undefined : relation.evidence);
   return {
     id, source, target, label: relation.name, relationId: relation.id, code: relation.code,
     ...(record.origin && { origin: record.origin }),
+    ...(record.valid_from && { validFrom: record.valid_from }),
+    ...(record.valid_until && { validUntil: record.valid_until }),
+    ...(record.evidence_note && { evidenceNote: record.evidence_note }),
+    ...(record.review_note && { reviewNote: record.review_note }),
     ...(record.link_id !== undefined && { linkId: record.link_id }),
     ...(evidence && { evidence: {
       sourceField: evidence.source_field, sourceValue: evidence.source_value,
@@ -170,8 +181,11 @@ async function readDetails(nodes: readonly RelationshipNode[], signal?: AbortSig
     try {
       const { data: { data: results } } = await readObjectRecords(
         batch.map(node => ({ object_id: node.typeId, key: node.key })), signal);
-      outcomes.push(...batch.map((_, position): DetailOutcome => {
+      outcomes.push(...batch.map((node, position): DetailOutcome => {
         const result = results[position];
+        if (result?.data && node.instanceId && result.data.instance_id !== node.instanceId) {
+          return { forbidden: false };
+        }
         return result?.status === 200 && result.data ? { detail: result.data } : { forbidden: result?.status === 403 };
       }));
     } catch {
@@ -223,10 +237,13 @@ function relationshipTraversal(
 }
 
 export async function loadRelationshipGraph(
-  root: RelationshipRoot, depth: 1 | 2, signal?: AbortSignal, allowedTypeIds?: ReadonlySet<number>,
+  root: RelationshipRoot | { typeId: number; typeName: string; instanceId: string },
+  depth: 1 | 2, signal?: AbortSignal, allowedTypeIds?: ReadonlySet<number>,
 ): Promise<RelationshipGraph> {
   signal?.throwIfAborted();
-  const { data: { data: rootRecord } } = await readObjectRecord(root.typeId, root.key, signal);
+  const { data: { data: rootRecord } } = await ('instanceId' in root
+    ? readObjectInstance(root.typeId, root.instanceId, signal) : readObjectRecord(root.typeId, root.key, signal));
+  if ('instanceId' in root && rootRecord.instance_id !== root.instanceId) throw new Error('起点对象已变化，请重新选择。');
   signal?.throwIfAborted();
   const rootNode = makeNode(root.typeId, root.typeName, rootRecord, 0);
   addRecordDetail(rootNode, rootRecord);

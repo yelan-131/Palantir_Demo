@@ -12,6 +12,7 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException, Query
 from sqlalchemy import text
 
+from app.core.database_domains import fixed_table_sql
 from app.api._model_driven_shared import (
     ENTITY_TABLE_MAP,
     MOCK_DATA,
@@ -77,8 +78,8 @@ async def list_data(
         for c in cols:
             assert_safe_identifier(c)
         col_list = ",".join(sorted(cols))
-        count_sql = f"SELECT COUNT(*) as cnt FROM {table_name}"
-        data_sql = f"SELECT {col_list} FROM {table_name}"
+        count_sql = f"SELECT COUNT(*) as cnt FROM {fixed_table_sql(table_name)}"
+        data_sql = f"SELECT {col_list} FROM {fixed_table_sql(table_name)}"
 
         params: dict = {}
         if search:
@@ -134,7 +135,7 @@ async def create_data(model_name: str, body: dict):
             assert_safe_identifier(k)
         cols = ",".join(safe_keys)
         vals = ",".join([f":{k}" for k in safe_keys])
-        sql = f"INSERT INTO {table_name} ({cols}) VALUES ({vals}) RETURNING id"
+        sql = f"INSERT INTO {fixed_table_sql(table_name)} ({cols}) VALUES ({vals}) RETURNING id"
         result_row = (await db.execute(text(sql), {k: body[k] for k in safe_keys})).mappings().first()
         await db.commit()
 
@@ -178,11 +179,11 @@ async def update_data(model_name: str, record_id: int, body: dict):
         # Fetch old values for audit
         col_list = ",".join(sorted(allowed))
         old_row = (await db.execute(
-            text(f"SELECT {col_list} FROM {table_name} WHERE id = :id"), {"id": record_id}
+            text(f"SELECT {col_list} FROM {fixed_table_sql(table_name)} WHERE id = :id"), {"id": record_id}
         )).mappings().first()
 
         set_clause = ",".join([f"{k} = :{k}" for k in safe_keys])
-        sql = f"UPDATE {table_name} SET {set_clause} WHERE id = :id"
+        sql = f"UPDATE {fixed_table_sql(table_name)} SET {set_clause} WHERE id = :id"
         params = {k: body[k] for k in safe_keys}
         params["id"] = record_id
         await db.execute(text(sql), params)
@@ -221,10 +222,10 @@ async def delete_data(model_name: str, record_id: int):
         allowed = SAFE_COLUMNS.get(table_name, set())
         col_list = ",".join(sorted(allowed))
         old_row = (await db.execute(
-            text(f"SELECT {col_list} FROM {table_name} WHERE id = :id"), {"id": record_id}
+            text(f"SELECT {col_list} FROM {fixed_table_sql(table_name)} WHERE id = :id"), {"id": record_id}
         )).mappings().first()
 
-        await db.execute(text(f"DELETE FROM {table_name} WHERE id = :id"), {"id": record_id})
+        await db.execute(text(f"DELETE FROM {fixed_table_sql(table_name)} WHERE id = :id"), {"id": record_id})
         await db.commit()
 
         await write_audit_log(
@@ -267,7 +268,7 @@ async def get_options(
     assert_safe_identifier(label_field)
 
     async def _query(db):
-        sql = f"SELECT id, {label_field} as label FROM {table_name}"
+        sql = f"SELECT id, {label_field} as label FROM {fixed_table_sql(table_name)}"
         params: dict = {}
 
         if cascade_from and cascade_value:

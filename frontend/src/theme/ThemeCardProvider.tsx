@@ -1,6 +1,8 @@
 import { createContext, useContext, useLayoutEffect, useMemo, type ReactNode } from 'react';
 import { ConfigProvider, Empty, type ThemeConfig } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
+import { X } from 'lucide-react';
+import { Icon } from '../components/Icon';
 import { getThemeCard, themeCardCssVariables, type ThemeCard } from './cards';
 import { buildAntTheme } from './antTheme';
 import { useShellPreferences } from '../hooks/useShellPreferences';
@@ -16,6 +18,12 @@ function themeValue(card: ThemeCard): ThemeCardValue {
 }
 
 const ThemeCardContext = createContext<ThemeCardValue>(themeValue(getThemeCard(undefined)));
+
+const closeIcon = <Icon icon={X} size={20} />;
+const overlayConfig = {
+  modal: { closeIcon, closable: { 'aria-label': '关闭' } },
+  drawer: { closeIcon },
+};
 
 const renderEmpty = (componentName?: string) => (
   <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={componentName === 'Select' || componentName === 'Cascader' ? '暂无可选项' : '暂无数据'} />
@@ -33,13 +41,13 @@ export function ThemeCardProvider({ children }: { children: ReactNode }) {
     root.style.colorScheme = card.dark ? 'dark' : 'light';
     // Static message/modal/notification calls render outside the React tree.
     ConfigProvider.config({
-      holderRender: holder => <ConfigProvider locale={zhCN} theme={value.antTheme}>{holder}</ConfigProvider>,
+      holderRender: holder => <ConfigProvider {...overlayConfig} locale={zhCN} theme={value.antTheme}>{holder}</ConfigProvider>,
     });
   }, [card, value]);
 
   return (
     <ThemeCardContext.Provider value={value}>
-      <ConfigProvider locale={zhCN} renderEmpty={renderEmpty} theme={value.antTheme}>{children}</ConfigProvider>
+      <ConfigProvider {...overlayConfig} locale={zhCN} renderEmpty={renderEmpty} theme={value.antTheme}>{children}</ConfigProvider>
     </ThemeCardContext.Provider>
   );
 }

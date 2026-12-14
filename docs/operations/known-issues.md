@@ -22,10 +22,9 @@
 
 | # | 问题 | 位置 | 状态 |
 | --- | --- | --- | --- |
-| D1 | **私有化全新安装会在迁移 `0010` 停止。** 部署脚本执行 `docker exec manufoundry-backend alembic upgrade head` 时不传 `PALANTIR_SEED_ADMIN_PASSWORD`，release compose 也不提供该变量。补救步骤见[私有化部署](private-deployment.md) | `scripts/deploy-private.sh`、`scripts/deploy-private.ps1`、`docker/docker-compose.release.yml` | 已核实 |
+| D1 | 空库执行迁移 `0010` 需要初始管理员密码。部署脚本现已将进程环境中的 `PALANTIR_SEED_ADMIN_PASSWORD` 传入一次性迁移容器，需要在首次安装前提供 | [私有化部署](private-deployment.md) | 0.3.28 草稿已调整，未在目标环境部署 |
 | D2 | **按模板私有化部署时后端启动失败。** `.env.private.example` 中 `SMTP_HOST` 为空，而生产模式启动时要求它；`scripts/doctor.py` 不检查这一项 | `.env.private.example`、`backend/app/config.py` 的 `validate_runtime` | 已核实 |
 | D3 | 离线环境无法回滚：回滚脚本先改写 `.env`，随后必须执行 `pull` | `scripts/rollback-private.sh`、`.ps1` | 待验证 |
-| D4 | 知识库原始文件目录 `KNOWLEDGE_STORAGE_DIR` 在生产与 release compose 中没有挂载卷，容器重建后丢失 | `docker/docker-compose.prod.yml`、`docker/docker-compose.release.yml` | 待验证 |
 | D5 | `/system/readiness` 判定 `strongSecret` 使用的弱密钥列表与 `validate_runtime` 不一致，默认演示密钥会被判为强密钥；`postgresRequired` 要求显式设置 `DATABASE_BACKEND=postgresql`，默认值 `auto` 被判为未就绪 | `backend/app/main.py`、`backend/app/config.py` | 待验证 |
 | D6 | `AI_PROVIDER=mock` 不在支持的提供方列表中，会被当作 `glm` 处理 | `backend/app/services/ai/settings.py` | 待验证 |
 | D7 | `register_demo_external_sources.py` 请求时不带登录令牌，现在会返回 401 | `scripts/register_demo_external_sources.py` | 待验证 |

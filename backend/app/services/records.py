@@ -13,8 +13,11 @@ from types import SimpleNamespace
 from fastapi import HTTPException
 from sqlalchemy import BigInteger, String, bindparam, cast, func, select, text
 
+from app.core.database_domains import domains_enabled, physical_table_sql
+from app.services.form_engine import detail_rows
 from app.core.principal import current_tenant_id, current_user_id
 from app.core.production_errors import coded_error
+from app.services.ontology_link_policy import check_record_write
 from app.services.form_engine import (
     _apply_record_encoding_rules,
     _apply_record_filters_query,
@@ -47,12 +50,15 @@ from app.models.relational import Form, DynamicRecord, AuditLog, User
 from app.services.field_policies import audit_sensitive_fields
 from app.services.form_runtime import _latest_form_version, _runtime_form_fields, _record_payload
 from app.services.form_application_lifecycle import APPROVAL_STATUS_FIELD, approval_record_ids, split_approval_filters
-from app.services.form_engine.physical import _physical_approval_filter
+from app.services.form_engine.physical import _physical_approval_filter, physical_projection
 from app.services.record_domains import prepare_domain_create, validate_domain_update, protect_migrated_request
 from app.services.record_metadata_filters import (
     ACTOR_COLUMNS, RECORD_LIST_METADATA_FIELDS, record_metadata_sql, split_record_metadata_filters,
 )
 from app.services.tenant_onboarding import assert_tenant_quota
+
+
+_UPDATE_METADATA = {"expected_values", "expected_row_version", "detail_row_ids", "deleted_detail_row_ids"}
 
 
 async def add_record_actor_names(db, tenant_id, rows):
@@ -91,6 +97,10 @@ async def create_record(
     if managed_draft and body.status not in {None, 'active', 'draft'}:
         raise HTTPException(409, '新申请只能保存为草稿，请通过提交操作发起审批')
     record_status = 'draft' if managed_draft or draft else body.status
+    if domains_enabled() and _uses_physical_form_table(form):
+        # Order activation, publication and the first schema read consistently.
+        from app.services.field_uniqueness import lock
+        await lock(db, tenant_id)
     fields = await _runtime_form_fields(db, tenant_id, form_id)
     await require_record_permission(db, user, form, "create", {"data": body.data, "created_by": current_user_id(user)})
     editable_fields = await allowed_form_fields(user, form_id, "create", fields, db,
@@ -106,7 +116,10 @@ async def create_record(
     rule_result = await evaluate(db, user, fields, input_data, enforce=True, partial=managed_draft or draft)
     input_data = rule_result['data']
     if _uses_physical_form_table(form):
-        await _ensure_physical_form_table(db, form, fields)
+        versioned = await _ensure_physical_form_table(db, form, fields)
+        if versioned:
+            details = await detail_rows.checked_fields(db, form, fields)
+            detail_rows.validate_create(details, input_data, body.data or {})
     record_data = await _apply_record_encoding_rules(db, tenant_id, form, fields, input_data)
     generated_fields = rule_result['derived'] | {key for key, value in record_data.items() if input_data.get(key) != value}
     _validate_record_data(rule_result['fields'], record_data, partial=managed_draft or draft)
@@ -115,8 +128,7 @@ async def create_record(
     await require_record_permission(db, user, form, "create", {"data": record_data, "created_by": current_user_id(user)})
     if _uses_physical_form_table(form):
         payload = _physical_write_payload(fields, record_data, editable_fields | generated_fields)
-        table_name = str(form.table_name)
-        assert_safe_identifier(table_name)
+        table_name = physical_table_sql(form.table_name)
         # Physical records share the dynamicRecords quota; count this form's
         # live rows so the physical path cannot bypass tenant limits.
         physical_count = int(await db.scalar(
@@ -125,6 +137,8 @@ async def create_record(
         ) or 0)
         await assert_tenant_quota(db, tenant_id, "dynamicRecords", extra_count=physical_count)
         physical_values = {_physical_column_name(key): value for key, value in payload.items()}
+        if versioned:
+            physical_values["mf_schema_version"] = detail_rows.publication_version(fields)
         columns = ["tenant_id", "record_status", "created_by", "updated_by", *physical_values.keys()]
         for column in columns:
             assert_safe_identifier(column)
@@ -138,10 +152,12 @@ async def create_record(
         column_sql = ", ".join(columns)
         value_sql = ", ".join(f":{column}" for column in columns)
         row = (await db.execute(
-            text(f"INSERT INTO {table_name} ({column_sql}) VALUES ({value_sql}) RETURNING *"),
+            text(f"INSERT INTO {table_name} ({column_sql}) VALUES ({value_sql}) RETURNING {physical_projection(fields, versioned)}"),
             params,
         )).first()
         result = _physical_record_payload(row, form, fields)
+        await detail_rows.persist(db, form, fields, result)
+        await check_record_write(db, user, form, result)
         workflow_instances = [] if managed_draft or draft else await _start_form_workflows(
             db,
             tenant_id=tenant_id,
@@ -187,6 +203,7 @@ async def create_record(
     await db.flush()
     await db.refresh(record)
     record_result = _record_payload(record)
+    await check_record_write(db, user, form, record_result)
     workflow_instances = [] if managed_draft or draft else await _start_form_workflows(
         db,
         tenant_id=tenant_id,
@@ -231,6 +248,7 @@ async def update_record(form_id, record_id, body, db, user, *, defer_commit=Fals
     fields = await runtime_fields(db, form, cache=cache)
     locked = await read_raw(db, form, record_id, lock=True, fields=fields)
     await require_record_permission(db, user, form, "edit", locked, cache=cache)
+    detail_rows.require_row_version(locked, getattr(body, "expected_row_version", None))
     tracked = await guard_edit(db, form, locked, user, body.status, cache=cache)
     if tracked:
         from app.services.designer_permissions import require_action
@@ -251,8 +269,15 @@ async def update_record(form_id, record_id, body, db, user, *, defer_commit=Fals
     from app.services.form_rules import evaluate
     from app.services.field_policies import protect_update
     await protect_update(db,user,fields,body.data or {},locked.get('data') or {},cache=cache)
+    if "row_version" in locked:
+        projected = await project_record(db, user, form, locked, fields, cache=cache)
+        if (body.data or {}).keys() & (locked["detail_row_ids"].keys() - projected["detail_row_ids"].keys()):
+            raise HTTPException(403, "无权编辑隐藏的明细")
+        body = body.model_copy(update={"data": detail_rows.merge_line_updates(locked, body)})
     expected=getattr(body,'expected_values',None)
     if expected is not None:
+        if "row_version" in locked and expected.keys() - projected["data"].keys():
+            raise HTTPException(403, "不能比较隐藏字段的原值")
         from app.services.field_policies import presentation
         _,policies=await presentation(db,user,fields,locked.get('data') or {},cache=cache)
         if any(policies.get(key,{}).get('masked') for key in expected): raise HTTPException(403,'不能比较脱敏字段的原值')
@@ -261,11 +286,24 @@ async def update_record(form_id, record_id, body, db, user, *, defer_commit=Fals
                                  enforce=True, partial=bool(tracked and tracked['status'] in {'draft', 'rejected'}), cache=cache)
     rule_patch = {key: value for key, value in rule_result['data'].items()
                   if key in (body.data or {}) or value != (locked.get('data') or {}).get(key)}
+    planned = {}
+    if "row_version" in locked:
+        # A visibility rule may clear fields. Never let it implicitly delete lines
+        # when an unrelated scalar input changes.
+        planned = detail_rows.plan_update(locked, body, projected, rule_result["states"], fields)
+        for name in locked["detail_row_ids"]:
+            if name not in planned:
+                rule_patch.pop(name, None)
+                rule_result["data"][name] = locked["data"][name]
+            elif rule_patch[name] != body.data[name]:
+                raise HTTPException(409, "明细已被表单规则修改，请重新核对")
+    elif getattr(body, "detail_row_ids", None) or getattr(body, "deleted_detail_row_ids", None):
+        raise HTTPException(409, "此单据未启用独立明细，请刷新")
     await enforce_uniqueness(db,form,fields,rule_result['data'],exclude_record_id=record_id)
     body = body.copy(update={'data': rule_patch})
     if _uses_physical_form_table(form):
         editable_fields = editable
-        updates = body.dict(exclude_unset=True, exclude={'expected_values'})
+        updates = body.dict(exclude_unset=True, exclude=_UPDATE_METADATA)
         if tracked or updates.get("status") is None:
             updates.pop("status", None)
         data_updates = updates.get("data") or {}
@@ -274,8 +312,7 @@ async def update_record(form_id, record_id, body, db, user, *, defer_commit=Fals
         _validate_record_data(rule_result['fields'], merged, partial=bool(tracked and tracked["status"] in {"draft", "rejected"}))
         await _assert_unique_code_values(db, tenant_id, form, fields, data_updates, exclude_record_id=record_id)
         payload = _physical_write_payload(fields, data_updates, editable_fields | rule_result['derived'])
-        table_name = str(form.table_name)
-        assert_safe_identifier(table_name)
+        table_name = physical_table_sql(form.table_name)
         assignments = []
         params = {"id": record_id, "tenant_id": tenant_id, "updated_by": current_user_id(user)}
         if "status" in updates and updates["status"] is not None:
@@ -287,13 +324,18 @@ async def update_record(form_id, record_id, body, db, user, *, defer_commit=Fals
             assignments.append(f"{column_name} = :{param_name}")
             params[param_name] = value
         assignments.extend(["updated_by = :updated_by", f"updated_at = {_sql_current_timestamp()}"])
+        if "row_version" in locked:
+            assignments += ["mf_row_version = mf_row_version + 1", "mf_schema_version = :schema_version"]
+            params["schema_version"] = detail_rows.publication_version(fields)
         row = (await db.execute(
-            text(f"UPDATE {table_name} SET {', '.join(assignments)} WHERE id = :id AND tenant_id = :tenant_id AND deleted_at IS NULL RETURNING *"),
+            text(f"UPDATE {table_name} SET {', '.join(assignments)} WHERE id = :id AND tenant_id = :tenant_id AND deleted_at IS NULL RETURNING {physical_projection(fields, 'row_version' in locked)}"),
             params,
         )).first()
         if not row:
             raise HTTPException(404, "Record not found")
         result = _physical_record_payload(row, form, fields)
+        await detail_rows.persist(db, form, fields, result, previous=locked, planned=planned)
+        await check_record_write(db, user, form, result, previous=locked)
         await _audit_record_update(db, form, fields, locked, result, user, tracked=tracked)
         if not defer_commit:
             await db.commit()
@@ -303,7 +345,7 @@ async def update_record(form_id, record_id, body, db, user, *, defer_commit=Fals
     if not record or record.form_id != form_id or record.tenant_id != tenant_id or record.deleted_at is not None:
         raise HTTPException(404, "Record not found")
     protect_migrated_request(form.code, record.data or {})
-    updates = body.dict(exclude_unset=True, exclude={'expected_values'})
+    updates = body.dict(exclude_unset=True, exclude=_UPDATE_METADATA)
     if tracked or updates.get("status") is None:
         updates.pop("status", None)
     if updates.get("data") is None:
@@ -324,13 +366,14 @@ async def update_record(form_id, record_id, body, db, user, *, defer_commit=Fals
     await db.flush()
     await db.refresh(record)
     result = _record_payload(record)
+    await check_record_write(db, user, form, result, previous=locked)
     await _audit_record_update(db, form, fields, locked, result, user, tracked=tracked)
     if not defer_commit:
         await db.commit()
     return {"data": await decorate(db, form, await project_record(db, user, form, result, fields, cache=cache), user, cache=cache)}
 
 
-async def delete_record(form_id, record_id, db, user):
+async def delete_record(form_id, record_id, db, user, *, expected_row_version=None):
     from app.services.form_workflow_start import _protect_pending_form_record
     from app.models.relational import DynamicRecord, Form
 
@@ -343,6 +386,7 @@ async def delete_record(form_id, record_id, db, user):
     fields = await runtime_fields(db, form)
     locked = await read_raw(db, form, record_id, lock=True, fields=fields)
     await require_record_permission(db, user, form, "delete", locked)
+    detail_rows.require_row_version(locked, expected_row_version)
     await guard_edit(db, form, locked, user)
     await _protect_pending_form_record(db, tenant_id, form_id, record_id)
     if form.code == "material-application":
@@ -352,10 +396,10 @@ async def delete_record(form_id, record_id, db, user):
     })
     if _uses_physical_form_table(form):
         await _ensure_physical_form_table(db, form, fields)
-        table_name = str(form.table_name)
-        assert_safe_identifier(table_name)
+        table_name = physical_table_sql(form.table_name)
+        bump = "mf_row_version = mf_row_version + 1, " if "row_version" in locked else ""
         row = (await db.execute(
-            text(f"UPDATE {table_name} SET deleted_at = {_sql_current_timestamp()}, updated_by = :updated_by, updated_at = {_sql_current_timestamp()} WHERE id = :id AND tenant_id = :tenant_id AND deleted_at IS NULL RETURNING id"),
+            text(f"UPDATE {table_name} SET {bump}deleted_at = {_sql_current_timestamp()}, updated_by = :updated_by, updated_at = {_sql_current_timestamp()} WHERE id = :id AND tenant_id = :tenant_id AND deleted_at IS NULL RETURNING id"),
             {"id": record_id, "tenant_id": tenant_id, "updated_by": current_user_id(user)},
         )).first()
         if not row:
@@ -459,24 +503,35 @@ async def project_record(db, user, form, record, fields=None, *, cache=None):
     from app.services.workflow_field_policy import current_policy
     node_policy = await current_policy(db, user, form, record.get('id'), cache=cache)
     visible = set(visible) - {key for key, flags in node_policy.items() if isinstance(flags, dict) and flags.get('visible') is False}
-    return {**record, "data": {key: value for key, value in safe.items() if key in visible},
-            'field_states': {key: {**value,**policies.get(key,{})} for key, value in state.items() if key in visible}}
+    result = {**record, "data": {key: value for key, value in safe.items() if key in visible},
+              'field_states': {key: {**value, **policies.get(key, {})} for key, value in state.items() if key in visible}}
+    if "detail_row_ids" in record:
+        ids = {}
+        for name, values in record["detail_row_ids"].items():
+            flags = result["field_states"].get(name)
+            if not flags or not flags.get("visible"):
+                result["data"].pop(name, None)
+            elif name in result["data"] and not flags.get("masked"):
+                ids[name] = values
+        result["detail_row_ids"] = ids
+    return result
 
 
 async def read_raw(db, form, record_id, *, lock=False, include_deleted=False, fields=None):
     """Internal read for an already tenant-validated form; never return to clients directly."""
     if _uses_physical_form_table(form):
-        table = str(form.table_name)
-        assert_safe_identifier(table)
+        table = physical_table_sql(form.table_name)
         fields = fields if fields is not None else await runtime_fields(db, form)
-        await _ensure_physical_form_table(db, form, fields)
+        versioned = await _ensure_physical_form_table(db, form, fields)
         deleted = "" if include_deleted else " AND deleted_at IS NULL"
         suffix = " FOR UPDATE" if lock and db.bind.dialect.name != "sqlite" else ""
-        row = (await db.execute(text(f"SELECT * FROM {table} WHERE id=:id AND tenant_id=:tenant{deleted}{suffix}"),
+        row = (await db.execute(text(f"SELECT {physical_projection(fields, versioned)} FROM {table} WHERE id=:id AND tenant_id=:tenant{deleted}{suffix}"),
             {"id": record_id, "tenant": form.tenant_id})).first()
         if row is None:
             raise HTTPException(404, "Record not found")
-        return _physical_record_payload(row, form, fields)
+        record = _physical_record_payload(row, form, fields)
+        await detail_rows.hydrate(db, form, fields, [record])
+        return record
     query = select(DynamicRecord).where(DynamicRecord.id == record_id,
         DynamicRecord.form_id == form.id, DynamicRecord.tenant_id == form.tenant_id)
     if not include_deleted:
@@ -508,9 +563,8 @@ async def iter_raw(db, form, *, include_deleted=False, fields=None, approval_sta
     fields = fields if fields is not None else await runtime_fields(db, form)
     metadata_clauses, metadata_params = record_metadata_sql(metadata, db.bind.dialect.name)
     if _uses_physical_form_table(form):
-        table = str(form.table_name)
-        assert_safe_identifier(table)
-        await _ensure_physical_form_table(db, form, fields)
+        table = physical_table_sql(form.table_name)
+        versioned = await _ensure_physical_form_table(db, form, fields)
         approval_clauses, approval_params = _physical_approval_filter(form, approval_statuses)
         filter_sql = "".join(f" AND {clause}" for clause in approval_clauses + metadata_clauses)
         equals_params = {}
@@ -522,9 +576,10 @@ async def iter_raw(db, form, *, include_deleted=False, fields=None, approval_sta
         if _uses_physical_form_table(form):
             deleted = "" if include_deleted else " AND deleted_at IS NULL"
             rows = (await db.execute(text(
-                f"SELECT * FROM {table} WHERE tenant_id=:tenant AND id>:cursor{deleted}{filter_sql} ORDER BY id LIMIT 200"
+                f"SELECT {physical_projection(fields, versioned)} FROM {table} WHERE tenant_id=:tenant AND id>:cursor{deleted}{filter_sql} ORDER BY id LIMIT 200"
             ), {"tenant": form.tenant_id, "cursor": cursor, **approval_params, **metadata_params, **equals_params})).all()
             batch = [_physical_record_payload(row, form, fields) for row in rows]
+            await detail_rows.hydrate(db, form, fields, batch)
         else:
             query = select(DynamicRecord).where(DynamicRecord.tenant_id == form.tenant_id,
                 DynamicRecord.form_id == form.id, DynamicRecord.id > cursor).order_by(DynamicRecord.id).limit(200)
@@ -590,8 +645,7 @@ async def record_actor_options(form_id, db, user, *, field, query, page, page_si
     fields = await runtime_fields(db, form, cache=cache)
     actor = ACTOR_COLUMNS[field]
     if _uses_physical_form_table(form):
-        table = str(form.table_name)
-        assert_safe_identifier(table)
+        table = physical_table_sql(form.table_name)
         await _ensure_physical_form_table(db, form, fields)
         recorded_actors = text(f'SELECT {actor} FROM {table} WHERE tenant_id=:actor_tenant AND deleted_at IS NULL')
         recorded_actors = recorded_actors.bindparams(actor_tenant=form.tenant_id)
@@ -722,6 +776,7 @@ def _record_audit_snapshot(fields, payload):
     known_fields = {field.field_name for field in fields}
     redacted = (data.keys() - known_fields) | (data.keys() & audit_sensitive_fields(fields))
     snapshot = {**payload, "data": {key: value for key, value in data.items() if key not in redacted}}
+    snapshot.pop("detail_row_ids", None)
     if redacted:
         snapshot["redacted_fields"] = sorted(redacted)
     return snapshot
@@ -736,6 +791,9 @@ async def _audit_record_update(db, form, fields, before, after, user, *, tracked
         or json.dumps(before_data[field], sort_keys=True, default=str)
         != json.dumps(after_data[field], sort_keys=True, default=str)
     }
+    for name, ids in before.get("detail_row_ids", {}).items():
+        if name in after.get("detail_row_ids", {}) and after["detail_row_ids"][name] != ids:
+            changed.add(name)
     status_changed = before.get("status") != after.get("status")
     if not (changed or status_changed):
         return
@@ -752,6 +810,9 @@ async def _audit_record_update(db, form, fields, before, after, user, *, tracked
         "data": {key: value for key, value in after_data.items() if key in visible},
         "field_labels": labels,
     }
+    if "row_version" in after:
+        old_values["row_version"] = before["row_version"]
+        new_values["row_version"] = after["row_version"]
     if status_changed:
         old_values["status"] = before.get("status")
         new_values["status"] = after.get("status")
@@ -781,9 +842,12 @@ async def set_record_status(db, form, record, status, user):
         raise HTTPException(404, "Form not found")
     _validate_record_status(status)
     previous = record.get("status")
+    activating = previous in {"draft", "archived"} and status not in {"draft", "archived"}
+    if activating:
+        from app.services.field_uniqueness import lock
+        await lock(db, form.tenant_id)
     if _uses_physical_form_table(form):
-        table = str(form.table_name)
-        assert_safe_identifier(table)
+        table = physical_table_sql(form.table_name)
         await db.execute(text(f"UPDATE {table} SET record_status=:status, updated_by=:uid, updated_at=CURRENT_TIMESTAMP WHERE id=:id AND tenant_id=:tenant AND deleted_at IS NULL"),
             {"status": status, "uid": current_user_id(user), "id": record["id"], "tenant": form.tenant_id})
     else:
@@ -793,6 +857,8 @@ async def set_record_status(db, form, record, status, user):
             raise HTTPException(404, "Record not found")
         row.status, row.updated_by = status, current_user_id(user)
     record["status"] = status
+    if activating:
+        await check_record_write(db, user, form, record)
     if previous != status:
         await change_audit(db, tenant_id=form.tenant_id, user_id=current_user_id(user), action="status_transition",
             resource_type="physical_record" if _uses_physical_form_table(form) else "dynamic_record", resource_id=record["id"],
@@ -805,6 +871,14 @@ async def write_fields(db, form, record, changes, *, user, system=False):
         raise HTTPException(404, "Form not found")
     fields = await runtime_fields(db, form)
     validate_business_keys(changes)
+    if domains_enabled() and _uses_physical_form_table(form):
+        locked = await read_raw(db, form, record["id"], lock=True, fields=fields)
+        detail_rows.require_row_version(locked, record.get("row_version"))
+        if "row_version" in locked:
+            from app.services.form_workflow_start import _protect_pending_form_record
+            await _protect_pending_form_record(db, form.tenant_id, form.id, record["id"])
+        if locked.get("detail_row_ids", {}).keys() & changes.keys():
+            raise HTTPException(409, "请通过带明细行标识的编辑入口修改明细")
     _validate_record_data(fields, changes, partial=True)
     from app.services.form_engine import _assert_unique_code_values
     await _assert_unique_code_values(db, form.tenant_id, form, fields, changes, exclude_record_id=record["id"])
@@ -823,15 +897,17 @@ async def write_fields(db, form, record, changes, *, user, system=False):
     if _uses_physical_form_table(form):
         from app.services.form_engine import _physical_write_payload
         values = _physical_write_payload(fields, changes, set(changes))
-        table = str(form.table_name)
-        assert_safe_identifier(table)
+        table = physical_table_sql(form.table_name)
         assignments, params = [], {"id": record["id"], "tenant": form.tenant_id, "actor": current_user_id(user)}
         for index, (name, value) in enumerate(values.items()):
             column = _physical_column_name(name)
             assignments.append(f"{column}=:value{index}")
             params[f"value{index}"] = value
+        if "row_version" in record:
+            assignments += ["mf_row_version=mf_row_version+1", "mf_schema_version=:schema_version"]
+            params["schema_version"] = detail_rows.publication_version(fields)
         assignments += ["updated_by=:actor", "updated_at=CURRENT_TIMESTAMP"]
-        result = await db.execute(text(f"UPDATE {table} SET {', '.join(assignments)} WHERE id=:id AND tenant_id=:tenant AND deleted_at IS NULL RETURNING *"), params)
+        result = await db.execute(text(f"UPDATE {table} SET {', '.join(assignments)} WHERE id=:id AND tenant_id=:tenant AND deleted_at IS NULL RETURNING {physical_projection(fields, 'row_version' in record)}"), params)
         persisted = result.first()
         if persisted is None:
             raise HTTPException(404, "Record not found")
@@ -846,6 +922,9 @@ async def write_fields(db, form, record, changes, *, user, system=False):
         await db.refresh(row, attribute_names=["data"])
         after = {**record, "data": row.data}
     record["data"] = merged
+    await check_record_write(db, user, form, after, previous=before)
+    if "row_version" in after:
+        record.update(row_version=after["row_version"], schema_version=after["schema_version"])
     await _audit_record_update(db, form, fields, before, after, user, source="workflow" if system else "domain_action")
 
 
@@ -881,7 +960,11 @@ async def _list_admin_records(form_id, db, user, *, include_deleted=False, searc
             page=page,
             page_size=page_size,
         )
-        for record in result["data"]:
+        cache = {}
+        for index, record in enumerate(result["data"]):
+            if "row_version" in record:
+                record = await project_record(db, user, form, record, fields, cache=cache)
+                result["data"][index] = record
             await decorate(db, form, record, user)
         return result
     query_fields = _visible_field_subset(fields, visible_fields)

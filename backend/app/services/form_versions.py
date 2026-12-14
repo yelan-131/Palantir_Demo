@@ -5,6 +5,7 @@ from datetime import datetime
 from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from app.core.config_documents import document_read_mode, history_columns, verified_document
 from app.core.identifiers import assert_safe_identifier
 from app.core.principal import current_tenant_id, current_user_id, ensure_admin
 from app.services.design_audit import snapshot_changes
@@ -182,18 +183,22 @@ async def publish_form(form_id: int, db: AsyncSession, user: dict, *,
     return {'data': _form_version_payload(version)}
 
 
-def _form_version_summary(version) -> dict:
-    snapshot = version.snapshot or {}
-    fields = snapshot.get('fields') if isinstance(snapshot.get('fields'), list) else []
-    layouts = snapshot.get('layouts') if isinstance(snapshot.get('layouts'), list) else []
+def _form_version_summary(version, mode) -> dict:
+    if mode == "jsonb" and version.summary is not None:
+        counts = version.summary
+    else:
+        snapshot = version.original if isinstance(version.original, dict) else {}
+        counts = {key: len(snapshot[name]) if isinstance(snapshot.get(name), list) else 0
+                  for key, name in (("field_count", "fields"), ("layout_count", "layouts"))}
+        verified_document(counts, version.summary, mode, table="form_versions",
+                          tenant_id=version.tenant_id, row_id=version.id)
     return {
         'id': version.id,
         'tenant_id': getattr(version, 'tenant_id', None),
         'form_id': version.form_id,
         'version': version.version,
         'status': version.status,
-        'field_count': len(fields),
-        'layout_count': len(layouts),
+        **counts,
         'published_by': version.published_by,
         'published_at': version.published_at.isoformat() if version.published_at else None,
         'created_at': version.created_at.isoformat() if version.created_at else None,
@@ -280,8 +285,14 @@ async def list_form_versions(form_id: int, db: AsyncSession, user: dict):
     if not form or form.tenant_id != tenant_id:
         raise HTTPException(404, 'Form not found')
     await _ensure_form_permission(db, user, form_id, 'view')
-    versions = (await db.execute(select(FormVersion).where(FormVersion.form_id == form_id, FormVersion.tenant_id == tenant_id).order_by(FormVersion.version.desc(), FormVersion.id.desc()))).scalars().all()
-    return {'data': [_form_version_summary(version) for version in versions]}
+    mode = document_read_mode("form")
+    version = FormVersion
+    query = select(
+        version.id, version.tenant_id, version.form_id, version.version, version.status,
+        version.published_by, version.published_at, version.created_at, version.updated_at,
+        *history_columns(version.snapshot, mode),
+    ).where(version.form_id == form_id, version.tenant_id == tenant_id).order_by(version.version.desc())
+    return {"data": [_form_version_summary(row, mode) for row in await db.execute(query)]}
 
 
 async def get_form_version(form_id: int, version_number: int, db: AsyncSession, user: dict):

@@ -1,5 +1,6 @@
 import { Alert, Spin, Tag } from 'antd';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
+import { useRequestEffect } from '@/hooks/useRequestEffect';
 import { objectRuntimeError, objectTypeId, readObjectRecord, type RuntimeObjectType } from '../../services/objectRuntime';
 import { RelationshipPdfAttachment, relationshipPdfAttachments } from './RelationshipAttachmentImages';
 import RelationshipAttributeEvidence from './RelationshipAttributeEvidence';
@@ -21,7 +22,7 @@ export default function RelationshipMaterialReviewPanel({ product, productModel,
   const expectedId = materialTypeId && relationshipNodeId(materialTypeId, materialKey);
   const current = loaded?.id === expectedId ? loaded : undefined;
 
-  useEffect(() => {
+  useRequestEffect(() => {
     if (!expectedId || !materialTypeId || !materialTypeName) return;
     const controller = new AbortController();
     readObjectRecord(materialTypeId, materialKey, controller.signal).then(({ data: { data: record } }) => {

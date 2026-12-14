@@ -2,6 +2,11 @@ import {
   Alert, Button, Dropdown, Empty, Form, Modal, Popconfirm, Segmented, Select, Space, Table, Tabs, Tag, Typography, type MenuProps,
 } from 'antd';
 import { useEffect, useState } from 'react';
+import { useRequestEffect } from '@/hooks/useRequestEffect';
+import { formSnapshot } from '@/hooks/useDiscardChanges';
+import { SettingsExit, useSettingsExit, useSettingState, useSettingSwitch } from './useSettingsExit';
+import BusinessInterfaceEditor from './BusinessInterfaceEditor';
+import { LinkReviewQueue, RelationGovernance } from './RelationGovernance';
 import { getPlatformForm, listPlatformForms, type PlatformForm, type PlatformFormField } from '../../services/api';
 import {
   addObjectRecordSource, bindObjectRecords, bindRelationRecords, deleteObjectRecordSource, loadRelationTypes, objectRuntimeError,
@@ -29,12 +34,21 @@ export default function ObjectRuntimeSettings({ models, initialObjectId, onClose
   onChange: () => void;
 }) {
   const published = models.filter(model => model.status === 'published');
-  return <Modal open title="对象实例配置" width={780} footer={null} onCancel={onClose}>
-    <Tabs items={[
+  const [tab, setTab] = useState('binding');
+  const guard = useSettingsExit();
+  return <SettingsExit.Provider value={guard.context}>
+    <Modal open={guard.open} centered title="对象实例配置" width={780} footer={null}
+      keyboard={!guard.busy && !guard.confirming} maskClosable={!guard.busy && !guard.confirming}
+      closable={!guard.busy} onCancel={guard.requestClose} afterClose={onClose}>
+    <Tabs activeKey={tab} destroyOnHidden onChange={next => guard.requestDiscard(() => setTab(next))} items={[
       { key: 'binding', label: '记录来源', children: <ObjectBindingEditor models={published} initialObjectId={initialObjectId} onChange={onChange} /> },
       { key: 'relation', label: '关系匹配', children: <RelationBindingEditor models={published} onChange={onChange} /> },
+      { key: 'interface', label: '业务接口', children: <BusinessInterfaceEditor models={published} initialObjectId={initialObjectId} onChange={onChange} /> },
+      { key: 'review', label: '关联审核', children: <LinkReviewQueue onChange={onChange} /> },
     ]} />
-  </Modal>;
+    </Modal>
+    {guard.discardDialog}
+  </SettingsExit.Provider>;
 }
 
 function ObjectBindingEditor({ models, initialObjectId, onChange }: {
@@ -43,6 +57,7 @@ function ObjectBindingEditor({ models, initialObjectId, onChange }: {
   onChange: () => void;
 }) {
   const [objectId, setObjectId] = useState(initialObjectId);
+  const requestSwitch = useSettingSwitch();
   const selected = models.find(model => objectTypeId(model) === objectId) ?? models[0];
   return selected ? <>
     <Form layout="vertical">
@@ -51,7 +66,7 @@ function ObjectBindingEditor({ models, initialObjectId, onChange }: {
           aria-label="配置记录来源的对象类型"
           value={objectTypeId(selected)}
           options={models.map(model => ({ value: objectTypeId(model), label: model.name }))}
-          onChange={setObjectId}
+          onChange={next => requestSwitch(() => setObjectId(next))}
         />
       </Form.Item>
     </Form>
@@ -81,12 +96,14 @@ export function ObjectBindingFields({ model, onChange, showSourceFields = false,
   const [active, setActive] = useState<SourceKey>();
   const [notice, setNotice] = useState('');
   const [removing, setRemoving] = useState(false);
+  const requestSwitch = useSettingSwitch();
+  useSettingState('remove', false, removing);
   const [removeError, setRemoveError] = useState('');
   const multiSource = model.record_sources !== undefined;
 
   useEffect(() => setSources(objectSources(model)), [model]);
 
-  useEffect(() => {
+  useRequestEffect(() => {
     let active = true;
     setFormsLoading(true);
     setLoadError('');
@@ -150,17 +167,17 @@ export function ObjectBindingFields({ model, onChange, showSourceFields = false,
         value={current}
         disabled={removing}
         options={[
-          ...sources.map(source => ({ value: source.id ?? 0, label: formName(source.form_id) })),
+          ...sources.map(source => ({ value: source.id ?? 0, label: formName(source.form_id) + (source.mode === 'supplement' ? ' · 补充属性' : '') })),
           { value: 'new', label: '添加来源' },
         ]}
-        onChange={select}
+        onChange={key => requestSwitch(() => select(key))}
       />
       {selected?.id && sources.length > 1 && <Popconfirm
         title="移除该记录来源？"
-        description="移除后，这个表单的记录不再作为此对象的实例。"
+        description={selected.mode === 'supplement' ? '移除后，此表单提供的补充属性不再显示。' : '移除后，这个表单的记录不再作为此对象的实例。'}
         okText="移除"
         cancelText="取消"
-        onConfirm={remove}
+        onConfirm={() => requestSwitch(() => void remove())}
       >
         <Button size="small" danger loading={removing}>移除来源</Button>
       </Popconfirm>}
@@ -168,7 +185,7 @@ export function ObjectBindingFields({ model, onChange, showSourceFields = false,
     {current === 'new' && sources.length > 0 && sharedKey && <Alert
       type="info"
       showIcon
-      message={`新来源的业务主键须映射到对象属性「${objectFields(model).find(field => field.code === sharedKey)?.label ?? sharedKey}」，且主键值不能与已有来源重复。`}
+      message={`新来源的业务主键须映射到对象属性「${objectFields(model).find(field => field.code === sharedKey)?.label ?? sharedKey}」。`}
     />}
     <ObjectSourceFields
       key={`${model.id}:${current}`}
@@ -198,17 +215,22 @@ function ObjectSourceFields({ model, source, forms, formsLoading, initialFormId,
 }) {
   const [fields, setFields] = useState<PlatformFormField[]>([]);
   const [draft, setDraft] = useState<ObjectRecordBinding>(source
-    ? { form_id: source.form_id, key_field: source.key_field, property_fields: source.property_fields }
+    ? { form_id: source.form_id, key_field: source.key_field, property_fields: source.property_fields, mode: source.mode }
     : { ...emptyBinding, form_id: initialFormId ?? 0 });
   const [fieldsLoading, setFieldsLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [saveError, setSaveError] = useState('');
   const [saving, setSaving] = useState(false);
   const [openFieldMenu, setOpenFieldMenu] = useState<string>();
+  const [baseline, setBaseline] = useState(() => formSnapshot(draft));
+  useSettingState('source', formSnapshot(draft) !== baseline, saving);
   const [revision, setRevision] = useState(0);
-  const props = objectFields(model);
+  const otherSources = objectSources(model).filter(item => item.id !== source?.id);
+  const occupied = new Set(otherSources.filter(item => draft.mode === 'supplement' || item.mode === 'supplement')
+    .flatMap(item => Object.entries(item.property_fields).filter(([, field]) => field !== item.key_field).map(([code]) => code)));
+  const props = objectFields(model).filter(field => !occupied.has(field.code));
 
-  useEffect(() => {
+  useRequestEffect(() => {
     let active = true;
     setFields([]);
     if (!draft.form_id) return;
@@ -230,7 +252,8 @@ function ObjectSourceFields({ model, source, forms, formsLoading, initialFormId,
     .map(field => ({ value: field.field_name, label: fieldName(field) }));
   const mappedValues = Object.values(draft.property_fields);
   const allFieldsExist = mappedValues.every(value => fields.some(field => field.field_name === value));
-  const ready = draft.form_id && draft.key_field && mappedValues.includes(draft.key_field) && allFieldsExist;
+  const ready = draft.form_id && draft.key_field && mappedValues.includes(draft.key_field) && allFieldsExist
+    && (draft.mode !== 'supplement' || mappedValues.some(value => value !== draft.key_field));
 
   function applyDraft(value: ObjectRecordBinding) {
     setDraft(value);
@@ -278,6 +301,7 @@ function ObjectSourceFields({ model, source, forms, formsLoading, initialFormId,
       const response = source?.id ? await updateObjectRecordSource(objectId, source.id, draft)
         : multiSource ? await addObjectRecordSource(objectId, draft)
           : await bindObjectRecords(objectId, draft);
+      setBaseline(formSnapshot(draft));
       onSaved(response.data.data, draft.form_id);
     } catch (error) {
       setSaveError(objectRuntimeError(error, '保存对象记录来源失败。'));
@@ -290,6 +314,13 @@ function ObjectSourceFields({ model, source, forms, formsLoading, initialFormId,
     {loadError && <Alert message={loadError} type="error" showIcon action={<Button onClick={() => setRevision(value => value + 1)}>重试</Button>} />}
     {saveError && <Alert message={saveError} type="error" showIcon />}
     <Form layout="vertical" disabled={saving}>
+      {multiSource && otherSources.length > 0 && <Form.Item label="来源用途"
+        extra={draft.mode === 'supplement' ? '在同一主键下补充未被其他来源提供的属性。只读，不增加实例。'
+          : '合并不同主键的记录，主键值不能与其他记录来源重复。'}>
+        <Segmented aria-label="来源用途" value={draft.mode ?? 'union'} disabled={!!source || saving}
+          options={[{ label: '合并记录', value: 'union' }, { label: '按主键补充属性', value: 'supplement' }]}
+          onChange={mode => applyDraft({ ...draft, mode: mode === 'supplement' ? 'supplement' : 'union', property_fields: {} })} />
+      </Form.Item>}
       <Form.Item label="已发布的来源表单">
         <Select
           aria-label="已发布的来源表单"
@@ -302,7 +333,7 @@ function ObjectSourceFields({ model, source, forms, formsLoading, initialFormId,
           onChange={formId => {
             setOpenFieldMenu(undefined);
             setLoadError('');
-            applyDraft({ form_id: formId, key_field: '', property_fields: {} });
+            applyDraft({ form_id: formId, key_field: '', property_fields: {}, mode: draft.mode });
           }}
         />
       </Form.Item>
@@ -388,13 +419,14 @@ function ObjectSourceFields({ model, source, forms, formsLoading, initialFormId,
 }
 
 function RelationBindingEditor({ models, onChange }: { models: RuntimeObjectType[]; onChange: () => void }) {
+  const requestSwitch = useSettingSwitch();
   const [relations, setRelations] = useState<RuntimeRelationType[]>([]);
   const [relationId, setRelationId] = useState<number>();
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [revision, setRevision] = useState(0);
 
-  useEffect(() => {
+  useRequestEffect(() => {
     let active = true;
     setLoading(true);
     setLoadError('');
@@ -415,11 +447,12 @@ function RelationBindingEditor({ models, onChange }: { models: RuntimeObjectType
       <Form.Item label="关系类型">
         <Select
           aria-label="配置实例匹配的关系类型"
+          showSearch optionFilterProp="label"
           placeholder="选择已发布关系"
           value={selected && objectTypeId(selected)}
           loading={loading}
           options={relations.map(item => ({ value: objectTypeId(item), label: `${item.name || item.label}（${item.source} → ${item.target}）` }))}
-          onChange={setRelationId}
+          onChange={id => requestSwitch(() => setRelationId(id))}
         />
       </Form.Item>
     </Form>
@@ -447,8 +480,8 @@ function RelationBindingFields({ relation, source, target, onChange }: {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState(false);
-  const sourceBindings = source ? objectSources(source) : [];
-  const targetBindings = target ? objectSources(target) : [];
+  const sourceBindings = source ? objectSources(source).filter(item => item.mode !== 'supplement') : [];
+  const targetBindings = target ? objectSources(target).filter(item => item.mode !== 'supplement') : [];
   const sourceBinding = sourceBindings.length > 0;
   const targetBinding = targetBindings.length > 0;
   const sourceOptions = objectFields(source)
@@ -458,6 +491,8 @@ function RelationBindingFields({ relation, source, target, onChange }: {
     .filter(field => targetBinding && targetBindings.every(binding => binding.property_fields[field.code] === binding.key_field))
     .map(field => ({ label: field.label, value: field.code }));
   const selectedTarget = targetOptions.some(option => option.value === targetField) ? targetField : targetOptions.length === 1 ? targetOptions[0].value : undefined;
+  const originalTarget = relation.record_link?.target_field ?? (targetOptions.length === 1 ? targetOptions[0].value : undefined);
+  useSettingState('match', sourceField !== relation.record_link?.source_field || selectedTarget !== originalTarget, saving);
 
   async function save() {
     if (!sourceField || !selectedTarget) return;
@@ -488,5 +523,6 @@ function RelationBindingFields({ relation, source, target, onChange }: {
       </Form.Item>
     </Form>
     <Button type="primary" loading={saving} disabled={!sourceOptions.some(option => option.value === sourceField) || !selectedTarget} onClick={save}>保存关系匹配</Button>
+    <RelationGovernance relation={relation} onChange={onChange} />
   </Space>;
 }

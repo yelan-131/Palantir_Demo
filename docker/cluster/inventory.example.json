@@ -1,0 +1,10 @@
+{
+  "scope": "mf-primary",
+  "primary": [
+    {"name": "db-a", "ip": "10.40.1.10", "site": "main", "zone": "zone-a"},
+    {"name": "db-b", "ip": "10.40.2.10", "site": "main", "zone": "zone-b"},
+    {"name": "db-c", "ip": "10.40.3.10", "site": "main", "zone": "zone-c"}
+  ],
+  "remote": {"name": "db-dr", "ip": "10.50.1.10", "site": "dr", "zone": "zone-d"},
+  "clients": ["10.40.10.0/24", "10.40.11.0/24"]
+}

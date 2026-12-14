@@ -13,6 +13,7 @@ from pathlib import Path
 
 from sqlalchemy import func, inspect, select
 
+from app.core.database_domains import business_schema
 from app.database import AsyncSessionLocal
 from app.models.relational import Form, FormAction, FormField, FormLayout, OntologyObject, OntologyRelation, Tenant, User
 from app.services import field_uniqueness, ontology_record_service, ontology_service, records
@@ -79,7 +80,7 @@ async def import_fixture(db, user, fixture):
             raise ValueError(f"Existing {model.__tablename__} would be overwritten: {', '.join(conflicts)}")
 
     connection = await db.connection()
-    table_schema = 'public' if connection.dialect.name == 'postgresql' else None
+    table_schema = business_schema() if connection.dialect.name == 'postgresql' else None
     for demo in fixture['objects']:
         code = demo['code']
         table_name = _physical_table_name_for_form(tenant_id, code, None)

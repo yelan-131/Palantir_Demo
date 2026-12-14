@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Literal
@@ -9,6 +10,9 @@ from typing import Literal
 
 DB_PATH = Path(__file__).resolve().parents[1] / "backend" / "manufoundry.db"
 SEED_MARKER = "audit-demo-seed-20260525"
+sys.path.insert(0, str(DB_PATH.parent))
+
+from app.core.database_domains import domains_enabled, fixed_table_sql
 
 
 def payload(data: dict) -> str:
@@ -101,6 +105,7 @@ def seed_sqlite(rows: list[tuple]) -> Literal["inserted", "exists"]:
 def seed_postgres(rows: list[tuple]) -> Literal["inserted", "exists"]:
     import psycopg2
 
+    table = fixed_table_sql("audit_logs")
     conn = psycopg2.connect(
         host="localhost",
         port=5432,
@@ -112,21 +117,21 @@ def seed_postgres(rows: list[tuple]) -> Literal["inserted", "exists"]:
     try:
         with conn:
             with conn.cursor() as cur:
-                cur.execute("SELECT COUNT(*) FROM audit_logs WHERE new_values LIKE %s", (f"%{SEED_MARKER}%",))
+                cur.execute(f"SELECT COUNT(*) FROM {table} WHERE new_values LIKE %s", (f"%{SEED_MARKER}%",))
                 existing = cur.fetchone()[0]
                 if existing:
                     print(f"PostgreSQL audit seed already present: {existing} rows")
                     return "exists"
 
                 cur.executemany(
-                    """
-                    INSERT INTO audit_logs
+                    f"""
+                    INSERT INTO {table}
                       (action, resource_type, resource_id, old_values, new_values, user_id, tenant_id, timestamp)
                     VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                     """,
                     rows,
                 )
-        print("Inserted %d audit log rows into PostgreSQL manufoundry.audit_logs" % len(rows))
+        print(f"Inserted {len(rows)} audit log rows into PostgreSQL {table}")
         return "inserted"
     finally:
         conn.close()
@@ -137,6 +142,8 @@ def main() -> None:
     try:
         seed_postgres(rows)
     except Exception as exc:
+        if domains_enabled():
+            raise
         print(f"PostgreSQL seed skipped: {exc}")
         seed_sqlite(rows)
 

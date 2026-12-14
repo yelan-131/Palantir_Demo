@@ -1,0 +1,75 @@
+# Optional overlay on a tested Compose project with an existing backend service.
+# The only shared folder contains one tenant's policy, request, receipt and lock.
+services:
+  backend:
+    environment:
+      AUDIT_OPERATIONS_DIR: /operations
+      AUDIT_OPERATIONS_TIMEZONE: ${AUDIT_TIMEZONE:-Asia/Shanghai}
+    volumes:
+      - operations_exchange:/operations
+    depends_on:
+      operations-init:
+        condition: service_completed_successfully
+
+  operations-init:
+    image: ${AUDIT_IMAGE:?Set the tested backend image}
+    network_mode: none
+    user: "0:${AUDIT_GID:?Set private exchange GID}"
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      disable: true
+    volumes:
+      - operations_exchange:/operations
+      - operations_cold:/cold
+    entrypoint: ["python", "-m", "scripts.init_operations"]
+    command: ["${AUDIT_TENANT_ID:?Set one tenant ID}", "${AUDIT_UID:?Set worker UID}"]
+
+  audit-retention:
+    depends_on:
+      operations-init:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    image: ${AUDIT_IMAGE:?Set the tested backend image}
+    user: "${AUDIT_UID:?Set worker UID}:${AUDIT_GID:?Set private exchange GID}"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    restart: unless-stopped
+    healthcheck:
+      disable: true
+    env_file:
+      - ${AUDIT_ENV_FILE:?Set the private worker environment file}
+    environment:
+      AUDIT_OPERATIONS_DIR: /operations
+      DATABASE_BACKEND: postgresql
+      SQL_ECHO: "false"
+      PYTHONDONTWRITEBYTECODE: "1"
+      TZ: ${AUDIT_TIMEZONE:-Asia/Shanghai}
+    volumes:
+      - operations_exchange:/operations
+      - operations_cold:/cold
+    entrypoint: ["python", "-m", "scripts.audit_retention"]
+    command:
+      - --tenant-id
+      - "${AUDIT_TENANT_ID}"
+      - --policy
+      - /operations/tenant-${AUDIT_TENANT_ID}/policy.json
+      - --root
+      - /cold/private
+      - --action
+      - watch
+      - --apply
+      - --interval-hours
+      - "${AUDIT_INTERVAL_HOURS:-24}"
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  operations_cold:
+    name: "${COMPOSE_PROJECT_NAME}-cold-${AUDIT_TENANT_ID}"
+  operations_exchange:
+    name: "${COMPOSE_PROJECT_NAME}-operations-${AUDIT_TENANT_ID}"

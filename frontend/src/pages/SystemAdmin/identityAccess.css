@@ -546,6 +546,7 @@
 .role-policy-description {
   margin: 0;
   color: var(--mf-muted);
+  font-size: var(--ui-text-caption-size);
   line-height: var(--ui-text-caption-line);
   border-bottom: 1px solid color-mix(in srgb, var(--property-border), transparent 55%);
 }
@@ -636,5 +637,47 @@
     -webkit-line-clamp: 2;
     overflow-wrap: anywhere;
     white-space: normal;
+  }
+}
+
+
+.identity-preview[data-editing] .identity-field-changed .ant-form-item-label > label {
+  color: var(--mf-text);
+  font-weight: 600;
+}
+
+.identity-preview[data-editing] .identity-field-changed .ant-form-item-label {
+  position: relative;
+}
+
+.identity-preview[data-editing] .identity-field-changed .ant-form-item-label::after {
+  content: '';
+  position: absolute;
+  inset-inline-end: 2px;
+  top: calc(50% - 2.5px);
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--mf-primary);
+}
+
+.identity-preview[data-editing] .ant-form-item:focus-within {
+  background: color-mix(in srgb, var(--mf-primary) 7%, var(--mf-surface));
+}
+
+.identity-preview[data-editing] .ant-form-item:focus-within .ant-form-item-label > label {
+  color: var(--mf-text);
+}
+
+.identity-preview[data-editing] .property-inspector-header {
+  background: color-mix(in srgb, var(--mf-primary) 5%, var(--mf-surface));
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .identity-preview .property-inspector-header,
+  .identity-preview .ant-form-item,
+  .identity-record-row,
+  .org-directory-tree .ant-tree-treenode {
+    transition: background-color var(--ui-motion-fast) var(--ui-motion-ease);
   }
 }

@@ -1,0 +1,57 @@
+# Standalone, private pair. Use scripts/database_ha.py, never overlay an existing database.
+x-node: &node
+  image: postgres:16-alpine
+  entrypoint: ["/bin/sh", "/opt/ha/node.sh"]
+  command: ["start"]
+  restart: unless-stopped
+  stop_signal: SIGINT
+  stop_grace_period: 60s
+  networks: [stream]
+
+services:
+  ha-control:
+    image: postgres:16-alpine
+    entrypoint: ["/bin/sh", "-c", "exec sleep infinity"]
+    network_mode: none
+    restart: unless-stopped
+    volumes:
+      - authority:/ha
+      - data_a:/a:ro
+      - data_b:/b:ro
+  pg-a:
+    <<: *node
+    environment: { NODE: a }
+    volumes:
+      - authority:/ha:ro
+      - data_a:/var/lib/postgresql/data
+      - ./ha:/opt/ha:ro
+  pg-b:
+    <<: *node
+    environment: { NODE: b }
+    volumes:
+      - authority:/ha:ro
+      - data_b:/var/lib/postgresql/data
+      - ./ha:/opt/ha:ro
+  ha-writer:
+    image: nginx:alpine
+    user: "101:101"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp"]
+    entrypoint: ["/bin/sh", "/opt/ha/router.sh"]
+    restart: unless-stopped
+    networks: [stream, clients]
+    volumes:
+      - authority:/ha:ro
+      - ./ha:/opt/ha:ro
+
+volumes:
+  authority:
+  data_a:
+  data_b:
+networks:
+  stream:
+    internal: true
+  clients:
+    internal: true

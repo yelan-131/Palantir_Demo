@@ -1,7 +1,11 @@
 import './designer-dialog.css';
-import { useEffect, useRef, useState } from 'react';
+import RefreshButton from '@/components/RefreshButton';
+import { useRequestEffect } from '@/hooks/useRequestEffect';
+import { useAuthStore } from '@/stores/authStore';
+import { canKeepPreviousResult } from '@/utils/refresh';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Button, Drawer, Empty, Input, Modal, Segmented, Spin, Tag } from 'antd';
-import { ArrowRightOutlined, CheckCircleOutlined, FileTextOutlined, HistoryOutlined, ReloadOutlined, SaveOutlined, SearchOutlined, UndoOutlined } from '@/components/Icon/ant';
+import { ArrowRightOutlined, CheckCircleOutlined, FileTextOutlined, HistoryOutlined, SaveOutlined, SearchOutlined, UndoOutlined } from '@/components/Icon/ant';
 import { getPlatformFormVersion, listPlatformFormVersions, type PlatformForm, type PlatformFormVersion } from '@/services/api';
 import { compareVersions, filterVersions, formatVersionTime, getVersionFields, sortVersions } from './versionUtils';
 import './version-manager.css';
@@ -24,8 +28,15 @@ interface Props {
 }
 
 export default function VersionManager(props: Props) {
+  const user = useAuthStore(state => state.user);
+  const scope = JSON.stringify([user?.tenant_id, user?.id, user?.is_admin, user?.roles, props.form?.id]);
+  return <VersionPanel key={scope} {...props} />;
+}
+
+function VersionPanel(props: Props) {
   const { open, form, name, hasUnsavedChanges, draftStatus, savedAt, busy, loadError } = props;
-  const [versions, setVersions] = useState<PlatformFormVersion[]>([]);
+  const [history, setHistory] = useState<PlatformFormVersion[]>();
+  const versions = history ?? [];
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [actionError, setActionError] = useState('');
@@ -38,32 +49,54 @@ export default function VersionManager(props: Props) {
   const [detailError, setDetailError] = useState('');
   const [refreshKey, setRefreshKey] = useState(0);
   const request = useRef(0);
+  const panelSession = useRef(0);
   const actionLock = useRef(false);
 
   useEffect(() => {
     if (!open) return;
+    setHistory(undefined);
+    setError('');
+    setDetailError('');
     setSelected(null);
     setQuery('');
     setActionError('');
     setConfirmRestore(null);
     setDetails({});
+    return () => { panelSession.current += 1; };
   }, [open, form?.id]);
 
-  useEffect(() => {
+  const loadHistory = useCallback(async () => {
+    if (!open || !form?.id) return false;
     const epoch = ++request.current;
-    if (!open) return;
-    setError('');
-    setVersions([]);
-    if (!form?.id) { setLoading(false); return; }
     setLoading(true);
-    listPlatformFormVersions(form.id).then(response => {
-      if (request.current !== epoch) return;
-      setVersions(sortVersions(response.data?.data || []));
-    }).catch(() => {
-      if (request.current === epoch) setError('发布记录加载失败，请重试。');
-    }).finally(() => { if (request.current === epoch) setLoading(false); });
+    setError('');
+    try {
+      const response = await listPlatformFormVersions(form.id);
+      if (request.current !== epoch) return false;
+      const rows = sortVersions(response.data?.data || []);
+      setHistory(rows);
+      setSelected(version => rows.some(item => item.version === version) ? version : null);
+      return true;
+    } catch (reason) {
+      if (request.current !== epoch) return false;
+      if (!canKeepPreviousResult(reason)) {
+        panelSession.current += 1;
+        setHistory(undefined);
+        setSelected(null);
+        setDetails({});
+        setConfirmRestore(null);
+      }
+      setError('发布记录加载失败，请重试。');
+      return false;
+    } finally {
+      if (request.current === epoch) setLoading(false);
+    }
+  }, [open, form?.id]);
+
+  useRequestEffect(() => {
+    void loadHistory();
     return () => { request.current += 1; };
-  }, [open, form?.id, refreshKey]);
+  }, [loadHistory, refreshKey]);
 
   const latest = versions.find(item => ['published', 'active'].includes(item.status));
   const selectedIndex = versions.findIndex(item => item.version === selected);
@@ -75,22 +108,44 @@ export default function VersionManager(props: Props) {
     if (!open || !form?.id || selected == null) return;
     const needed = [selected, previous?.version].filter((version): version is number => version != null && !details[version]?.snapshot);
     if (!needed.length) return;
+    const session = panelSession.current;
     let cancelled = false;
     setDetailError('');
-    Promise.all(needed.map(version => getPlatformFormVersion(form.id, version).then(response => response.data?.data))).then(rows => {
-      if (cancelled) return;
+    const read = async (version: number) => {
+      try {
+        return (await getPlatformFormVersion(form.id, version)).data?.data;
+      } catch (reason) {
+        // Collapsing a row cancels rendering, but a denial still invalidates this panel.
+        if (session === panelSession.current && !canKeepPreviousResult(reason)) {
+          panelSession.current += 1;
+          request.current += 1;
+          setLoading(false);
+          setHistory(undefined);
+          setDetails({});
+          setSelected(null);
+          setConfirmRestore(null);
+          setError('无法读取此版本，请重新加载发布记录。');
+        }
+        throw reason;
+      }
+    };
+    Promise.all(needed.map(read)).then(rows => {
+      if (cancelled || session !== panelSession.current) return;
       setDetails(current => {
         const next = { ...current };
         rows.forEach(row => { if (row) next[row.version] = row; });
         return next;
       });
-    }).catch(() => { if (!cancelled) setDetailError('版本快照加载失败，请重试。'); });
+    }).catch(() => {
+      if (!cancelled && session === panelSession.current) setDetailError('版本快照加载失败，请重试。');
+    });
     return () => { cancelled = true; };
   }, [open, form?.id, selected, previous?.version, details]);
+  const waiting = Boolean(form?.id && !history && !error);
   const pending = hasUnsavedChanges || draftStatus === 'draft' || !latest;
   const unavailable = busy || Boolean(action);
   const cannotPersist = unavailable || Boolean(loadError);
-  const status = hasUnsavedChanges ? '未保存' : loading || error ? '已保存' : pending ? '待发布' : '已同步';
+  const status = hasUnsavedChanges ? '未保存' : waiting || (error && !history) ? '已保存' : pending ? '待发布' : '已同步';
   const filtered = filterVersions(versions, query);
   const fields = selectedVersion?.snapshot ? getVersionFields(selectedVersion.snapshot) : [];
   const changes = selectedVersion?.snapshot ? compareVersions(selectedVersion.snapshot, previousVersion?.snapshot) : null;
@@ -125,26 +180,28 @@ export default function VersionManager(props: Props) {
         <section className="vm-draft">
           <div className="vm-section-eyebrow"><span>工作草稿</span><Tag className={`vm-state vm-state-${hasUnsavedChanges ? 'warning' : 'neutral'}`}>{status}</Tag></div>
           <div className="vm-draft-main">
-            <div><h2>{hasUnsavedChanges ? '有修改尚未保存' : pending && !loading && !error ? '准备下一次发布' : '当前配置已保存'}</h2>
-              <p>{hasUnsavedChanges ? '发布前会先保存完整草稿，再检查并确认发布。' : loading || error ? '保存草稿后，可进入发布检查。' : !latest ? '首次发布后，业务页面将使用这份配置。' : pending ? `草稿已保存，线上仍使用 v${latest.version}。` : `与线上 v${latest.version} 保持同步。继续编辑后可发布新版本。`}</p>
+            <div><h2>{hasUnsavedChanges ? '有修改尚未保存' : pending && !waiting && history ? '准备下一次发布' : '当前配置已保存'}</h2>
+              <p>{hasUnsavedChanges ? '发布前会先保存完整草稿，再检查并确认发布。' : waiting || (error && !history) ? '保存草稿后，可进入发布检查。' : !latest ? '首次发布后，业务页面将使用这份配置。' : pending ? `草稿已保存，线上仍使用 v${latest.version}。` : `与线上 v${latest.version} 保持同步。继续编辑后可发布新版本。`}</p>
               <span className="vm-saved-time">最近保存 · {formatVersionTime(savedAt)}</span>
             </div>
             <div className="vm-draft-actions">
               <Button icon={<SaveOutlined />} loading={action === 'save'} disabled={cannotPersist || (!hasUnsavedChanges && Boolean(form))} onClick={() => void runAction('save')}>保存草稿</Button>
-              <Button type="primary" icon={<ArrowRightOutlined />} loading={action === 'publish'} disabled={cannotPersist || loading || Boolean(error) || !pending} onClick={() => void runAction('publish')}>检查并发布</Button>
+              <Button type="primary" icon={<ArrowRightOutlined />} loading={action === 'publish'} disabled={cannotPersist || waiting || loading || Boolean(error) || !pending} onClick={() => void runAction('publish')}>检查并发布</Button>
             </div>
           </div>
-          {latest && !loading && !error && <div className="vm-draft-foot"><span><CheckCircleOutlined /> 线上版本 v{latest.version} · {formatVersionTime(latest.published_at)}</span>
-            <Button type="text" icon={<UndoOutlined />} disabled={unavailable || (!pending && !loadError)} onClick={() => setConfirmRestore(latest.version)}>用线上配置重置草稿</Button></div>}
+          {latest && <div className="vm-draft-foot"><span><CheckCircleOutlined /> 线上版本 v{latest.version} · {formatVersionTime(latest.published_at)}</span>
+            <Button type="text" icon={<UndoOutlined />} disabled={unavailable || loading || Boolean(error) || (!pending && !loadError)} onClick={() => setConfirmRestore(latest.version)}>用线上配置重置草稿</Button></div>}
         </section>
         {(loadError || actionError) && <Alert type="error" showIcon message={loadError || actionError} />}
 
         <section className="vm-history">
           <div className="vm-history-head"><div><h3>发布记录 <span>{versions.length}</span></h3><p>每次发布保留一份配置快照</p></div>
-            <div className="vm-history-tools"><Input prefix={<SearchOutlined />} aria-label="搜索版本号" placeholder="搜索版本号" allowClear value={query} onChange={event => { setQuery(event.target.value); setSelected(null); }} disabled={loading || Boolean(error)} />
-              <Button icon={<ReloadOutlined />} aria-label="刷新发布记录" title="刷新发布记录" disabled={loading || unavailable} onClick={() => { setSelected(null); setRefreshKey(key => key + 1); }} /></div>
+            <div className="vm-history-tools"><Input prefix={<SearchOutlined />} aria-label="搜索版本号" placeholder="搜索版本号" allowClear value={query} onChange={event => { setQuery(event.target.value); setSelected(null); }} disabled={!history} />
+              <RefreshButton iconOnly aria-label="刷新发布记录" busy={loading} disabled={unavailable || !form?.id} onRefresh={loadHistory} /></div>
           </div>
-          {loading ? <div className="vm-feedback"><Spin /><span>正在读取发布记录</span></div> : error ? <div className="vm-feedback"><Alert type="error" showIcon message={error} /><Button onClick={() => setRefreshKey(key => key + 1)}>重新加载</Button></div> : !versions.length ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="尚无发布记录，首次发布后会显示在这里" /> : !filtered.length ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有匹配的版本号"><Button onClick={() => setQuery('')}>清除搜索</Button></Empty> : <div className="vm-records">
+          {error && history && <Alert type="warning" showIcon message="刷新失败，暂时显示上次读取的发布记录。"
+            action={<Button disabled={loading} onClick={loadHistory}>重试</Button>} />}
+          {waiting ? <div className="vm-feedback"><Spin /><span>正在读取发布记录</span></div> : error && !history ? <div className="vm-feedback"><Alert type="error" showIcon message={error} /><Button onClick={() => setRefreshKey(key => key + 1)}>重新加载</Button></div> : !versions.length ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="尚无发布记录，首次发布后会显示在这里" /> : !filtered.length ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有匹配的版本号"><Button onClick={() => setQuery('')}>清除搜索</Button></Empty> : <div className="vm-records">
             <div className="vm-record-columns"><span>版本</span><span>发布时间</span><span>状态</span><span /></div>
             {filtered.map(item => <button key={item.id} className={`vm-record ${selected === item.version ? 'is-selected' : ''}`} aria-expanded={selected === item.version} onClick={() => { setSelected(selected === item.version ? null : item.version); setDetailTab('fields'); }}>
               <span className="vm-record-version"><FileTextOutlined /><strong>v{item.version}</strong></span><time>{formatVersionTime(item.published_at)}</time>
@@ -153,9 +210,9 @@ export default function VersionManager(props: Props) {
           </div>}
         </section>
 
-        {selectedVersion && !loading && !error && <section className="vm-detail">
-          <div className="vm-detail-head"><div><span className="vm-section-eyebrow">只读快照</span><h3>v{selectedVersion.version} <span>发布详情</span></h3><p>{formatVersionTime(selectedVersion.published_at)}</p></div><Button icon={<UndoOutlined />} disabled={unavailable || !selectedVersion.snapshot} onClick={() => setConfirmRestore(selectedVersion.version)}>恢复到草稿</Button><Button type="text" onClick={() => setSelected(null)}>收起详情</Button></div>
-          {detailError && <Alert type="error" showIcon message={detailError} />}
+        {selectedVersion && <section className="vm-detail">
+          <div className="vm-detail-head"><div><span className="vm-section-eyebrow">只读快照</span><h3>v{selectedVersion.version} <span>发布详情</span></h3><p>{formatVersionTime(selectedVersion.published_at)}</p></div><Button icon={<UndoOutlined />} disabled={unavailable || loading || Boolean(error) || !selectedVersion.snapshot} onClick={() => setConfirmRestore(selectedVersion.version)}>恢复到草稿</Button><Button type="text" onClick={() => setSelected(null)}>收起详情</Button></div>
+          {detailError && <Alert type="error" showIcon message={detailError} action={<Button onClick={() => setDetails(current => ({ ...current }))}>重新加载</Button>} />}
           {!selectedVersion.snapshot && !detailError && <div className="vm-feedback"><Spin /><span>正在读取这一版配置</span></div>}
           <Segmented block value={detailTab} onChange={value => setDetailTab(String(value))} options={[{ label: `表单字段 · ${fields.length}`, value: 'fields' }, { label: '版本变更', value: 'changes' }, { label: '发布时检查', value: 'checks' }]} />
           {detailTab === 'fields' && <div className="vm-field-table">

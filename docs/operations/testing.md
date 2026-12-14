@@ -4,6 +4,14 @@
 
 本文说明本地如何运行测试、CI 实际执行哪些检查、各测试文件覆盖什么，以及目前没有覆盖的部分。
 
+[跨服务器集群与整站恢复](../design/database/cluster.md)在后端目录执行 `python -m pytest -q tests/test_cluster*.py`。使用 Python 3.11 和 OpenSSL 验证签发、拓扑、故障判定、客户端、告警及恢复保护。双站演练仅在独立 Docker 主机运行，必须指定两个互不重叠的空闲子网。
+
+[数据库诊断与主备切换](../design/database/observability.md)在后端目录执行 `python -m pytest -q tests/test_sql_diagnostics.py tests/test_capacity_forecast.py tests/test_monitor_delivery.py tests/test_database_ha.py tests/test_database_health.py tests/test_database_monitor.py`。群通知使用模拟 HTTPS 接收端。仅在专用 PostgreSQL 16 验证库中设置 `PG_HEALTH_TEST=1` 运行真实诊断测试。切换命令单测不需要 Docker，实机演练须使用独立项目与新卷。
+
+[趋势与容灾](../design/database/continuity.md)在后端目录执行 `python -m pytest -q tests/test_database_monitor.py tests/test_database_health.py tests/test_database_backup.py tests/test_backup_rules.py tests/test_backup_remote.py`。只使用临时文件和合成响应。前端目录运行 `node --test tests/databaseMonitor.test.cjs tests/databaseOperations.test.cjs`。远端联调须使用隔离网络和专属测试桶，不得沿用业务环境变量。
+
+[数据库健康与备份恢复](../design/database/health.md)的离线回归为 `tests/test_database_health.py`、`tests/test_database_backup.py` 和 `tests/test_postgres_health.py`。CI 在两个独立历史验证库中使用 `PG_HEALTH_TEST=1` 补测真实锁等待和目录，按已有扩展状态断言历史查询可用性。加密备份与独立实例恢复的手工联测见[验证记录](../design/database/verification.md)。
+
 ## 1. 后端测试
 
 ```bash
@@ -37,7 +45,7 @@ for db in manufoundry_test record_service_verify_local assembly_verify_local; do
 done
 cd backend
 export POSTGRES_DB=manufoundry_test PALANTIR_SEED_ADMIN_PASSWORD='<一次性密码>'
-python -m alembic upgrade head
+python -m scripts.upgrade_database
 DATABASE_BACKEND=postgresql \
 RECORD_TEST_DATABASE_URL=postgresql+asyncpg://manufoundry:<密码>@127.0.0.1:5432/record_service_verify_local \
 ASSEMBLY_TEST_DATABASE_URL=postgresql+asyncpg://manufoundry:<密码>@127.0.0.1:5432/assembly_verify_local \
@@ -66,7 +74,7 @@ npm run build                        # tsc -b && vite build
 | 任务 | 内容 |
 | --- | --- |
 | 后端测试（SQLite，4 个分片） | Python 3.11 安装 `requirements.txt`；把 `tests/test_*.py` 排序后按序号分成 4 份并行运行 |
-| 后端迁移与锁测试（PostgreSQL） | 启动 PostgreSQL 16 服务；用一次性的 `PALANTIR_SEED_ADMIN_PASSWORD` 在空库上执行 `alembic upgrade head`；创建 `record_service_verify_ci` 和 `assembly_verify_ci` 两个库，设置 `DATABASE_BACKEND=postgresql` 后运行第 1.1 节的 4 个文件 |
+| 后端迁移与锁测试（PostgreSQL） | 在 PostgreSQL 16 空库安装 `0060`，使用独立库测试旧库升级、并发写入和租户隔离。另外在 `baseline_verify_history_public` 和 `baseline_verify_history_domains` 两个副本执行[审计索引回退、历史盘点和离线恢复](../design/database/audit-history.md)，并验证[冷热分层、自动归档与重复核验](../design/database/retention.md)及[运维中心](../design/database/operations-center.md)的租户盘点、请求受理、进程回执与策略版本冲突。在 `config_verify_ci` 中测试 `0062` 回填、异常和回退，在 `domain_verify_ci` 验证角色、取号、审批、明细演练及降级再升级 |
 | 前端单元测试、类型检查与构建 | Node 20，`npm ci` 后执行 `node --test tests/*.test.cjs` 和 `npm run build`（其中包含 `tsc -b`） |
 
 CI 目前不包括：

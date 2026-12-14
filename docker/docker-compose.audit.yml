@@ -1,0 +1,52 @@
+# Optional standalone maintenance project. No credentials or API service in this file.
+services:
+  audit-retention:
+    image: ${AUDIT_IMAGE:?Set the tested backend image}
+    profiles: ["audit"]
+    user: "${AUDIT_UID:?Set the private archive owner UID}:${AUDIT_GID:?Set the private archive owner GID}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    healthcheck:
+      disable: true
+    env_file:
+      - ${AUDIT_ENV_FILE:?Set the absolute path of the private job environment}
+    environment:
+      DATABASE_BACKEND: postgresql
+      SQL_ECHO: "false"
+      PYTHONDONTWRITEBYTECODE: "1"
+      TZ: ${AUDIT_TIMEZONE:-Asia/Shanghai}
+    volumes:
+      - type: bind
+        source: ${AUDIT_RULES_DIR:?Set the absolute policy directory}
+        target: /rules
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${AUDIT_COLD_DIR:?Set the absolute cold storage directory}
+        target: /cold
+        bind:
+          create_host_path: false
+    entrypoint: ["python", "-m", "scripts.audit_retention"]
+    command:
+      - --tenant-id
+      - "${AUDIT_TENANT_ID:?Set the expected tenant ID}"
+      - --policy
+      - /rules/policy.json
+      - --root
+      - /cold
+      - --action
+      - watch
+      - --apply
+      - --interval-hours
+      - "${AUDIT_INTERVAL_HOURS:-24}"
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"
+networks:
+  default:
+    external: true
+    name: ${AUDIT_NETWORK:?Set the existing database network}

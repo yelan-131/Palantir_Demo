@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from datetime import date
 from typing import Literal
 
 from fastapi import HTTPException
@@ -13,6 +14,8 @@ from sqlalchemy import select
 from app.core.principal import current_tenant_id
 from app.models.relational import OntologyObject
 from app.services.ontology_record_service import MAX_KEY_LENGTH, get_instance, list_instances
+from app.services.ontology_analysis import calculate
+from app.services.ontology_sets import Address, AnalysisRequest
 
 from .schemas import RelationshipEvidenceReference, RelationshipQueryEdge, RelationshipQueryResult, RelationshipRecordReference
 
@@ -41,6 +44,13 @@ _MATERIAL_QUERY = re.compile(
     r"(?:(?P<ignore>忽略(?:已填(?:写)?的?|现有的?)?(?:材料)?牌号)[,、 ]*)?"
     + _QUERY_PREFIX + _OBJECT_NAME + r"\s*[能可适](?:以|合)?(?:使用|采用|用)\s*(?:什么|哪些|哪种)材料[?!.。]?"
 )
+_TRACE_QUERY = re.compile(
+    _QUERY_PREFIX + _OBJECT_NAME
+    + r"\s*(?:在\s*(?P<day>\d{4}-\d{2}-\d{2})\s*)?(?:影响(?:了)?哪些(?:在役)?产品|的?影响追溯|的?在役产品)[?!.。]?"
+)
+_FIT_QUERY = re.compile(
+    _QUERY_PREFIX + _OBJECT_NAME + r"\s*(?:的?材料适配(?:分析)?|与\s*(?P<grade>[^。!?,，、\r\n]{1,200}?)\s*(?:是否)?适配)[?!.。]?"
+)
 
 
 class ObjectRelationshipsRequest(BaseModel):
@@ -48,8 +58,10 @@ class ObjectRelationshipsRequest(BaseModel):
 
     object_query: str = Field(min_length=1, max_length=MAX_KEY_LENGTH)
     object_type: str | None = Field(default=None, min_length=1, max_length=200)
-    intent: Literal["relationships", "material_review"] = "relationships"
+    intent: Literal["relationships", "material_review", "impact_trace", "material_match"] = "relationships"
     ignore_stored_grade: bool = False
+    as_of: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    material_key: str | None = Field(default=None, min_length=1, max_length=MAX_KEY_LENGTH)
 
 
 def parse_relationship_query(message: str) -> dict | None:
@@ -57,6 +69,12 @@ def parse_relationship_query(message: str) -> dict | None:
     normalized = unicodedata.normalize("NFKC", message).strip()
     if match := _RELATION_QUERY.fullmatch(normalized):
         return {"object_query": match["object"].strip()}
+    if match := _TRACE_QUERY.fullmatch(normalized):
+        return {"object_query": match["object"].strip(), "intent": "impact_trace",
+                **({"as_of": match["day"]} if match["day"] else {})}
+    if match := _FIT_QUERY.fullmatch(normalized):
+        return {"object_query": match["object"].strip(), "intent": "material_match",
+                **({"material_key": match["grade"].strip()} if match["grade"] else {})}
     if match := _MATERIAL_QUERY.fullmatch(normalized):
         return {
             "object_query": match["object"].strip(), "intent": "material_review",
@@ -155,11 +173,42 @@ async def _material_review(db, user: dict, material_type_id: int | None) -> list
     return [RelationshipRecordReference(object_type_id=material_type_id, object_key=material["key"])]
 
 
+async def _analysis_answer(db, user, request, object_id, record):
+    root = Address(object_id=object_id, instance_id=record["instance_id"])
+    day = date.fromisoformat(request.as_of) if request.as_of else None
+    kind = "trace" if request.intent == "impact_trace" else "match"
+    query = AnalysisRequest(kind=kind, roots=[root], as_of=day)
+    _, result = await calculate(db, user, query)
+    if kind == "trace":
+        counts = result["counts"]
+        scope = "日期推演" if result["today"] != result["as_of"] else "在役核对"
+        answer = (f"{record['key']} · {result['as_of']} {scope}。可见范围内关联 {result['total']} 台产品，"
+                  f"在役 {counts['active']} 台，已退役 {counts['retired']} 台，未投运 {counts['not_started']} 台，"
+                  f"待核对 {counts['unknown']} 台。")
+        examples = [f"{item['key']}（{len(item['paths'])} 条路径）" for item in result["items"][:5]]
+        if examples:
+            answer += "、".join(examples) + "。"
+        answer += "用料关联本身不能证明存在缺陷。"
+    else:
+        if request.material_key and result.get("material_grade"):
+            material = Address(object_id=result["material_grade"]["object_id"], key=request.material_key)
+            _, result = await calculate(db, user, query.model_copy(update={"material": material}))
+        status = {"pending": "资料待核对", "candidate": "满足五项条件，仍需工程评审", "rejected": "不满足适配条件"}
+        material_key = (result.get("material") or {}).get("key", "待确认的材料")
+        answer = f"{record['key']} 与 {material_key} 的适配结果为{status[result['status']]}。"
+        answer += "".join(item["explanation"] for item in result["checks"])
+    return answer + "".join(result["warnings"]) + "可在关系图选中对象后查看完整依据。"
+
+
 async def query_object_relationships(db, user: dict, arguments: dict) -> dict:
     try:
         request = ObjectRelationshipsRequest.model_validate(arguments)
     except ValidationError as exc:
         raise HTTPException(422, "请提供对象名称或编号。对象类型可用于缩小查询范围。") from exc
+    if ((request.as_of and request.intent != "impact_trace")
+            or (request.material_key and request.intent != "material_match")
+            or (request.ignore_stored_grade and request.intent not in {"relationships", "material_review"})):
+        raise HTTPException(422, "查询参数与业务意图不一致")
 
     statement = select(OntologyObject.id, OntologyObject.code, OntologyObject.name).where(
         OntologyObject.tenant_id == current_tenant_id(user), OntologyObject.status == "published",
@@ -195,7 +244,16 @@ async def query_object_relationships(db, user: dict, arguments: dict) -> dict:
         answer += f"{preview}。"
     if truncated or len(evidence) > 5:
         answer += "关系图中可以查看本次已读取的连线及依据。"
-    if material_review:
+    if request.intent in {"impact_trace", "material_match"}:
+        try:
+            answer = await _analysis_answer(db, user, request, object_type_id, record)
+        except ValueError:
+            return {"status": "no_match", "message": "请核对判定日期和对象标识。"}
+        except HTTPException as exc:
+            if exc.status_code not in UNAVAILABLE_RECORD_STATUS:
+                raise
+            return {"status": "no_match", "message": "无法核对分析对象或材料，请检查编号、业务接口及访问权限。"}
+    elif material_review:
         if comparison_materials:
             answer += (
                 f"本次忽略已填牌号，使用 {PILOT_MATERIAL_KEY} 物性表作为对照。整阀爆破压力和材料试片强度"

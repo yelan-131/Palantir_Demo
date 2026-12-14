@@ -169,31 +169,53 @@ def _definition_config(wf_def) -> dict:
 
 async def _configs_for_instances(db, instances, defs_by_id: dict) -> dict[int, dict]:
     """Batch variant of :func:`_instance_config`, keyed by instance id."""
+    from sqlalchemy import Text, tuple_
+
+    from app.core.config_documents import document_read_mode, shadow_column, verified_document
     from app.models.relational import WorkflowDefVersion
 
-    wanted: set[tuple[int, int]] = set()
-    for inst in instances:
-        version = getattr(inst, "workflow_version", None)
-        if version:
-            wanted.add((inst.workflow_id, int(version)))
-    snapshots: dict[tuple[int, int], dict] = {}
+    keys = {
+        inst.id: (inst.tenant_id, inst.workflow_id, int(getattr(inst, "workflow_version", None) or 0))
+        for inst in instances
+    }
+    wanted = list(dict.fromkeys(key for key in keys.values() if key[2]))
+    snapshots: dict[tuple[int, int, int], dict] = {}
     if wanted:
-        rows = (await db.execute(
-            select(WorkflowDefVersion).where(
-                WorkflowDefVersion.workflow_id.in_({workflow_id for workflow_id, _ in wanted})
-            )
-        )).scalars().all()
-        for row in rows:
-            key = (row.workflow_id, int(row.version or 0))
-            if key in wanted:
+        mode = document_read_mode("workflow")
+        version = WorkflowDefVersion
+        columns = (version.tenant_id, version.workflow_id, version.version)
+        query = select(*columns, version.config).order_by(version.id)
+        if mode != "legacy":
+            # Decode as text here: a legal JSONB numeric can exceed Python's integer limit.
+            query = query.add_columns(version.id, shadow_column(version.config).cast(Text).label("shadow_config"))
+        # Keep the three binds per key below SQLite's legacy 999-parameter limit.
+        batch_size = 300
+        for offset in range(0, len(wanted), batch_size):
+            batch = wanted[offset:offset + batch_size]
+            rows = await db.execute(query.where(tuple_(*columns).in_(batch)))
+            for row in rows:
+                key = (row.tenant_id, row.workflow_id, row.version)
+                if key in snapshots:
+                    continue
                 config = _safe_json(row.config, {})
+                if mode != "legacy":
+                    config = verified_document(
+                        config, _safe_json(row.shadow_config, None), mode, table="workflow_def_versions",
+                        row_id=row.id, tenant_id=row.tenant_id,
+                    )
                 if isinstance(config, dict):
                     snapshots[key] = config
     configs: dict[int, dict] = {}
-    for inst in instances:
-        version = getattr(inst, "workflow_version", None)
-        snapshot = snapshots.get((inst.workflow_id, int(version))) if version else None
-        configs[inst.id] = snapshot if snapshot is not None else _definition_config(defs_by_id.get(inst.workflow_id))
+    for instance_id, key in keys.items():
+        if key in snapshots:  # An empty snapshot must not pick up later edits.
+            configs[instance_id] = snapshots[key]
+            continue
+        tenant_id, workflow_id, _ = key
+        definition = defs_by_id.get(workflow_id)
+        if definition is not None and definition.tenant_id == tenant_id:
+            configs[instance_id] = _definition_config(definition)
+        else:
+            configs[instance_id] = {}
     return configs
 
 
@@ -226,7 +248,7 @@ def _safe_json(value: Any, default: Any) -> Any:
     if isinstance(value, str):
         try:
             return json.loads(value)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
             return default
     return default
 
@@ -481,7 +503,9 @@ async def _workflow_business_dataset(db, user: dict, *, source_form_id=None, sou
     workflow_defs: dict[int, Any] = {}
     def_ids = {inst.workflow_id for inst in workflow_instances}
     if def_ids:
-        def_rows = (await db.execute(select(WorkflowDef).where(WorkflowDef.id.in_(def_ids)))).scalars().all()
+        def_rows = (await db.execute(select(WorkflowDef).where(
+            WorkflowDef.tenant_id == tenant_id, WorkflowDef.id.in_(def_ids)
+        ))).scalars().all()
         workflow_defs = {row.id: row for row in def_rows}
     approvals_by_instance: dict[int, list] = {}
     instance_ids = [inst.id for inst in workflow_instances]
@@ -514,6 +538,7 @@ async def _workflow_business_dataset(db, user: dict, *, source_form_id=None, sou
 
     represented_records = set()
     projection_cache = permission_cache
+    ontology_graph = None
     for inst in workflow_instances:
         state = _safe_json(inst.workflow_state, {})
         form_data = _safe_json(inst.form_data, {})
@@ -574,6 +599,15 @@ async def _workflow_business_dataset(db, user: dict, *, source_form_id=None, sou
                 if items_by_key.get(record_key, {}).get("source") == "dynamic_record":
                     items_by_key.pop(record_key, None)
             continue
+        if state.get("ontology_action"):
+            from app.services.ontology_approval import visible_approval
+            from app.services.ontology_sets import Graph
+            if ontology_graph is None:
+                ontology_graph = await Graph.open(db, user)
+            approval_view = await visible_approval(db, user, inst, state, graph=ontology_graph)
+            if approval_view is None:
+                continue
+            data, _, route_path = approval_view
         if form:
             from app.services.records import read_raw, record_allowed, project_record
             source = {"id": variable_record_id, "data": data, "created_by": inst.initiator_id}
@@ -642,7 +676,7 @@ async def _workflow_business_dataset(db, user: dict, *, source_form_id=None, sou
             },
             "fields": _field_summary(fields, data, limit=None) if fields else [
                 {"field_name": key, "label": key, "value": value, "field_type": "string"}
-                for key, value in list(data.items())[:12]
+                for key, value in (data.items() if state.get("ontology_action") else list(data.items())[:12])
             ],
             "current_node": current_node or ("已完成" if view_status == "done" else "流程中"),
             "current_assignees": current_assignees,
@@ -650,6 +684,8 @@ async def _workflow_business_dataset(db, user: dict, *, source_form_id=None, sou
             "created_at": inst.created_at.isoformat() if inst.created_at else None,
             "route_path": route_path,
         }
+        if state.get("ontology_action"):
+            item["summary"] = " · ".join(str(data[k]) for k in ("对象", "拟替代材料", "复核提示") if data.get(k))
         items_by_key[key] = item
 
     for form_payload in form_payloads:

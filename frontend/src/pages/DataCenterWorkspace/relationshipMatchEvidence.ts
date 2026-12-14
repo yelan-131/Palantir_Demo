@@ -4,6 +4,7 @@ import {
   type ManufacturingMatchRecord, type ManufacturingMatchResult,
 } from './manufacturingMatch';
 import type { RelationshipGraph, RelationshipNode } from './relationshipGraph';
+import { graphMatches, type GraphMatch } from '../../services/ontologyOperations';
 
 interface RelationshipMatchCombination {
   fit: RelationshipNode;
@@ -57,10 +58,55 @@ function fitCombinations(graph: RelationshipGraph, models: readonly RuntimeObjec
   return combinations;
 }
 
+function indexMatch(map: Map<string, RelationshipMatchEvidence[]>, evidence: RelationshipMatchEvidence) {
+  for (const node of [evidence.fit, ...Object.values(evidence.participants)]) {
+    const existing = map.get(node.id);
+    if (existing) existing.push(evidence);
+    else map.set(node.id, [evidence]);
+  }
+}
+
+async function publishedMatches(graph: RelationshipGraph, models: readonly RuntimeObjectType[], signal?: AbortSignal) {
+  const byNode = new Map<string, RelationshipMatchEvidence[]>();
+  const types = new Set(models.filter(item => item.business_role === 'process_fit').map(objectTypeId));
+  const fits = graph.nodes.filter(node => types.has(node.typeId) && node.instanceId);
+  const visible = new Map(graph.nodes.filter(node => node.instanceId).map(node => [node.instanceId, node]));
+  const confirmed = graph.edges.filter(edge => edge.kind !== 'candidate');
+  for (let offset = 0; offset < fits.length; offset += 30) {
+    const batch = fits.slice(offset, offset + 30);
+    const response = await graphMatches(batch.map(node => ({ object_id: node.typeId, instance_id: node.instanceId! })), signal);
+    const matches = response.data.data;
+    signal?.throwIfAborted();
+    for (const item of matches) {
+      const fit = visible.get(item.fit.instance_id);
+      if (!fit || !batch.includes(fit)) continue;
+      const member = (role: keyof GraphMatch['participants']) => {
+        const ref = item.participants[role];
+        const node = visible.get(ref.instance_id);
+        if (!node || node.key !== ref.key || node.typeId !== ref.object_id) return undefined;
+        return confirmed.some(edge => (edge.source === node.id && edge.target === fit.id)
+          || (edge.source === fit.id && edge.target === node.id)) ? node : undefined;
+      };
+      const product = member('product_spec');
+      const process = member('process_version');
+      const material = member('material_grade');
+      if (!product || !process || !material || fit.key !== item.fit.key) continue;
+      const trials = item.trials.map(row => ({ key: row.key, values: row.values, bindingForm: row.binding_form }));
+      const trialIndex = item.trials.findIndex(row => row.instance_id === item.selected_trial_id);
+      indexMatch(byNode, { fit, participants: { product, material, process }, trials,
+        result: { status: item.status, checks: item.checks, selectedTrial: trials[trialIndex] } });
+    }
+  }
+  return byNode;
+}
+
 export async function loadRelationshipMatchEvidence(
   graph: RelationshipGraph, models: readonly RuntimeObjectType[], signal?: AbortSignal,
 ): Promise<ReadonlyMap<string, readonly RelationshipMatchEvidence[]>> {
   signal?.throwIfAborted();
+  // New servers publish this field even for unassigned types. Explicitly unassigned
+  // types must never fall back to conventions or client-only decisions.
+  if (models.some(model => 'business_role' in model)) return publishedMatches(graph, models, signal);
   const byNode = new Map<string, RelationshipMatchEvidence[]>();
   const combinations = fitCombinations(graph, models);
   if (!combinations.length) return byNode;
@@ -89,11 +135,7 @@ export async function loadRelationshipMatchEvidence(
       result: evaluateManufacturingMatch({ ...participants, trials, trialsComplete }),
       trials: grade === undefined ? [] : trials.filter(trial => matchIdentifier(trial.values.grade_code) === grade),
     };
-    for (const node of [fit, ...Object.values(participants)]) {
-      const existing = byNode.get(node.id);
-      if (existing) existing.push(evidence);
-      else byNode.set(node.id, [evidence]);
-    }
+    indexMatch(byNode, evidence);
   }
   return byNode;
 }

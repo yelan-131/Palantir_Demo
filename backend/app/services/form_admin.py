@@ -3,13 +3,16 @@ from __future__ import annotations
 
 import copy
 from fastapi import HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
+from app.core.database_domains import domains_enabled, physical_table_sql, require_form_ddl
 from app.core.identifiers import assert_safe_identifier
 from app.core.principal import current_tenant_id, current_user_id
 from app.core.audit import write_audit_log
 from app.services.design_audit import DESIGN_SETTINGS, form_draft_changes, object_dict, property_changes
-from app.services.form_engine import _ensure_physical_form_table, _physical_table_name_for_form, _validate_physical_table_name
+from app.services.form_engine import _ensure_physical_form_table, _physical_table_name_for_form
+from app.services.form_engine.naming import _uses_physical_form_table, _validate_physical_table_name
+from app.services.form_engine.physical import require_unused_form_table
 from app.services.form_runtime import _latest_form_version
 from app.services.form_schemas import FormUpdate, FormCopy, FormActionCreate, FormActionUpdate, FormPermissionCreate, FormPermissionUpdate, WorkflowBindingCreate, WorkflowBindingUpdate
 from app.services.form_definition import _uid, _ensure_form_permission, _validate_field_name, _form_payload, _action_payload, _permission_payload, _workflow_binding_payload
@@ -31,11 +34,13 @@ async def copy_form(*, form_id: int, body: FormCopy, db: AsyncSession, user: dic
     config.pop("_designerDraftReceipt", None)
     if config.get("viewConfigMeta"):
         config["viewConfigMeta"] = {"status": "draft"}
+    table_name = _physical_table_name_for_form(tenant_id, body.code, config)
+    await require_unused_form_table(db, tenant_id, table_name)
     target = Form(
         tenant_id=tenant_id, name=body.name, code=body.code,
         description=source.description, model_id=source.model_id,
         storage_mode="physical_table", status="draft", owner_id=_uid(user), config=config,
-        table_name=_physical_table_name_for_form(tenant_id, body.code, config),
+        table_name=table_name,
     )
     db.add(target)
     await db.flush()
@@ -95,8 +100,14 @@ async def update_form(*, form_id: int, body: FormUpdate, db: AsyncSession, user:
             if any(incoming_config.get(key) != current_config.get(key)
                    for key in ('analyticsDesign', 'analyticsDesignDraft', 'analyticsDesignMeta')):
                 raise HTTPException(409, '看板配置已由看板编辑器管理，请重新加载表单设置；修改看板请从看板编辑器操作')
-    if updates.get("table_name"):
-        _validate_physical_table_name(tenant_id, updates["table_name"])
+    if "table_name" in updates:
+        updates["table_name"] = updates["table_name"] or None
+    if domains_enabled() and any(
+        key in updates and updates[key] != getattr(form, key) for key in ("table_name", "storage_mode")
+    ):
+        raise HTTPException(409, "变更存储绑定需要迁移已有数据，请使用表单迁移工具")
+    if updates.get("table_name") and updates["table_name"] != form.table_name:
+        await require_unused_form_table(db, tenant_id, updates["table_name"])
     before_config = object_dict(form.config)
     after_config = object_dict(updates.get("config", form.config))
     config_changes = property_changes(before_config, after_config, DESIGN_SETTINGS)
@@ -135,8 +146,10 @@ async def delete_form(*, form_id: int, db: AsyncSession, user: dict):
     from app.models.relational import ApplicationForm, ApplicationMenuNode, Form
 
     tenant_id = current_tenant_id(user)
-    form = await db.get(Form, form_id)
-    if not form or form.tenant_id != tenant_id:
+    form = await db.scalar(select(Form).where(
+        Form.id == form_id, Form.tenant_id == tenant_id,
+    ).with_for_update().execution_options(populate_existing=True))
+    if not form:
         raise HTTPException(404, "Form not found")
     if form.status not in {"draft"}:
         raise HTTPException(409, "Only draft forms can be deleted")
@@ -155,6 +168,26 @@ async def delete_form(*, form_id: int, db: AsyncSession, user: dict):
     ) or 0
     if binding_count or menu_binding_count:
         raise HTTPException(409, "Form is bound to an application menu")
+
+    if domains_enabled() and _uses_physical_form_table(form):
+        # Leaving an unregistered table behind would block grants and downgrade.
+        # Only the designer can retire a dedicated, entirely empty draft table.
+        require_form_ddl()
+        name = _validate_physical_table_name(tenant_id, form.table_name)
+        await db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+                         {"key": f"form-schema:{name}"})
+        if await db.scalar(select(Form.id).where(Form.table_name == name, Form.id != form_id).limit(1)):
+            raise HTTPException(409, "该表单使用历史共享表，删除前请先迁移数据")
+        if await db.scalar(text("""
+            SELECT 1 FROM studio.form_physical_tables
+            WHERE tenant_id=:tenant AND form_id=:form AND status IN ('detail_v1','detail_paused')
+        """), {"tenant": tenant_id, "form": form_id}):
+            raise HTTPException(409, "该表单仍保留独立明细及其历史，请先完成归档")
+        table = physical_table_sql(name)
+        await db.execute(text(f"LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE NOWAIT"))
+        if await db.scalar(text(f"SELECT EXISTS (SELECT FROM {table})")):
+            raise HTTPException(409, "该草稿仍有记录，含已软删除的记录，请先归档处理")
+        await db.execute(text(f"DROP TABLE {table} RESTRICT"))
 
     old_values = _form_payload(form)
     await db.delete(form)

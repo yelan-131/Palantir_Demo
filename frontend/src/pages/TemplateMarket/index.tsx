@@ -1,5 +1,6 @@
 import { TECH_WHITE_PALETTE as colors } from '../../theme/techWhite';
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useCallback } from 'react';
+import { useRequestEffect } from '@/hooks/useRequestEffect';
 import {
   Card, Button, Modal, Tag, Empty, Spin, message,
   Space, Typography, Tabs,
@@ -68,7 +69,7 @@ export default function TemplateMarket() {
     }
   }, [isAdmin]);
 
-  useEffect(() => { fetchTemplates(); }, [fetchTemplates]);
+  useRequestEffect(() => { void fetchTemplates(); }, [fetchTemplates]);
 
   const filteredTemplates = activeCategory === 'all'
     ? templates

@@ -109,77 +109,6 @@
 .tech-white-shell .app-content .simple-workbench-page { gap: var(--density-gap); }
 .tech-white-shell .app-content .shell-library-grid { gap: var(--density-gap); }
 
-/* Ant Design overlays are portaled outside the shell; scope to the signed-in
-   shell rather than changing portal containers or focus/scroll behavior. */
-body:has(.tech-white-shell) .ant-modal-content {
-  border: 1px solid var(--mf-border);
-  border-radius: var(--mf-panel-radius);
-  background: var(--mf-panel);
-  padding: 24px;
-  box-shadow: 0 12px 40px rgba(32, 35, 38, .12);
-}
-body:has(.tech-white-shell) .ant-modal-header {
-  background: var(--mf-panel);
-  border-bottom: 1px solid var(--mf-border);
-  padding-bottom: 16px;
-  margin-bottom: 20px;
-}
-body:has(.tech-white-shell) :is(.ant-modal-title, .ant-drawer-title) {
-  color: var(--mf-text);
-  font-size: 16px;
-  font-weight: 600;
-  line-height: 1.5;
-}
-body:has(.tech-white-shell) .ant-modal-footer {
-  background: var(--mf-panel);
-  border-top: 1px solid var(--mf-border);
-  padding-top: 16px;
-  margin-top: 20px;
-}
-body:has(.tech-white-shell) .ant-drawer-content {
-  background: var(--mf-panel);
-}
-body:has(.tech-white-shell) .ant-drawer-header {
-  padding: 20px 24px;
-  background: var(--mf-panel);
-  border-bottom-color: var(--mf-border);
-}
-body:has(.tech-white-shell) .ant-drawer-body { padding: 20px 24px; }
-body:has(.tech-white-shell) .ant-drawer-footer {
-  padding: 16px 24px;
-  border-top-color: var(--mf-border);
-  background: var(--mf-panel);
-}
-body:has(.tech-white-shell) :is(.ant-modal, .ant-drawer) .ant-btn:not(.ant-btn-circle):not(.ant-btn-round) {
-  border-radius: var(--mf-control-radius);
-  box-shadow: none;
-  font-weight: 500;
-}
-body:has(.tech-white-shell) :is(.ant-modal-close, .ant-drawer-close) { color: var(--mf-muted); }
-body:has(.tech-white-shell) :is(.ant-modal-close, .ant-drawer-close):hover {
-  color: var(--mf-text);
-  background: var(--mf-hover);
-}
-/* Rule editor owns a fixed flex layout and scrollable body. Keep that layout,
-   while giving its three sections the same spacing as regular overlays. */
-body:has(.tech-white-shell) .designer-rule-modal .ant-modal-content { padding: 0; }
-body:has(.tech-white-shell) .designer-rule-modal .ant-modal-header {
-  padding: 20px 24px 16px;
-  margin: 0;
-}
-body:has(.tech-white-shell) .designer-rule-modal .ant-modal-body { padding: 20px 24px; }
-body:has(.tech-white-shell) .designer-rule-modal .ant-modal-footer {
-  padding: 16px 24px;
-  margin: 0;
-}
-body:has(.tech-white-shell) .designer-rule-modal .ant-modal-footer .ant-btn-primary:not(.ant-btn-dangerous):not(:disabled):not(.ant-btn-loading) {
-  background: var(--mf-primary);
-  border-color: var(--mf-primary);
-}
-body:has(.tech-white-shell) .designer-rule-modal .ant-modal-footer .ant-btn-primary:not(.ant-btn-dangerous):not(:disabled):not(.ant-btn-loading):hover {
-  background: var(--mf-primary-strong);
-  border-color: var(--mf-primary-strong);
-}
 .tech-white-shell .app-content :is(.form-designer-toolbar, .form-designer-left, .form-designer-right, .form-designer-canvas, .professional-flow-properties, .designer-prop-summary) {
   background: var(--mf-panel);
   border-color: var(--mf-border);
@@ -523,7 +452,6 @@ body:has(.tech-white-shell) :is(.ant-alert-info .ant-alert-icon, .ant-message-in
 .tech-white-shell .app-content :is(.knowledge-intake-action, .knowledge-intake-metric, .knowledge-publish-action) { background: var(--mf-rail); border-color: var(--mf-border); border-radius: var(--mf-control-radius); }
 .tech-white-shell .app-content .app-business-tab-active { background: var(--mf-selected); color: var(--mf-text); border-color: var(--mf-border-strong); }
 .tech-white-shell .app-content :is(.app-program-icon, .alert-business-icon) { background: var(--mf-hover); color: var(--mf-primary); }
-body:has(.tech-white-shell) .dynamic-business-modal .ant-modal-body { background: var(--mf-panel); }
 .tech-white-shell .ai-chat-message.user .ai-chat-bubble { background: var(--mf-primary-strong); border-color: var(--mf-primary-strong); }
 body:has(.tech-white-shell) .ai-session-history-popover .ant-popover-inner { background: var(--mf-panel); border-color: var(--mf-border); border-radius: var(--mf-panel-radius); box-shadow: 0 8px 24px rgba(32,35,38,.08); }
 body:has(.tech-white-shell) :is(.ai-session-history-search, .ai-session-history-scope) { background: var(--mf-rail); border-color: var(--mf-border); }
@@ -559,10 +487,6 @@ body:has(.tech-white-shell) .ai-session-history-scope :is(.ant-segmented-item-se
 .tech-white-shell .app-content .business-form-directory-entry > span:first-child { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; background: var(--mf-hover); color: var(--mf-muted); font-size: 18px; }
 .tech-white-shell .app-content .business-form-directory-entry { border-color: var(--mf-border); }
 .tech-white-shell .app-content .business-form-directory-entry .ant-tag { color: var(--mf-muted); border-color: var(--mf-border); background: var(--mf-bg); }
-.tech-white-shell .app-content .ant-btn-primary:not(:disabled):not(.ant-btn-dangerous),
-body:has(.tech-white-shell) :is(.ant-modal,.ant-drawer) .ant-btn-primary:not(:disabled):not(.ant-btn-dangerous) { background: var(--mf-primary-strong); border-color: var(--mf-primary-strong); }
-.tech-white-shell .app-content .ant-btn-primary:not(:disabled):not(.ant-btn-dangerous):hover,
-body:has(.tech-white-shell) :is(.ant-modal,.ant-drawer) .ant-btn-primary:not(:disabled):not(.ant-btn-dangerous):hover { background: #304359; border-color: #304359; }
 .tech-white-shell .app-content :is(.shell-page-heading,.runtime-page-bar) h3.ant-typography { font-size: 26px !important; font-weight: 600; letter-spacing: -.4px; }
 @media (max-width: 1100px) {
   .tech-white-shell .app-content .todo-metric-item { padding: 20px 16px; grid-template-columns: minmax(0,1fr); gap: 12px; }
@@ -624,16 +548,6 @@ body:has(.tech-white-shell) :is(.ant-modal,.ant-drawer) .ant-btn-primary:not(:di
 .tech-white-shell .app-content .quality-command-hero h3.ant-typography { font-weight: 600 !important; }
 .tech-white-shell .app-content .quality-command-hero .ant-btn-primary:not(:disabled):not(.ant-btn-dangerous) { background: var(--mf-primary-strong); border-color: var(--mf-primary-strong); }
 
-/* Overlays lead with the task title, then the record and its actionable fields. */
-body:has(.tech-white-shell) :is(.ant-modal-title,.ant-modal-confirm-title,.ant-drawer-title) { font-size: 20px; line-height: 1.4; font-weight: 600; letter-spacing: -.2px; }
-body:has(.tech-white-shell) :is(.ant-modal-header,.ant-drawer-header) { border-bottom-color: var(--mf-border-strong); }
-body:has(.tech-white-shell) :is(.ant-modal-body,.ant-drawer-body) .ant-form-item-label > label { color: var(--mf-text); font-weight: 500; }
-body:has(.tech-white-shell) :is(.ant-modal-body,.ant-drawer-body) .ant-form-item-label > label.ant-form-item-required { font-weight: 600; }
-body:has(.tech-white-shell) :is(.ant-modal-body,.ant-drawer-body) :is(.ant-form-item-extra,.ant-form-item-explain) { font-size: 12px; line-height: 1.6; }
-body:has(.tech-white-shell) :is(.ant-modal-footer,.ant-drawer-footer) { background: var(--mf-rail); border-top-color: var(--mf-border-strong); }
-body:has(.tech-white-shell) :is(.ant-modal-footer,.ant-drawer-footer) .ant-btn-primary { font-weight: 600; }
-body:has(.tech-white-shell) .ant-modal-confirm .ant-modal-confirm-btns .ant-btn-primary:not(:disabled):not(.ant-btn-dangerous),
-body:has(.tech-white-shell) .designer-rule-modal .ant-modal-footer .ant-btn-primary:not(:disabled):not(.ant-btn-dangerous) { background: var(--mf-primary-strong); border-color: var(--mf-primary-strong); }
 body:has(.tech-white-shell) :is(.ant-modal,.ant-drawer) .form-field-primary .ant-form-item-label > label,
 .tech-white-shell .app-content .form-field-primary .ant-form-item-label > label { font-weight: 600; color: var(--mf-text); }
 body:has(.tech-white-shell) :is(.ant-modal,.ant-drawer) .form-field-primary .ant-input:not(:disabled):not([readonly]):not(.ant-input-status-error):not(.ant-input-status-warning),
@@ -715,13 +629,6 @@ body:has(.tech-white-shell) .workflow-business-sheet-value { color: var(--mf-tex
   border-color: var(--mf-border-strong);
 }
 .tech-white-shell .app-content .todo-metric-primary:hover strong { color: var(--mf-text); }
-body:has(.tech-white-shell) :is(.ant-modal-header, .ant-drawer-header) {
-  background: var(--mf-feature-bg);
-  border-bottom-color: var(--mf-info-border);
-}
-body:has(.tech-white-shell) :is(.ant-modal-footer, .ant-drawer-footer) {
-  border-top-color: var(--mf-border);
-}
 .tech-white-shell .app-content :is(.application-icon, .assembly-row-icon, .shell-library-icon, .app-program-icon, .alert-business-icon) {
   background: var(--mf-icon-bg);
   color: var(--mf-focus);

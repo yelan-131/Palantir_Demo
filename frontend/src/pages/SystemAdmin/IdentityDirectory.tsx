@@ -15,6 +15,7 @@ interface IdentityDirectoryProps<Record> {
   columns: IdentityDirectoryColumn<Record>[];
   records: Record[];
   selectedId?: number | null;
+  updatedId?: number;
   loading: boolean;
   emptyText: string;
   panelRef?: Ref<HTMLElement>;
@@ -24,7 +25,7 @@ interface IdentityDirectoryProps<Record> {
 }
 
 export function IdentityDirectory<Record extends { id: number }>({
-  label, className, columns, records, selectedId, loading, emptyText, panelRef, scrollRef, onSelect, footer,
+  label, className, columns, records, selectedId, updatedId, loading, emptyText, panelRef, scrollRef, onSelect, footer,
 }: IdentityDirectoryProps<Record>) {
   const listId = useId();
 
@@ -43,7 +44,7 @@ export function IdentityDirectory<Record extends { id: number }>({
                   <li key={record.id}>
                     <button
                       type="button"
-                      className="identity-record-row"
+                      className={record.id === updatedId ? "identity-record-row mf-row-updated" : "identity-record-row"}
                       aria-current={record.id === selectedId || undefined}
                       aria-labelledby={`${id}-${columns[0].key}`}
                       aria-describedby={columns.slice(1).map(({ key }) => `${id}-${key}`).join(' ')}

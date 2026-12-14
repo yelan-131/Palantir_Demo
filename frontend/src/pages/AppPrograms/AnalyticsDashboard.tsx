@@ -8,6 +8,7 @@ import { Alert, Button, Card, DatePicker, Drawer, Empty, Popover, Select, Space,
 import { FilterOutlined, HolderOutlined, InfoCircleOutlined, ReloadOutlined, SettingOutlined } from '@/components/Icon/ant';
 import { useNavigate } from 'react-router-dom';
 import { getAppProgramData } from '@/services/api';
+import { canKeepPreviousResult, onWindowReturn } from '@/utils/refresh';
 import {dashboardStyleDefaults, widgetAppearance} from './analyticsWidgetAppearance';
 import { analyticsDataSignature, analyticsDrilldownQuery, analyticsFieldLabel, formatAnalyticsValue as display, removeAnalyticsWidgetFilter } from './analyticsExploration';
 
@@ -24,11 +25,12 @@ function thresholdColor(value: number | null | undefined, threshold?: string) {
   return pass ? ({ 红色: '#dc4446', 绿色: '#24986b', 黄色: '#ad8700', 橙色: '#c26b18', 正常: undefined })[match[1]] : undefined;
 }
 
-export default function AnalyticsDashboard({ program, payload, onSettings, loading, requestData, editing = false, hideHeader = false, selectedWidgetId, onSelectWidget, onReorder, onResize, refreshKey = 0 }: {
+export default function AnalyticsDashboard({ program, payload, onSettings, loading, requestData, preview = false, editing = false, hideHeader = false, selectedWidgetId, onSelectWidget, onReorder, onResize, refreshKey = 0 }: {
   program: { id: string; subtitle: string };
   payload: { analyticsDesign: RuntimeAnalyticsDesign; analyticsData?: RuntimeAnalyticsData };
   onSettings?: () => void; onReload?: () => void; loading?: boolean;
-  requestData?: (query: AnalyticsDataQuery) => Promise<RuntimeAnalyticsData>;
+  requestData?: (query: AnalyticsDataQuery, isCurrent?: () => boolean) => Promise<RuntimeAnalyticsData>;
+  preview?: boolean;
   editing?: boolean;
   hideHeader?: boolean;
   selectedWidgetId?: string;
@@ -52,10 +54,13 @@ export default function AnalyticsDashboard({ program, payload, onSettings, loadi
   const [detail, setDetail] = React.useState<{ title: string; rows: Row[]; truncated?: boolean; loading?: boolean; query: AnalyticsDataQuery; datasetId?: string; widgetId: string }>();
   const [updatedAt, setUpdatedAt] = React.useState<Date>();
   const detailRequestId = React.useRef(0);
-  const requestId = React.useRef(0);
+  const pending = React.useRef<symbol>();
+  const scheduled = React.useRef<number>();
   const lastRefresh = React.useRef<Record<string, number>>({});
-  const filterKey = JSON.stringify({ filters, widgetFilters });
   const dataSignature = analyticsDataSignature(design);
+  const queryKey = JSON.stringify([program.id, preview, refreshKey, dataSignature, filters, widgetFilters]);
+  // The program endpoint already supplies the published, unfiltered query.
+  const resolved = React.useRef(payload.analyticsData ? queryKey : undefined);
   const previousPayload = React.useRef({programId: program.id, signature: dataSignature, data: payload.analyticsData});
   React.useEffect(() => {
     const previous = previousPayload.current;
@@ -63,8 +68,12 @@ export default function AnalyticsDashboard({ program, payload, onSettings, loadi
     const filtered = Object.keys(filters).length || Object.keys(widgetFilters).length;
     // Keep the last matching result during presentation changes. Never inject
     // an unfiltered initial payload into an active analysis context.
-    if (schemaChanged) { setData(filtered ? undefined : payload.analyticsData); setUpdatedAt(undefined); }
-    else if (payload.analyticsData !== previous.data && payload.analyticsData && !filtered) setData(payload.analyticsData);
+    if (schemaChanged || (payload.analyticsData !== previous.data && payload.analyticsData && !filtered)) {
+      const initial = filtered ? undefined : payload.analyticsData;
+      resolved.current = initial ? queryKey : undefined;
+      setData(initial);
+      setUpdatedAt(undefined);
+    }
     previousPayload.current = {programId: program.id, signature: dataSignature, data: payload.analyticsData};
   }, [payload.analyticsData, dataSignature, program.id]);
   React.useEffect(() => { setFilters({}); setWidgetFilters({}); setDetail(undefined); detailRequestId.current++; return () => { detailRequestId.current++; }; }, [program.id]);
@@ -79,20 +88,25 @@ export default function AnalyticsDashboard({ program, payload, onSettings, loadi
       return Object.keys(conditions).length ? [[id, conditions]] : [];
     })));
   }, [design]);
-  const fetchData = React.useCallback(async (query: AnalyticsDataQuery) => {
-    if (requestData) return requestData(query);
+  const fetchData = React.useCallback(async (query: AnalyticsDataQuery, isCurrent?: () => boolean) => {
+    if (requestData) return requestData(query, isCurrent);
     const result = await getAppProgramData(program.id, 500, { filters: JSON.stringify(query.filters), widget_filters: JSON.stringify(query.widget_filters) });
     return (result.data.analyticsData || {}) as RuntimeAnalyticsData;
   }, [program.id, requestData]);
 
   const reload = React.useCallback(async (onlyDatasets?: Set<string>) => {
-    const id = ++requestId.current;
+    if (pending.current) return;
+    window.clearTimeout(scheduled.current);
+    scheduled.current = undefined;
+    const id = pending.current = Symbol();
+    const matching = resolved.current === queryKey;
     setBusy(true);
     try {
-      const next = await fetchData({filters, widget_filters: widgetFilters});
-      if (id !== requestId.current) return;
+      const next = await fetchData({filters, widget_filters: widgetFilters}, () => id === pending.current);
+      if (id !== pending.current) return;
+      resolved.current = queryKey;
       setData(previous => {
-        if (!onlyDatasets || !previous || !next) return next;
+        if (!matching || !onlyDatasets || !previous || !next) return next;
         const nextWidgets = { ...previous.widgets };
         const nextMetrics = { ...previous.metricValues };
         for (const widget of widgets) if (onlyDatasets.has(widget.datasetId || '') && next.widgets?.[widget.id]) nextWidgets[widget.id] = next.widgets[widget.id];
@@ -101,29 +115,56 @@ export default function AnalyticsDashboard({ program, payload, onSettings, loadi
       });
       setError('');
       setUpdatedAt(new Date());
-    } catch { if (id === requestId.current) { setData(undefined); setError('看板读取失败，请检查数据源、权限或网络后重试。'); } }
-    finally { if (id === requestId.current) setBusy(false); }
-  }, [fetchData, filterKey, design, refreshKey]);
+    } catch (failure) {
+      if (id !== pending.current) return;
+      if (!matching || !canKeepPreviousResult(failure)) {
+        resolved.current = undefined;
+        setData(undefined);
+      }
+      setError('看板读取失败，请检查数据源、权限或网络后重试。');
+    } finally {
+      if (id === pending.current) {
+        const completedAt = Date.now();
+        for (const dataset of design.datasets || []) {
+          if (!onlyDatasets || onlyDatasets.has(dataset.id)) lastRefresh.current[dataset.id] = completedAt;
+        }
+        pending.current = undefined;
+        setBusy(false);
+      }
+    }
+  }, [fetchData, queryKey, design]);
+  // Use the latest preview design without requerying for a title or style edit.
+  const latestReload = React.useRef(reload);
+  React.useLayoutEffect(() => { latestReload.current = reload; }, [reload]);
   React.useEffect(() => {
-    const timer = window.setTimeout(() => { void reload(); }, 150);
-    return () => { window.clearTimeout(timer); requestId.current++; };
-  }, [reload]);
+    if (resolved.current !== queryKey) {
+      scheduled.current = window.setTimeout(() => { void latestReload.current(); }, 150);
+    } else setBusy(false);
+    return () => {
+      window.clearTimeout(scheduled.current);
+      scheduled.current = undefined;
+      pending.current = undefined;
+    };
+  }, [queryKey]);
+  const scheduleKey = JSON.stringify(design.datasets?.map(({id, refreshMode, refreshInterval}) => [id, refreshMode, refreshInterval]));
   React.useEffect(() => {
-    lastRefresh.current = {};
-    const timer = window.setInterval(() => {
-      if (document.hidden) return;
+    const automatic = (design.datasets || []).filter(dataset => dataset.refreshMode !== 'manual');
+    if (!automatic.length) return;
+    lastRefresh.current = Object.fromEntries(automatic.map(dataset => [dataset.id, Date.now()]));
+    const checkDue = () => {
+      if (document.hidden || pending.current || scheduled.current !== undefined) return;
       const due = new Set<string>();
       const now = Date.now();
-      for (const dataset of design.datasets || []) {
-        if (dataset.refreshMode === 'manual') continue;
+      for (const dataset of automatic) {
         const interval = dataset.refreshMode === 'scheduled' ? Math.max(10, dataset.refreshInterval || 60) : 30;
-        if (now - (lastRefresh.current[dataset.id] || now) >= interval * 1000) { due.add(dataset.id); lastRefresh.current[dataset.id] = now; }
-        else if (!lastRefresh.current[dataset.id]) lastRefresh.current[dataset.id] = now;
+        if (now - lastRefresh.current[dataset.id] >= interval * 1000) due.add(dataset.id);
       }
-      if (due.size) void reload(due);
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [reload]);
+      if (due.size) void latestReload.current(due);
+    };
+    const timer = window.setInterval(checkDue, 1000);
+    const stop = onWindowReturn(checkDue);
+    return () => { window.clearInterval(timer); stop(); };
+  }, [queryKey, scheduleKey]);
 
   const interact = (widget: RuntimeAnalyticsWidget, name: string) => {
     if (editing) { onSelectWidget?.(widget.id); return; }
@@ -203,7 +244,7 @@ export default function AnalyticsDashboard({ program, payload, onSettings, loadi
       {!!design.globalFilters?.length && <div className="runtime-analytics-filters"><div className="analytics-filter-heading"><span><FilterOutlined /> 全局筛选</span>{updatedAt && <small>数据更新于 {updatedAt.toLocaleTimeString('zh-CN', {hour12: false})}</small>}<Button size="small" type="text" onClick={() => { setFilters({}); setWidgetFilters({}); }}>清除筛选与联动</Button></div>{filterControls}</div>}
       <div className="analytics-analysis-results">
       {hasFilters && <div className="analytics-active-filters" aria-label="当前分析条件"><span>当前分析条件</span><div>{Object.entries(filters).map(([field,value]) => <Tag key={field} closable onClose={() => setFilters(current => {const next={...current};delete next[field];return next;})}>全局 · {labelFor(field)}：{filterValue(value)}</Tag>)}{Object.entries(widgetFilters).flatMap(([id,conditions]) => Object.entries(conditions).map(([field,value]) => <Tag key={id+'-'+field} closable onClose={() => setWidgetFilters(current => removeAnalyticsWidgetFilter(current,id,field))}>{widgets.find(widget => widget.id === id)?.title || id} · {labelFor(field,widgets.find(widget => widget.id === id)?.datasetId)}：{filterValue(value)}</Tag>))}</div></div>}
-      <Spin spinning={busy}><div className="runtime-analytics-canvas" style={{gap: Number(style.componentGap ?? 16)}}>
+      <Spin spinning={busy && resolved.current !== queryKey}><div className="runtime-analytics-canvas" style={{gap: Number(style.componentGap ?? 16)}}>
         {widgets.map(widget => {
           const appearance = {...widgetAppearance(widget,style),...(resizePreview?.id===widget.id?resizePreview.patch:{}),infoText:widgetInfoText(widget,design)};
           const palette = appearance.colors;

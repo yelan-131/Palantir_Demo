@@ -1,0 +1,145 @@
+:root {
+  --ui-motion-fast: 120ms;
+  --ui-motion-standard: 180ms;
+  --ui-motion-modal: 200ms;
+  --ui-motion-drawer: 240ms;
+  --ui-motion-ease: cubic-bezier(.2, .8, .2, 1);
+  --ui-motion-exit-ease: cubic-bezier(.4, 0, .6, 1);
+}
+
+/* Use the existing icon slot, so updating a result never moves adjacent controls. */
+.mf-refresh-announcement {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.mf-refresh-control.ant-btn .ui-icon {
+  transition: color var(--ui-motion-fast) ease;
+}
+.mf-refresh-control.ant-btn[data-refreshing="true"] {
+  cursor: progress;
+}
+.mf-refresh-control.ant-btn[data-refreshing="true"] .ui-icon {
+  color: var(--ui-accent-active);
+}
+.mf-refresh-control.ant-btn[data-refreshed="true"] .ui-icon {
+  color: var(--mf-success);
+}
+@keyframes mf-confirm-stroke {
+  from { stroke-dashoffset: 24; }
+  to { stroke-dashoffset: 0; }
+}
+@keyframes mf-reveal-options {
+  from { opacity: .4; transform: translateY(-4px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes mf-loading-pass {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(300%); }
+}
+@keyframes mf-confirm-row {
+  0%, 24% { background-color: color-mix(in srgb, var(--mf-success) 15%, var(--canon-surface)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ant-table-tbody > tr.mf-row-updated > td, :is(.identity-record-row, .org-tree-node-label).mf-row-updated {
+    background-color: color-mix(in srgb, var(--mf-success) 12%, var(--canon-surface));
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ant-table-tbody > tr.mf-row-updated > td, :is(.identity-record-row, .org-tree-node-label).mf-row-updated {
+    animation: mf-confirm-row 800ms var(--ui-motion-ease);
+  }
+  body:has(.tech-white-shell) :is(.ant-modal-body, .ant-drawer-body, .identity-access-workspace)
+    :is(.ant-input, .ant-input-affix-wrapper, .ant-select-selector, .ant-input-number) {
+    transition: border-color var(--ui-motion-fast) ease, background-color var(--ui-motion-fast) ease,
+      box-shadow var(--ui-motion-fast) ease;
+  }
+  .mf-refresh-control[data-refreshing="true"] .ui-icon > svg {
+    animation: ui-icon-spin 720ms linear infinite;
+  }
+  .mf-refresh-control[data-refreshed="true"] .ui-icon path {
+    stroke-dasharray: 24;
+    animation: mf-confirm-stroke var(--ui-motion-standard) var(--ui-motion-ease);
+  }
+  .mf-list-filter.is-expanded .mf-filter-more,
+  .mf-list-bulk {
+    animation: mf-reveal-options var(--ui-motion-standard) var(--ui-motion-ease);
+  }
+  .mf-filter-toggle .ui-icon {
+    transition: transform var(--ui-motion-standard) var(--ui-motion-ease);
+  }
+  .mf-list-table .ant-table-tbody > tr > td, .workflow-inbox-row {
+    transition: background-color var(--ui-motion-fast) ease;
+  }
+  body:has(.tech-white-shell) :is(.ant-modal-footer, .ant-modal-confirm-btns, .ant-drawer-footer, .mf-list-actions, .ant-drawer-extra) .ant-btn:not(:disabled, [aria-disabled=true]) {
+    transition: background-color var(--ui-motion-fast) ease, color var(--ui-motion-fast) ease, border-color var(--ui-motion-fast) ease, scale var(--ui-motion-fast) var(--ui-motion-ease);
+  }
+  body:has(.tech-white-shell) :is(.ant-modal-footer, .ant-modal-confirm-btns, .ant-drawer-footer, .mf-list-actions, .ant-drawer-extra) .ant-btn:not(:disabled, [aria-disabled=true]):active {
+    scale: .97;
+  }
+  @media (max-width: 600px) {
+    .mf-list-filter.is-expanded .mf-filter-lead {
+      animation: mf-reveal-options var(--ui-motion-standard) var(--ui-motion-ease);
+    }
+  }
+}
+.mf-filter-toggle[aria-expanded="true"] .ui-icon { transform: rotate(180deg); }
+.tech-white-shell .workflow-inbox-row[aria-current="true"] {
+  background: var(--canon-fill);
+}
+
+/* The line is indeterminate, delayed on fast loads, and never blocks interaction. */
+#root > .shell-page-loading {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  padding: 0;
+  background: var(--canon-canvas, #f3f2ef);
+}
+#root > .shell-page-loading .shell-loading-label {
+  margin: 0;
+  color: var(--canon-muted, #615f5b);
+  font: 400 14px/22px var(--ui-font-sans, system-ui, sans-serif);
+}
+#root > .shell-page-loading .mf-loading-track {
+  width: min(168px, 60vw);
+  margin-bottom: 14px;
+}
+#root > .shell-page-loading .ant-skeleton { display: none; }
+.tech-white-shell .shell-page-loading .mf-loading-track { margin-bottom: 16px; }
+.mf-loading-track {
+  display: block;
+  overflow: hidden;
+  height: 2px;
+  background: var(--canon-border-soft, #deddd9);
+}
+.mf-loading-track::before {
+  content: "";
+  display: block;
+  height: 100%;
+  width: 34%;
+  background: var(--ui-accent-active, #c9420f);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .mf-loading-track::before {
+    animation: mf-loading-pass 1.15s ease-in-out 140ms infinite backwards;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --ui-motion-fast: 0ms;
+    --ui-motion-standard: 0ms;
+    /* Ant needs an end event before it restores focus and releases its portals. */
+    --ui-motion-modal: 1ms;
+    --ui-motion-drawer: 1ms;
+  }
+  .shell-page-loading .ant-skeleton * { animation: none !important; }
+  body:has(.tech-white-shell) :is(.ant-modal-root, .ant-drawer) :is(.ant-btn, .ant-input, .ant-select-selector) {
+    transition: none !important;
+  }
+}

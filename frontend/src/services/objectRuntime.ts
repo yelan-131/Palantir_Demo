@@ -1,8 +1,10 @@
 import { isAxiosError } from 'axios';
 import type { ControlSettings } from '../utils/formControls';
+import type { BusinessInterface, Cardinality, LinkProof, NamedObjectSet } from './ontologyOperations';
 import api, { type OntologyObjectInfo, type OntologyRelationInfo } from './api';
 
 export interface ObjectRecordBinding {
+  mode?: 'union' | 'supplement';
   form_id: number;
   key_field: string;
   property_fields: Record<string, string>;
@@ -18,12 +20,16 @@ export interface ObjectRecordSource extends ObjectRecordBinding {
 }
 
 export interface RuntimeObjectType extends OntologyObjectInfo {
+  business_role?: string | null;
+  business_interface?: BusinessInterface;
+  object_sets?: NamedObjectSet[];
   record_bound?: boolean;
   record_binding?: ObjectRecordBinding | null;
   record_sources?: ObjectRecordSource[];
 }
 
 export interface RuntimeRelationType extends OntologyRelationInfo {
+  cardinality?: Cardinality;
   record_link?: ObjectRecordLink | null;
 }
 
@@ -88,7 +94,10 @@ export interface ObjectRelationRecords {
   related_object_name: string;
   state: 'matched' | 'missing' | 'ambiguous' | 'unbound' | 'restricted';
   total: number;
-  records: (ObjectRecord & { link_id?: number; origin?: 'manual' | 'property_match'; evidence?: ObjectMatchEvidence })[];
+  records: (ObjectRecord & {
+    link_id?: number; origin?: 'manual' | 'reviewed' | 'property_match'; evidence?: ObjectMatchEvidence;
+    valid_from?: string; valid_until?: string; evidence_note?: string; review_note?: string;
+  })[];
   evidence?: ObjectMatchEvidence;
 }
 
@@ -143,13 +152,18 @@ export const listObjectRecords = (id: number, params: { q?: string; page: number
 export const searchObjectRecords = (id: number, body: { filters: RelationshipFilter[]; page: number; page_size: number }, signal?: AbortSignal) =>
   api.post<{ data: ObjectRecordPage }>(`/semantic-assets/ontology-objects/${id}/records/search`, body, { signal });
 
-export const addObjectRecordLink = (body: { relation_id: number; source_key: string; target_key: string }) =>
+export const addObjectRecordLink = (body: {
+  relation_id: number; source_key: string; target_key: string; source_instance_id?: string; target_instance_id?: string;
+} & LinkProof) =>
   api.post<{ data: { id: number } }>('/semantic-assets/ontology-links', body);
 
 export const deleteObjectRecordLink = (id: number) => api.delete(`/semantic-assets/ontology-links/${id}`);
 
 export const readObjectRecord = (id: number, key: string, signal?: AbortSignal) =>
   api.get<{ data: ObjectRecordDetail }>(`/semantic-assets/ontology-objects/${id}/record`, { params: { key }, signal });
+
+export const readObjectInstance = (id: number, instance_id: string, signal?: AbortSignal) =>
+  api.get<{ data: ObjectRecordDetail }>(`/semantic-assets/ontology-objects/${id}/record`, { params: { instance_id }, signal });
 
 export const MAX_RECORD_BATCH = 150;
 

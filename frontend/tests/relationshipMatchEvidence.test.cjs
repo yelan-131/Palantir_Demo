@@ -112,3 +112,51 @@ test('missing, capped, or incomplete sources leave the existing combination pend
   const cancel = runtime(async () => { controller.abort(); return trialPage(); });
   await assert.rejects(cancel(graph, models, controller.signal), { name: 'AbortError' });
 });
+
+test('published interfaces use a server decision even when the visible graph is truncated', async () => {
+  const typed = models.map(model => ({ ...model, business_role: model.code, code: 'CUSTOM_' + model.id }));
+  const nodes = graph.nodes.map(n => ({ ...n, instanceId: 'stable-' + n.id }));
+  const ref = n => ({ object_id: n.typeId, key: n.key, instance_id: 'stable-' + n.id });
+  let calls = 0;
+  let decision = 'rejected';
+  const load = loadModule('relationshipMatchEvidence', {
+    '../../services/objectRuntime': { objectTypeId: entry => Number(entry.id) },
+    '../../services/ontologyOperations': {
+      graphMatches: async refs => {
+        calls++;
+        assert.deepEqual(refs, [{ object_id: 1, instance_id: 'stable-' + fit.id }]);
+        return { data: { data: [{ fit: ref(fit), participants: {
+          product_spec: ref(product), material_grade: ref(material), process_version: ref(process),
+        }, status: decision, selected_trial_id: 'trial-2',
+        trials: [{ ...trials[1], instance_id: 'trial-2', binding_form: binding }],
+        checks: [{ status: decision === 'candidate' ? 'pass' : 'fail' }] }] } };
+      },
+    },
+  }).loadRelationshipMatchEvidence;
+  const first = await load({ ...graph, nodes, truncated: true }, typed);
+  assert.equal(first.get(material.id)[0].result.status, 'rejected');
+  assert.deepEqual(buildRelationshipCandidateEdges(graph, first), []);
+  decision = 'candidate';
+  assert.equal(buildRelationshipCandidateEdges(graph, await load({ ...graph, nodes }, typed)).length, 3);
+  const noEdge = await load({ ...graph, nodes, edges: edges.slice(1) }, typed);
+  assert.equal(noEdge.size, 0);
+  assert.equal((await load({ ...graph, nodes }, models.map(m => ({...m, business_role: null})))).size, 0);
+  assert.equal(calls, 3);
+});
+
+test('a failed annotation batch is reported instead of silently removing material evidence', async () => {
+  const typed = models.map(model => ({ ...model, business_role: model.code }));
+  const nodes = Array.from({ length: 31 }, (_, index) => ({ ...fit, instanceId: 'id-' + index }));
+  let calls = 0;
+  const load = loadModule('relationshipMatchEvidence', {
+    '../../services/objectRuntime': { objectTypeId: entry => Number(entry.id) },
+    '../../services/ontologyOperations': {
+      graphMatches: async () => {
+        if (++calls === 2) throw new Error('annotation batch unavailable');
+        return { data: { data: [] } };
+      },
+    },
+  }).loadRelationshipMatchEvidence;
+  await assert.rejects(load({ ...graph, nodes }, typed), /annotation batch unavailable/);
+  assert.equal(calls, 2);
+});

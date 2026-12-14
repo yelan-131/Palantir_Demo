@@ -1,6 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { businessDataDesignPath } from '@/config/navigation';
 import { useReportWorkspaceReadiness } from '@/components/AiChatWidget/workspaceReadiness';
+import RefreshButton from '@/components/RefreshButton';
+import { deferEffect } from '@/utils/deferEffect';
+import { canKeepPreviousResult } from '@/utils/refresh';
 import {
   Alert,
   Button,
@@ -21,7 +24,6 @@ import {
   ExperimentOutlined,
   FileTextOutlined,
   HeartOutlined,
-  ReloadOutlined,
   SettingOutlined,
   ThunderboltOutlined,
   ToolOutlined,
@@ -103,8 +105,12 @@ export default function DashboardPage() {
   const [productionData, setProductionData] = useState<ProductionDay[]>([]);
   const [alerts, setAlerts] = useState<AlertRecord[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loaded, setLoaded] = useState(false);
+  const pending = React.useRef<symbol>();
 
   const fetchAllData = useCallback(async () => {
+    if (pending.current) return false;
+    const request = pending.current = Symbol();
     setLoading(true);
     try {
       const results = await Promise.allSettled([
@@ -113,26 +119,38 @@ export default function DashboardPage() {
         getProductionStats(14),
         getAlerts(20),
       ]);
+      if (pending.current !== request) return false;
       const [overviewRes, oeeRes, productionRes, alertsRes] = results;
 
       if (overviewRes.status === 'fulfilled') setOverview(unwrapData<OverviewData | null>(overviewRes.value, null));
+      else if (!canKeepPreviousResult(overviewRes.reason)) setOverview(null);
       if (oeeRes.status === 'fulfilled') setOeeData(unwrapData<OEERecord[]>(oeeRes.value, []));
+      else if (!canKeepPreviousResult(oeeRes.reason)) setOeeData([]);
       if (productionRes.status === 'fulfilled') setProductionData(unwrapData<ProductionDay[]>(productionRes.value, []));
+      else if (!canKeepPreviousResult(productionRes.reason)) setProductionData([]);
       if (alertsRes.status === 'fulfilled') setAlerts(unwrapData<AlertRecord[]>(alertsRes.value, []));
+      else if (!canKeepPreviousResult(alertsRes.reason)) setAlerts([]);
 
       const failed = results.filter((item) => item.status === 'rejected').length;
       if (failed) message.warning(`${failed} 个数据源加载失败，已展示可用数据`);
+      return failed === 0;
     } catch {
-      message.error('生产看板数据加载失败');
+      if (pending.current === request) message.error('生产看板数据加载失败');
+      return false;
     } finally {
-      setLoading(false);
+      if (pending.current === request) {
+        pending.current = undefined;
+        setLoaded(true);
+        setLoading(false);
+      }
     }
   }, []);
 
-  useEffect(() => {
-    fetchAllData();
-  }, [fetchAllData]);
-  useReportWorkspaceReadiness(Boolean(!loading && overview));
+  useEffect(() => deferEffect(() => {
+    void fetchAllData();
+    return () => { pending.current = undefined; };
+  }), [fetchAllData]);
+  useReportWorkspaceReadiness(Boolean(overview));
 
   const oeeAverage = useMemo(() => {
     if (!oeeData.length) return 0;
@@ -248,7 +266,7 @@ export default function DashboardPage() {
     },
   ];
 
-  if (loading) {
+  if (!loaded) {
     return (
       <div className="dashboard-page">
         <Skeleton active paragraph={{ rows: 12 }} />
@@ -261,7 +279,7 @@ export default function DashboardPage() {
       <div className="app-program-header dashboard-command-header">
         <Typography.Text type="secondary">产线、设备、工单与质量概览</Typography.Text>
         <Space wrap>
-          <Button icon={<ReloadOutlined />} onClick={fetchAllData}>刷新</Button>
+          <RefreshButton busy={loading} onRefresh={fetchAllData} />
           <Button icon={<SettingOutlined />} onClick={() => navigate(businessDataDesignPath('production-overview'))}>表单配置</Button>
         </Space>
       </div>

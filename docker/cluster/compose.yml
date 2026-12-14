@@ -1,0 +1,31 @@
+# One Linux server per project. Voters also load compose.voter.yml.
+services:
+  db:
+    image: ${CLUSTER_IMAGE:?Set the immutable tested cluster image}
+    network_mode: host
+    devices:
+      - /dev/watchdog:/dev/watchdog:rw
+    restart: unless-stopped
+    stop_grace_period: 90s
+    read_only: true
+    shm_size: 256mb
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: [/tmp, /etc/cluster, /run/cluster, /var/run/postgresql]
+    volumes:
+      - type: bind
+        source: ${CLUSTER_BUNDLE:?Set this server's private node directory}
+        target: /bundle
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${CLUSTER_PG_VOLUME:?New private PostgreSQL volume}
+        target: /var/lib/postgresql/data
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "gosu", "postgres", "pg_isready", "-U", "postgres", "-h", "/var/run/postgresql"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 60s

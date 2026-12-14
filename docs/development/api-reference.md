@@ -129,7 +129,7 @@ Authorization: Bearer <token>
 路径省略 `/api/v1` 前缀（`/` 与 `/health` 除外）。处理函数格式为 `模块.函数名`，可直接在 `backend/app/api/` 中搜索。
 
 <!-- api-routes:start -->
-共 432 个接口。
+共 451 个接口。
 
 ### 根路径（2）
 
@@ -174,9 +174,7 @@ Authorization: Bearer <token>
 | `PUT` | `/admin/users/{user_id}/security` | 管理员 | `admin.update_user_security` |
 | `GET` | `/admin/users/{user_id}/sessions` | 管理员 | `admin.list_user_sessions` |
 
-### `ai`（42）
-
-`POST /ai/agent/stream` 接收 `AgentRequest` JSON。有附件时使用 `multipart/form-data`，`request` 字段传同一 JSON 字符串，`files` 字段可重复，用于传原文件。附件读取仍需通过 AI 问答权限校验。
+### `ai`（43）
 
 | 方法 | 路径 | 访问要求 | 处理函数 |
 | --- | --- | --- | --- |
@@ -192,7 +190,6 @@ Authorization: Bearer <token>
 | `POST` | `/ai/agent-runs/{run_id}/configuration-review` | 登录 | `ai_assistant.edit_ai_configuration_review` |
 | `POST` | `/ai/agent-runs/{run_id}/confirm` | 登录 | `ai_assistant.confirm_ai_agent_run` |
 | `POST` | `/ai/agent-runs/{run_id}/confirm/stream` | 登录 | `ai_assistant.confirm_ai_agent_run_stream` |
-| `POST` | `/ai/agent/conversations/{conversation_id}/designer-drafts/{draft_id}/continue` | 登录 | `ai_assistant.continue_saved_native_form_draft` |
 | `POST` | `/ai/agent-runs/{run_id}/record-review` | 登录 | `ai_assistant.get_ai_record_review` |
 | `POST` | `/ai/agent-runs/{run_id}/record-review/revise` | 登录 | `ai_assistant.revise_ai_record_review` |
 | `GET` | `/ai/agent/conversations` | 登录 | `ai_assistant.list_agent_conversations` |
@@ -202,6 +199,7 @@ Authorization: Bearer <token>
 | `POST` | `/ai/agent/conversations/{conversation_id}/confirmations/{run_id}/continue` | 登录 | `ai_assistant.continue_saved_ai_confirmation` |
 | `POST` | `/ai/agent/conversations/{conversation_id}/confirmations/{run_id}/stop` | 登录 | `ai_assistant.stop_ai_confirmation_follow_up` |
 | `GET` | `/ai/agent/conversations/{conversation_id}/confirmations/{run_id}/stream` | 登录 | `ai_assistant.resume_ai_confirmation_stream` |
+| `POST` | `/ai/agent/conversations/{conversation_id}/designer-drafts/{draft_id}/continue` | 登录 | `ai_assistant.continue_saved_native_form_draft` |
 | `GET` | `/ai/agent/conversations/{conversation_id}/messages` | 登录 | `ai_assistant.list_agent_conversation_messages` |
 | `POST` | `/ai/agent/stream` | 登录 | `ai_assistant.agent_chat_stream` |
 | `POST` | `/ai/analyze` | 登录 | `ai_assistant.smart_analyze` |
@@ -257,7 +255,7 @@ Authorization: Bearer <token>
 | `GET` | `/applications/{app_id}` | 登录 | `applications.get_application` |
 | `GET` | `/applications/{app_id}/menus` | 登录 | `applications.list_application_menus` |
 
-### `auth`（14）
+### `auth`（15）
 
 | 方法 | 路径 | 访问要求 | 处理函数 |
 | --- | --- | --- | --- |
@@ -267,6 +265,7 @@ Authorization: Bearer <token>
 | `POST` | `/auth/login` | 公开 | `auth.login` |
 | `POST` | `/auth/logout` | 登录 | `auth.logout` |
 | `GET` | `/auth/me` | 登录 | `auth.get_me` |
+| `PUT` | `/auth/me/avatar` | 登录 | `auth.update_my_avatar` |
 | `POST` | `/auth/mfa/disable` | 登录 | `auth.disable_mfa` |
 | `POST` | `/auth/mfa/enable` | 登录 | `auth.enable_mfa` |
 | `POST` | `/auth/mfa/setup` | 登录 | `auth.setup_mfa` |
@@ -638,22 +637,33 @@ Authorization: Bearer <token>
 | --- | --- | --- | --- |
 | `GET` | `/search` | 登录 | `search.cross_entity_search` |
 
-### `semantic-assets`（38）
+### `semantic-assets`（56）
 
 | 方法 | 路径 | 访问要求 | 处理函数 |
 | --- | --- | --- | --- |
 | `GET` | `/semantic-assets/closed-loop-config` | 登录 | `semantic_assets.get_closed_loop_config` |
 | `GET` | `/semantic-assets/data-assets` | 登录 | `semantic_assets.list_data_assets` |
 | `POST` | `/semantic-assets/data-assets/{asset_id}/metadata-scan` | 登录 | `semantic_assets.scan_data_asset_metadata` |
+| `POST` | `/semantic-assets/ontology-actions` | 登录 | `ontology_operations.submit_action` |
+| `POST` | `/semantic-assets/ontology-actions/{workflow_id}/complete` | 登录 | `ontology_operations.complete_action` |
+| `POST` | `/semantic-assets/ontology-analysis` | 登录 | `ontology_operations.analyze_instances` |
+| `POST` | `/semantic-assets/ontology-analysis/match-evidence` | 登录 | `ontology_operations.graph_match_evidence` |
 | `GET` | `/semantic-assets/ontology-candidates` | 登录 | `semantic_assets.list_ontology_candidates` |
 | `POST` | `/semantic-assets/ontology-candidates/generate` | 管理员 | `semantic_assets.generate_ontology_candidates` |
 | `POST` | `/semantic-assets/ontology-candidates/{candidate_id}/approve` | 管理员 | `semantic_assets.approve_ontology_candidate` |
 | `POST` | `/semantic-assets/ontology-candidates/{candidate_id}/reject` | 管理员 | `semantic_assets.reject_ontology_candidate` |
+| `GET` | `/semantic-assets/ontology-interfaces` | 管理员 | `ontology_operations.list_interfaces` |
+| `POST` | `/semantic-assets/ontology-links` | 管理员 | `semantic_assets.add_ontology_explicit_link` |
+| `GET` | `/semantic-assets/ontology-links/proposals` | 管理员 | `ontology_operations.pending_links` |
+| `POST` | `/semantic-assets/ontology-links/proposals` | 登录 | `ontology_operations.propose_link` |
+| `POST` | `/semantic-assets/ontology-links/proposals/{proposal_id}/review` | 管理员 | `ontology_operations.review_link` |
+| `DELETE` | `/semantic-assets/ontology-links/{link_id}` | 管理员 | `semantic_assets.delete_ontology_explicit_link` |
 | `GET` | `/semantic-assets/ontology-mappings` | 登录 | `semantic_assets.list_ontology_mappings` |
 | `GET` | `/semantic-assets/ontology-objects` | 登录 | `semantic_assets.list_ontology_objects` |
 | `POST` | `/semantic-assets/ontology-objects` | 管理员 | `semantic_assets.create_ontology_object` |
 | `PUT` | `/semantic-assets/ontology-objects/{object_id}` | 管理员 | `semantic_assets.update_ontology_object` |
 | `GET` | `/semantic-assets/ontology-objects/{object_id}/attachments/{property_code}/{file_id}` | 登录 | `semantic_assets.download_ontology_instance_attachment` |
+| `PUT` | `/semantic-assets/ontology-objects/{object_id}/interface` | 管理员 | `ontology_operations.configure_interface` |
 | `GET` | `/semantic-assets/ontology-objects/{object_id}/record` | 登录 | `semantic_assets.get_ontology_instance` |
 | `PUT` | `/semantic-assets/ontology-objects/{object_id}/record-binding` | 管理员 | `semantic_assets.bind_ontology_records` |
 | `GET` | `/semantic-assets/ontology-objects/{object_id}/record-edit` | 登录 | `semantic_assets.get_ontology_instance_editor` |
@@ -662,12 +672,15 @@ Authorization: Bearer <token>
 | `PUT` | `/semantic-assets/ontology-objects/{object_id}/record-sources/{source_id}` | 管理员 | `semantic_assets.update_ontology_record_source` |
 | `DELETE` | `/semantic-assets/ontology-objects/{object_id}/record-sources/{source_id}` | 管理员 | `semantic_assets.delete_ontology_record_source` |
 | `GET` | `/semantic-assets/ontology-objects/{object_id}/records` | 登录 | `semantic_assets.list_ontology_instances` |
+| `POST` | `/semantic-assets/ontology-objects/{object_id}/records/search` | 登录 | `semantic_assets.search_ontology_instances` |
 | `PUT` | `/semantic-assets/ontology-objects/{object_id}/similarity-features` | 管理员 | `semantic_assets.update_ontology_similarity_features` |
 | `POST` | `/semantic-assets/ontology-records/batch` | 登录 | `semantic_assets.get_ontology_instances` |
 | `GET` | `/semantic-assets/ontology-relations` | 登录 | `semantic_assets.list_ontology_relations` |
 | `POST` | `/semantic-assets/ontology-relations` | 管理员 | `semantic_assets.create_ontology_relation` |
 | `PUT` | `/semantic-assets/ontology-relations/{relation_id}` | 管理员 | `semantic_assets.update_ontology_relation` |
 | `DELETE` | `/semantic-assets/ontology-relations/{relation_id}` | 管理员 | `semantic_assets.delete_ontology_relation` |
+| `GET` | `/semantic-assets/ontology-relations/{relation_id}/manual-links` | 管理员 | `ontology_operations.manual_links` |
+| `PUT` | `/semantic-assets/ontology-relations/{relation_id}/policy` | 管理员 | `ontology_operations.configure_policy` |
 | `PUT` | `/semantic-assets/ontology-relations/{relation_id}/record-link` | 管理员 | `semantic_assets.bind_ontology_link` |
 | `GET` | `/semantic-assets/ontology/impact` | 登录 | `semantic_assets.get_ontology_impact` |
 | `POST` | `/semantic-assets/ontology/publish` | 管理员 | `semantic_assets.publish_ontology` |
@@ -680,6 +693,10 @@ Authorization: Bearer <token>
 | `POST` | `/semantic-assets/semantic-mapping/candidates/{candidate_id}/reject` | 管理员 | `semantic_assets.reject_semantic_mapping_candidate` |
 | `PUT` | `/semantic-assets/semantic-mapping/layout` | 管理员 | `semantic_assets.put_semantic_mapping_layout` |
 | `GET` | `/semantic-assets/semantic-mapping/workbench` | 登录 | `semantic_assets.semantic_mapping_workbench` |
+| `GET` | `/semantic-assets/source-modeling/profile` | 管理员 | `semantic_assets.source_modeling_profile` |
+| `POST` | `/semantic-assets/source-modeling/submit` | 管理员 | `semantic_assets.source_modeling_submit` |
+| `POST` | `/semantic-assets/source-modeling/suggest` | 管理员 | `semantic_assets.source_modeling_suggest` |
+| `POST` | `/semantic-assets/source-modeling/validate` | 管理员 | `semantic_assets.source_modeling_validate` |
 
 ### `supply-chain`（5）
 

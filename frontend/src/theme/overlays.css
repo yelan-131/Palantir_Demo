@@ -1,0 +1,381 @@
+/* Dialogs render into body. Keep the frame independent of page-specific form layouts. */
+body:has(.tech-white-shell) :is(.ant-modal-root, .ant-drawer) {
+  --overlay-pad: var(--mf-space-panel);
+  --overlay-gap: 12px;
+  --overlay-close: 32px;
+  --overlay-edge: 16px;
+  --overlay-top: max(var(--overlay-edge), env(safe-area-inset-top, 0px));
+  --overlay-bottom: max(var(--overlay-edge), env(safe-area-inset-bottom, 0px));
+  --overlay-ease: var(--ui-motion-ease, ease-out);
+  --overlay-duration: var(--ui-motion-modal, 200ms);
+  --overlay-travel: 8px;
+  --overlay-footer: color-mix(in srgb, var(--canon-fill) 44%, var(--canon-surface));
+}
+body:has(.tech-white-shell) .ant-drawer {
+  --overlay-duration: var(--ui-motion-drawer, 240ms);
+  --overlay-travel: clamp(20px, 3vw, 40px);
+}
+body:has(.tech-white-shell) :is(.ant-modal-mask, .ant-drawer-mask) {
+  /* Defocus dense charts and grids behind the task while keeping the page recognizable. */
+  backdrop-filter: blur(3px);
+  -webkit-backdrop-filter: blur(3px);
+}
+body:has(.tech-white-shell) :is(.ant-modal-title, .ant-drawer-title, .ant-modal-confirm-title) {
+  min-width: 0;
+  color: var(--canon-text);
+  font-size: var(--ui-text-heading-size);
+  font-weight: 600;
+  line-height: var(--ui-text-heading-line);
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+body:has(.tech-white-shell) :is(.ant-modal-body, .ant-drawer-body) {
+  min-height: 0;
+  min-width: 0;
+  overscroll-behavior: contain;
+  scroll-padding-block: var(--overlay-pad);
+  scrollbar-width: thin;
+  scrollbar-color: var(--canon-border-strong) transparent;
+  font-variant-numeric: tabular-nums;
+  color: var(--ui-text-2);
+}
+body:has(.tech-white-shell) :is(.ant-modal-close, .ant-drawer-close) {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: var(--overlay-close);
+  height: var(--overlay-close);
+  padding: 0;
+  margin: 0;
+  color: var(--canon-muted);
+  border-radius: var(--canon-radius-control);
+  transition: background-color var(--ui-motion-fast) ease, color var(--ui-motion-fast) ease;
+}
+body:has(.tech-white-shell) :is(.ant-modal-close, .ant-drawer-close):not(:disabled):hover {
+  background: var(--canon-hover);
+  color: var(--canon-text);
+}
+body:has(.tech-white-shell) :is(.ant-modal-close, .ant-drawer-close):disabled {
+  cursor: not-allowed;
+  color: var(--ui-disabled);
+}
+body:has(.tech-white-shell) :is(.ant-modal, .ant-drawer)
+  :is(.ant-modal-close, .ant-drawer-close, .ant-btn, a[href]):focus-visible {
+  outline: 2px solid var(--canon-focus);
+  outline-offset: 2px;
+}
+body:has(.tech-white-shell) .ant-modal-close-x { display: grid; place-items: center; }
+body:has(.tech-white-shell) :is(.ant-modal, .ant-drawer) .ant-form-item-label > label {
+  color: var(--ui-text-2);
+  font-weight: 500;
+}
+body:has(.tech-white-shell) :is(.ant-modal, .ant-drawer) :is(.ant-form-item-extra, .ant-form-item-explain) {
+  font-size: var(--ui-text-caption-size);
+  line-height: var(--ui-text-caption-line);
+}
+body:has(.tech-white-shell) :is(.ant-modal-footer, .ant-drawer-footer, .ant-modal-confirm-btns) {
+  flex: none;
+  padding: 14px var(--overlay-pad);
+  border-top: 1px solid var(--canon-border-soft);
+  background: var(--overlay-footer);
+}
+body:has(.tech-white-shell) :is(.ant-modal-footer, .ant-drawer-extra, .ant-drawer-footer) .ant-space {
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+body:has(.tech-white-shell) :is(.ant-modal-footer, .ant-drawer-footer, .ant-modal-confirm-btns) .ant-btn:not(.ant-btn-icon-only, .ant-btn-sm, .ant-btn-link, .ant-btn-text) {
+  min-width: 76px;
+  min-height: var(--overlay-close);
+  font-weight: 500;
+}
+
+.mf-overlay-heading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.mf-overlay-symbol {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  background: var(--ui-accent-soft);
+  color: var(--ui-accent-active);
+  border-radius: var(--canon-radius-panel);
+}
+.mf-overlay-heading > div { min-width: 0; max-width: 100%; }
+.mf-overlay-heading strong {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.mf-overlay-heading > div > span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--canon-muted);
+  font-size: var(--ui-text-control-size);
+  font-weight: 400;
+  line-height: var(--ui-text-control-line);
+}
+@media (max-width: 480px) {
+  .mf-overlay-symbol { display: none; }
+  .mf-overlay-heading strong { font-size: var(--ui-text-section-size); line-height: var(--ui-text-section-line); }
+}
+
+/* The title and actions stay in view. Only the middle section scrolls. */
+body:has(.tech-white-shell) .ant-modal-root .ant-modal-wrap {
+  padding-block: var(--overlay-top) var(--overlay-bottom);
+  overscroll-behavior: contain;
+}
+body:has(.tech-white-shell) .ant-modal {
+  max-width: calc(100vw - 2 * var(--overlay-edge));
+  min-width: 0;
+}
+body:has(.tech-white-shell) .ant-modal-content {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - var(--overlay-top) - var(--overlay-bottom));
+  max-height: calc(100dvh - var(--overlay-top) - var(--overlay-bottom));
+  padding: 0;
+  overflow: hidden;
+  border-radius: var(--ui-radius-overlay);
+  background: var(--canon-surface);
+  box-shadow: var(--ui-shadow-modal);
+}
+body:has(.tech-white-shell) .ant-modal-header {
+  flex: none;
+  margin: 0;
+  padding: 20px calc(var(--overlay-pad) + var(--overlay-close) + 8px) 18px var(--overlay-pad);
+  border-bottom: 1px solid var(--canon-border-soft);
+  background: var(--canon-surface);
+}
+body:has(.tech-white-shell) .ant-modal-close { top: 18px; inset-inline-end: var(--overlay-edge); }
+body:has(.tech-white-shell) .ant-modal-body {
+  padding: 20px var(--overlay-pad) 24px;
+  overflow: auto;
+}
+body:has(.tech-white-shell) .ant-modal-body .app-business-create-form > .ant-row { margin-inline: 0 !important; }
+body:has(.tech-white-shell) .ant-modal-footer {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 0;
+}
+body:has(.tech-white-shell) :is(.ant-modal-footer, .ant-modal-confirm-btns) > .ant-btn + .ant-btn { margin-inline-start: 0; }
+/* Confirm dialogs render their own title and action row inside the body. */
+body:has(.tech-white-shell) .ant-modal-confirm .ant-modal-body,
+body:has(.tech-white-shell) .ant-modal-confirm .ant-modal-confirm-body-wrapper {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+body:has(.tech-white-shell) .ant-modal-confirm .ant-modal-body { padding: var(--overlay-pad); }
+body:has(.tech-white-shell) .ant-modal-confirm .ant-modal-confirm-body {
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
+  margin: -4px;
+}
+body:has(.tech-white-shell) .ant-modal-confirm .ant-modal-confirm-paragraph {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+body:has(.tech-white-shell) .ant-modal-confirm .ant-modal-confirm-btns {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 24px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+body:has(.tech-white-shell) .ant-modal-confirm .ant-modal-confirm-content { color: var(--ui-text-2); }
+
+/* The inset lets users see the workspace behind a right-hand sheet. */
+body:has(.tech-white-shell) .ant-drawer-right > .ant-drawer-content-wrapper {
+  inset-block: max(var(--overlay-gap), env(safe-area-inset-top, 0px)) max(var(--overlay-gap), env(safe-area-inset-bottom, 0px));
+  right: var(--overlay-gap);
+  max-width: calc(100vw - 2 * var(--overlay-gap));
+  border-radius: var(--ui-radius-overlay);
+  box-shadow: var(--ui-shadow-modal);
+  transition-property: transform, opacity;
+  transition-duration: var(--overlay-duration);
+  transition-timing-function: var(--overlay-ease);
+}
+body:has(.tech-white-shell) .ant-drawer-right .ant-drawer-content {
+  border-radius: inherit;
+  background: var(--canon-surface);
+}
+
+/* Only the outer mask blurs the workspace. A confirmation above an editor keeps
+   its own dimming layer. The upper masks still handle outside clicks. */
+body:has(.tech-white-shell) .mf-record-drawer-nested > .ant-drawer-mask,
+body:has(.tech-white-shell):has(.mf-record-drawer > .ant-drawer-mask) .ant-modal-root > .ant-modal-mask,
+body:has(.tech-white-shell):has(.mf-canon-form-root.ant-modal-root > .ant-modal-mask:not(.ant-modal-mask-hidden))
+  .ant-modal-root:not(.mf-canon-form-root) > .ant-modal-mask {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+body:has(.tech-white-shell) .mf-record-drawer-nested > .ant-drawer-mask,
+body:has(.tech-white-shell):has(.mf-record-drawer > .ant-drawer-mask) .mf-canon-form-root.ant-modal-root > .ant-modal-mask {
+  background-color: transparent;
+}
+
+/* Shade the covered sheet alone. Release it as soon as the top layer starts leaving. */
+body:has(.tech-white-shell):has(.mf-record-drawer-nested.ant-drawer-open)
+  .mf-record-drawer.ant-drawer-open:not(.mf-record-drawer-nested) {
+  --record-veil: .36;
+  --record-scale: .986;
+  --record-shadow: var(--ui-shadow-popover);
+}
+body:has(.tech-white-shell):has(.mf-canon-form-root.ant-modal-root > .ant-modal-mask:not(
+  .ant-modal-mask-hidden, .ant-fade-leave
+)) .mf-record-drawer.ant-drawer-open {
+  --record-veil: .58;
+  --record-scale: .98;
+  --record-shadow: var(--ui-shadow-popover);
+}
+body:has(.tech-white-shell) .mf-record-drawer.ant-drawer-right > .ant-drawer-content-wrapper {
+  box-shadow: var(--record-shadow, var(--ui-shadow-modal));
+  transition-property: transform, opacity, scale, box-shadow;
+}
+.mf-record-drawer.ant-drawer-right > .ant-drawer-content-wrapper::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  pointer-events: none;
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--canon-canvas) 68%, var(--canon-text));
+  opacity: var(--record-veil, 0);
+  transition: opacity var(--ui-motion-standard) var(--overlay-ease);
+}
+html[data-theme-card="control-room"] .mf-record-drawer.ant-drawer-right > .ant-drawer-content-wrapper::after {
+  background: var(--canon-canvas);
+}
+@media (min-width: 601px) and (prefers-reduced-motion: no-preference) {
+  /* Individual scale composes with Ant's inline transform for the native push. */
+  .mf-record-drawer.ant-drawer-right > .ant-drawer-content-wrapper {
+    scale: var(--record-scale, none);
+  }
+}
+
+body:has(.tech-white-shell) .ant-drawer-header {
+  flex: none;
+  gap: 12px;
+  padding: 18px var(--overlay-edge) 18px var(--overlay-pad);
+  border-bottom: 1px solid var(--canon-border-soft);
+  background: var(--canon-surface);
+}
+body:has(.tech-white-shell) .ant-drawer-header-title { min-width: 0; }
+body:has(.tech-white-shell) .ant-drawer-extra { max-width: 100%; }
+/* Ant's default places the close button inside the title, before the text. */
+body:has(.tech-white-shell) .ant-drawer-header-title:has(> .ant-drawer-close) { display: contents; }
+body:has(.tech-white-shell) .ant-drawer-title { flex: 1 1 0%; }
+body:has(.tech-white-shell) .ant-drawer-close { order: 1; }
+body:has(.tech-white-shell) .ant-drawer-body { padding: 20px var(--overlay-pad); }
+
+@media (max-width: 900px), (max-height: 720px) {
+  body:has(.tech-white-shell) .ant-drawer-header { flex-wrap: wrap; gap: 8px; }
+  body:has(.tech-white-shell) .ant-drawer-header-title { flex-basis: 0; }
+  body:has(.tech-white-shell) .ant-drawer-extra { max-width: calc(100% - var(--overlay-close) - 16px); }
+  body:has(.tech-white-shell) .ant-drawer-body { padding: 16px; }
+}
+@media (max-width: 600px), (pointer: coarse) {
+  body:has(.tech-white-shell) :is(.ant-modal-root, .ant-drawer) { --overlay-close: 40px; }
+}
+@media (max-width: 600px), (max-height: 520px) {
+  body:has(.tech-white-shell) :is(.ant-modal-root, .ant-drawer) {
+    --overlay-pad: 16px;
+    --overlay-edge: 12px;
+    --overlay-gap: 6px;
+  }
+  body:has(.tech-white-shell) .ant-modal-header { padding-block: 16px; }
+  body:has(.tech-white-shell) .ant-modal-close { top: 10px; }
+  body:has(.tech-white-shell) .ant-modal-body { padding-block: 16px; }
+  body:has(.tech-white-shell) .ant-drawer-header { padding-block: 10px; }
+  body:has(.tech-white-shell) :is(.ant-modal-footer, .ant-drawer-footer) { padding-block: 12px; }
+  body:has(.tech-white-shell) .mf-record-drawer .ant-drawer-extra:has(.ant-btn) {
+    order: 2;
+    flex-basis: 100%;
+    max-width: 100%;
+  }
+  body:has(.tech-white-shell) :is(.ant-modal-footer, .ant-drawer-footer, .ant-modal-confirm-btns) .ant-btn:not(.ant-btn-icon-only) {
+    height: auto;
+    max-width: 100%;
+    padding-inline: 8px;
+    gap: 4px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+@media (max-width: 480px) {
+  .mf-overlay-heading > div > span {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  /* Reserve enough width for validation feedback without changing the footer height during typing. */
+  body:has(.tech-white-shell) .mf-canon-form-root .mf-canon-form .ant-modal-footer .ant-btn {
+    padding-inline: 8px;
+  }
+}
+
+/* Keep Ant's motion lifecycle and focus restoration. Limit travel on large panels. */
+@keyframes mf-dialog-in {
+  from { opacity: 0; transform: translateY(var(--overlay-travel)); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes mf-dialog-out {
+  from { opacity: 1; transform: translateY(0); }
+  to { opacity: 0; transform: translateY(var(--overlay-travel)); }
+}
+body:has(.tech-white-shell) .ant-modal:is(.ant-zoom-appear, .ant-zoom-enter, .ant-zoom-leave) {
+  animation-duration: var(--overlay-duration);
+  animation-timing-function: var(--overlay-ease);
+}
+body:has(.tech-white-shell) .ant-modal:is(.ant-zoom-appear-active, .ant-zoom-enter-active) {
+  animation-name: mf-dialog-in;
+}
+body:has(.tech-white-shell) .ant-modal.ant-zoom-leave-active {
+  animation-name: mf-dialog-out;
+  animation-timing-function: var(--ui-motion-exit-ease);
+}
+body:has(.tech-white-shell) .ant-drawer-right > .ant-drawer-panel-motion-right-leave {
+  transition-timing-function: var(--ui-motion-exit-ease);
+}
+body:has(.tech-white-shell) .ant-drawer-right > .ant-drawer-content-wrapper:is(
+  .ant-drawer-panel-motion-right-appear:not(.ant-drawer-panel-motion-right-appear-active),
+  .ant-drawer-panel-motion-right-enter:not(.ant-drawer-panel-motion-right-enter-active),
+  .ant-drawer-panel-motion-right-leave-active
+) {
+  opacity: 0;
+  transform: translateX(var(--overlay-travel));
+}
+body:has(.tech-white-shell) .ant-modal-mask {
+  animation-duration: var(--overlay-duration);
+  animation-timing-function: var(--overlay-ease);
+}
+body:has(.tech-white-shell) .ant-modal-mask.ant-fade-leave { animation-timing-function: var(--ui-motion-exit-ease); }
+body:has(.tech-white-shell) .ant-drawer .ant-drawer-mask {
+  transition-duration: var(--overlay-duration);
+  transition-timing-function: var(--overlay-ease);
+}
+body:has(.tech-white-shell) .ant-drawer .ant-drawer-mask-motion-leave { transition-timing-function: var(--ui-motion-exit-ease); }
+@media (prefers-reduced-motion: reduce) {
+  body:has(.tech-white-shell) :is(.ant-modal-root, .ant-drawer) { --overlay-travel: 0px; --overlay-duration: 1ms; }
+  body:has(.tech-white-shell) :is(.ant-modal-mask, .ant-drawer-mask) { backdrop-filter: none; -webkit-backdrop-filter: none; }
+}

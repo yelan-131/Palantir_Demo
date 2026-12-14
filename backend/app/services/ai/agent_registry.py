@@ -223,8 +223,31 @@ def _format_release_version(parts: tuple[int, int]) -> str:
     return ".".join(map(str, parts))
 
 
+_RELATIONSHIP_TOOL = "graph.query_object_relationships"
+_PREVIOUS_RELATIONSHIP_SCHEMA = {
+    "type": "object", "required": ["object_query"], "additionalProperties": False,
+    "properties": {
+        "object_query": {"type": "string", "description": "对象名称或编号"},
+        "object_type": {"type": "string", "description": "可选对象类型名称、编码或 ID"},
+        "intent": {"type": "string", "enum": ["relationships", "material_review"],
+                   "description": "默认为查询关系；水阀材料试算可选 material_review"},
+        "ignore_stored_grade": {"type": "boolean", "description": "本次材料试算是否忽略已填牌号，默认 false"},
+    },
+}
+
+
 def _refresh_stored_input_schemas(tools: dict[str, dict[str, Any]]) -> None:
     """Use the current platform schema wherever a stored built-in tool is read."""
+    relationship = tools.get(_RELATIONSHIP_TOOL)
+    if (relationship and relationship.get("handler_key") == _RELATIONSHIP_TOOL
+            and relationship.get("input_schema") == _PREVIOUS_RELATIONSHIP_SCHEMA):
+        current = _load_registry_seed("tools.json")[_RELATIONSHIP_TOOL]
+        relationship["input_schema"] = current["input_schema"]
+        if relationship.get("description") == (
+            "按名称或编号定位可查看的已发布对象，可指定类型消除歧义。读取一层实际关联、方向和可查看的关系依据，"
+            "并返回关系探索定位。水阀忽略牌号的试算可使用 material_review 查询意图。"
+        ):
+            relationship["description"] = current["description"]
     platform_tools = {**application_menu_definitions(), **page_definitions(), **workflow_design_definitions()}
     if TOOL_DETAILS.keys() & tools.keys():
         platform_tools.update(registry_definitions())

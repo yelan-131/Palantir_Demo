@@ -8,7 +8,7 @@
 
 演示需要一个可登录的 PostgreSQL 环境。SQLite 模式下不会创建任何登录账号，不适合演示。
 
-1. 按[后端开发指南](../development/backend.md)中“方式二：PostgreSQL”的步骤启动后端。首次对空库执行 `alembic upgrade head` 前，必须设置 `PALANTIR_SEED_ADMIN_PASSWORD`，迁移会用它创建 `admin` 账号。如果还需要演示角色账号，同时设置 `PALANTIR_SEED_DEMO_PASSWORD`。
+1. 按[后端开发指南](../development/backend.md)中“方式二：PostgreSQL”的步骤启动后端。首次对空库执行 `python -m scripts.upgrade_database` 前，必须设置 `PALANTIR_SEED_ADMIN_PASSWORD`，迁移会用它创建 `admin` 账号。如果还需要演示角色账号，同时设置 `PALANTIR_SEED_DEMO_PASSWORD`。
 2. 按[前端开发指南](../development/frontend.md)启动前端，打开登录页。
 3. 用 `admin` 和 `PALANTIR_SEED_ADMIN_PASSWORD` 的值登录。
 

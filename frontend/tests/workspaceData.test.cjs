@@ -8,7 +8,7 @@ const context = { exports: {} };
 vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '../src/pages/Workspace/workspaceData.ts'), 'utf8'), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
 }).outputText, context);
-const { workspaceGroups, workspaceItemRoute } = context.exports;
+const { workspaceGroups, workspaceItemRoute, workspaceStatus } = context.exports;
 const ids = list => Array.from(list, item => item.id);
 test('only own drafts and returned applications become continuation work', () => {
   const groups = workspaceGroups([
@@ -24,6 +24,21 @@ test('only own drafts and returned applications become continuation work', () =>
   assert(!ids(groups.recent).includes('mine'));
   assert(!ids(groups.recent).includes('returned'));
   assert(ids(groups.recent).includes('closed'));
+});
+test('workspace counts use a single complete snapshot per ID and conflicting copies cannot grant approval', () => {
+  const item = { id: 'one', title: '同名', status: 'pending', views: ['pending', 'initiated'], can_approve: true, workflow: { id: 3 } };
+  const items = [item, { ...item }, { ...item, id: 'two', workflow: { id: 2 }, views: ['processed'] }];
+  const groups = workspaceGroups(items);
+  assert.deepEqual(ids(groups.pending), ['one']);
+  assert.deepEqual(ids(groups.initiated), ['one']);
+  assert.deepEqual(ids(groups.waiting), ['one']);
+  assert.deepEqual(ids(groups.processed), ['two']);
+  assert.deepEqual(ids(groups.recent), ['one', 'two']);
+  assert.equal(groups.pending[0].can_approve, true);
+  const conflict = workspaceGroups([...items, { ...item, views: ['processed'], can_approve: false }]);
+  assert.deepEqual(ids(conflict.processed), ['two']);
+  assert.equal(conflict.pending[0].can_approve, false);
+  assert.equal(item.can_approve, true);
 });
 test('offsets and missing timestamps sort safely without mutating input', () => {
   const items = [
@@ -49,6 +64,24 @@ test('ordinary saved records are not misreported as unfinished approval applicat
   const groups = workspaceGroups(items, [{ id: 1, approval_configured: false }, { id: 2, approval_configured: true }]);
   assert.deepEqual(ids(groups.unfinished), ['approval']);
   assert.deepEqual(ids(groups.recent), ['saved']);
+});
+test('only an explicit ordinary form without an instance turns a draft into a saved record', () => {
+  const forms = [{ id: 1, approval_configured: false }, { id: 2 }, { id: 3, approval_configured: true }];
+  const ordinary = { id: 'saved', status: 'draft', views: ['initiated'], form: { id: 1 } };
+  const drafts = [
+    { ...ordinary, id: 'snapshot', workflow: { id: 22 } },
+    { ...ordinary, id: 'unknown', form: { id: 2 } },
+    { ...ordinary, id: 'bound', form: { id: 3 } },
+    { ...ordinary, id: 'missing', form: { id: 4 } },
+  ];
+  assert.equal(workspaceStatus(ordinary, forms).label, '已保存');
+  assert.equal(workspaceStatus(ordinary, forms).tone, 'success');
+  for (const item of drafts) assert.equal(workspaceStatus(item, forms).label, '草稿');
+  const groups = workspaceGroups([ordinary, ...drafts], forms);
+  assert.deepEqual(ids(groups.unfinished), ids(drafts));
+  assert.deepEqual(ids(groups.recent), ['saved']);
+  for (const status of ['pending', 'running']) assert.equal(workspaceStatus({ ...ordinary, status }, forms).tone, 'info');
+  assert.equal(ordinary.status, 'draft');
 });
 test('a bare form route cannot masquerade as a specific application record', () => {
   assert.equal(workspaceItemRoute({ id: 'missing', status: 'running', route_path: '/program/some-form' }), '/workflow?tab=initiated');

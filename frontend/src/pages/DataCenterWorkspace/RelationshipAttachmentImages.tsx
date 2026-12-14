@@ -1,5 +1,6 @@
 import { Button, Image, Modal, Typography, message } from 'antd';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
+import { useRequestEffect } from '@/hooks/useRequestEffect';
 import { readObjectRecordAttachment } from '../../services/objectRuntime';
 
 const imageTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
@@ -101,7 +102,7 @@ export default function RelationshipAttachmentImage({ objectId, recordKey, prope
 }) {
   const [preview, setPreview] = useState<{ source?: string; failed?: boolean }>({});
   const { id, name, content_type: contentType } = file;
-  useEffect(() => {
+  useRequestEffect(() => {
     const controller = new AbortController();
     let source: string | undefined;
     readObjectRecordAttachment(objectId, recordKey, property, id, controller.signal).then(({ data }) => {

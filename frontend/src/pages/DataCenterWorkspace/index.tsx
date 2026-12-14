@@ -1,5 +1,6 @@
 import { lazy, Suspense } from 'react';
-import { Button, Result, Spin, Tabs } from 'antd';
+import { Button, Result, Tabs } from 'antd';
+import PageLoader from '@/components/PageLoader';
 import { useSearchParams } from 'react-router-dom';
 import { DATA_WORKSPACES, dataWorkspaceSelection, type DataWorkspace } from '../../config/dataCenter';
 import { useAuthStore } from '../../stores/authStore';
@@ -35,20 +36,20 @@ export default function DataCenterWorkspace({ workspace }: { workspace: DataWork
     content = activeKey === 'data' ? <Assets embedded view="data" /> : activeKey === 'pipelines' ? <Pipelines /> : <Sources />;
   } else {
     const recordGraph = params.get('objectView') === 'records'
-      || ['objectKey', 'relationDepth', 'relationshipQuery', 'materialParameterReview'].some(key => params.has(key));
+      || ['objectKey', 'objectInstance', 'relationDepth', 'relationshipQuery', 'materialParameterReview'].some(key => params.has(key));
     content = activeKey === 'browse'
-      ? <ObjectBrowser isAdmin={isAdmin} openModelDesign={() => selectTab('ontology')} />
+      ? <ObjectBrowser key={JSON.stringify([accountKey, isAdmin, user?.roles])} isAdmin={isAdmin} openModelDesign={() => selectTab('ontology')} />
       : activeKey === 'graph'
         ? recordGraph ? <RelationshipExplorer key={accountKey} isAdmin={isAdmin} /> : <RelationshipTypeExplorer key={accountKey} isAdmin={isAdmin} />
         : <Assets embedded view="ontology" />;
   }
 
   return <div className="data-center-workspace">
-    <Tabs activeKey={forbidden ? undefined : activeKey} onChange={selectTab} destroyInactiveTabPane items={tabs.map(tab => ({
+    <Tabs activeKey={forbidden ? undefined : activeKey} onChange={selectTab} destroyOnHidden items={tabs.map(tab => ({
       key: tab.key,
       label: tab.label,
       children: !forbidden && tab.key === activeKey
-        ? <Suspense fallback={<div className="data-center-workspace-loading"><Spin /></div>}>{content}</Suspense>
+        ? <Suspense fallback={<PageLoader />}>{content}</Suspense>
         : null,
     }))} />
     {forbidden && content}

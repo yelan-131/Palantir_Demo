@@ -12,6 +12,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import text
 
+from app.core.database_domains import fixed_table_sql
 from app.api._model_driven_shared import (
     ENTITY_TABLE_MAP,
     SAFE_COLUMNS,
@@ -220,11 +221,11 @@ async def aggregate(
             agg_expr = f"{metric.upper()}({field})"
 
         if group_by:
-            sql = f"SELECT {group_by} AS label, {agg_expr} AS value FROM {table_name}{where_clause} GROUP BY {group_by} ORDER BY value DESC"
+            sql = f"SELECT {group_by} AS label, {agg_expr} AS value FROM {fixed_table_sql(table_name)}{where_clause} GROUP BY {group_by} ORDER BY value DESC"
             rows = (await db.execute(text(sql), params)).mappings().all()
             return {"data": [{"label": str(r["label"]), "value": float(r["value"])} for r in rows]}
         else:
-            sql = f"SELECT {agg_expr} AS value FROM {table_name}{where_clause}"
+            sql = f"SELECT {agg_expr} AS value FROM {fixed_table_sql(table_name)}{where_clause}"
             row = (await db.execute(text(sql), params)).mappings().first()
             return {"data": {"value": float(row["value"]) if row and row["value"] is not None else 0}}
 
@@ -311,7 +312,7 @@ async def timeseries(
 
         sql = (
             f"SELECT {trunc_expr} AS time, {agg_expr} AS value "
-            f"FROM {table_name}{where_clause} "
+            f"FROM {fixed_table_sql(table_name)}{where_clause} "
             f"GROUP BY time ORDER BY time"
         )
         rows = (await db.execute(text(sql), params)).mappings().all()
@@ -352,7 +353,7 @@ async def distribution(
 
         sql = (
             f"SELECT CAST({field} AS TEXT) AS label, COUNT(*) AS cnt "
-            f"FROM {table_name}{where_clause} "
+            f"FROM {fixed_table_sql(table_name)}{where_clause} "
             f"GROUP BY {field} ORDER BY cnt DESC LIMIT :lim"
         )
         params["lim"] = limit

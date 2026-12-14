@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "tenant_id": 3,
+  "enabled": false,
+  "hot_months": 3,
+  "review_after_months": 36,
+  "batch_months": 2,
+  "hold_months": []
+}

@@ -2,8 +2,14 @@ import ConfiguredAnalysisDashboard from './AnalyticsWorkspace';
 import { businessDataDesignPath } from '@/config/navigation';
 import type { RuntimeAnalyticsDesign, RuntimeAnalyticsData } from './analyticsTypes';
 import DynamicPage from '../DynamicPage';
+import FieldControl from '@/components/FormWidgets/FieldControl';
+import type { ControlSettings } from '@/utils/formControls';
+import { beginRecordEdit, type RecordEditor } from '@/utils/recordEdit';
 import React from 'react';
 import { useShellPageTitle } from '@/components/ShellPageTitle';
+import { useAuthStore } from '@/stores/authStore';
+import { deferEffect } from '@/utils/deferEffect';
+import { canKeepPreviousResult } from '@/utils/refresh';
 import { useReportWorkspaceReadiness } from '@/components/AiChatWidget/workspaceReadiness';
 import dayjs from 'dayjs';
 import { AppstoreOutlined, ArrowLeftOutlined, BarChartOutlined, CheckCircleOutlined, DatabaseOutlined, DownloadOutlined, ExperimentOutlined, ExpandOutlined, FieldTimeOutlined, FileSearchOutlined, LineChartOutlined, PlusOutlined, ReloadOutlined, SearchOutlined, SettingOutlined, ShopOutlined, ToolOutlined, UploadOutlined, WarningOutlined } from '@/components/Icon/ant';
@@ -38,7 +44,7 @@ const { RangePicker } = DatePicker;
 
 type ProgramKind = 'business' | 'analysis';
 
-type ProgramRow = Record<string, unknown>;
+type ProgramRow = Record<string, unknown> & {_rowVersion?: number; _editor?: RecordEditor};
 
 interface RuntimeFormLayoutField {
   fieldName: string;
@@ -230,33 +236,48 @@ function buildConfiguredProgram(programId: string, payload: ProgramDataPayload, 
 function AppProgramPage({ programId: configuredProgramId }: { programId?: string } = {}) {
   const params = useParams();
   const programId = configuredProgramId || params.programId;
+  const account = useAuthStore(({ user }) => user ? `${user.tenant_id}:${user.id}:${user.is_admin}` : 'anonymous');
+  return <ProgramContent key={`${account}:${programId}`} programId={programId} />;
+}
+
+function ProgramContent({ programId }: { programId?: string }) {
   const navigate = useNavigate();
   const [programData, setProgramData] = React.useState<ProgramDataPayload | null | undefined>(undefined);
   const [programLoading, setProgramLoading] = React.useState(false);
+  const pending = React.useRef<symbol>();
 
   const staticProgram = programId ? programDefinitions[programId] : undefined;
   const baseProgram = programId && configuredFormProgramIds.has(programId) ? undefined : staticProgram;
-  const loadProgramData = React.useCallback(async () => {
+  const loadProgramData = React.useCallback(async (reason?: 'initial' | 'after-write') => {
     if (!programId || routedProgramIds.has(programId)) {
       setProgramData(null);
       return;
     }
+    // A write needs a newer snapshot even when a manual refresh is still pending.
+    if (pending.current && reason !== 'after-write') return;
+    const request = pending.current = Symbol();
     setProgramLoading(true);
     try {
       const response = await getAppProgramData(programId, 500);
+      if (pending.current !== request) return;
       const payload = response.data as ProgramDataPayload;
       setProgramData(payload?.form || payload?.viewConfig || payload?.rows || payload?.metrics || payload?.analyticsDesign ? payload : null);
-    } catch {
-      setProgramData(null);
+    } catch (error) {
+      if (pending.current !== request) return;
+      setProgramData(previous => canKeepPreviousResult(error) ? previous ?? null : null);
+      if (reason !== 'initial') message.warning('刷新失败，请稍后重试');
     } finally {
-      setProgramLoading(false);
+      if (pending.current === request) {
+        pending.current = undefined;
+        setProgramLoading(false);
+      }
     }
   }, [programId]);
 
-  React.useEffect(() => {
-    setProgramData(undefined);
-    void loadProgramData();
-  }, [loadProgramData]);
+  React.useEffect(() => deferEffect(() => {
+    void loadProgramData('initial');
+    return () => { pending.current = undefined; };
+  }), [loadProgramData]);
 
   const program = React.useMemo(() => {
     if (hasConfiguredFormRuntime(programData) && programId) {
@@ -277,7 +298,7 @@ function AppProgramPage({ programId: configuredProgramId }: { programId?: string
   const usesDashboardPage = programId === 'production-overview' && !hasConfiguredFormRuntime(programData) && !hasRuntimeAnalyticsDesign(programData);
   useReportWorkspaceReadiness(Boolean(!programLoading && program && programData && !usesDynamicPage && !usesDashboardPage));
 
-  if (programData === undefined || programLoading) {
+  if (programData === undefined) {
     return (
       <div className="dashboard-page">
         <Skeleton active paragraph={{ rows: 12 }} />
@@ -296,13 +317,6 @@ function AppProgramPage({ programId: configuredProgramId }: { programId?: string
   }
 
   if (programId === 'production-overview') {
-    if (programData === undefined || programLoading) {
-      return (
-        <div className="dashboard-page">
-          <Skeleton active paragraph={{ rows: 12 }} />
-        </div>
-      );
-    }
     if (hasRuntimeAnalyticsDesign(programData) && program) {
       return (
         <ConfiguredAnalysisDashboard
@@ -375,7 +389,7 @@ function ProgramHeader({
     <div className="app-program-header">
       <Typography.Text type="secondary">{program.subtitle}</Typography.Text>
       <Space wrap>
-        <Button icon={<ReloadOutlined />} loading={loading} onClick={onReload}>刷新</Button>
+        <Button icon={<ReloadOutlined />} loading={loading} onClick={() => onReload()}>刷新</Button>
         <Button icon={<SettingOutlined />} onClick={onSettings}>表单配置</Button>
       </Space>
     </div>
@@ -845,7 +859,7 @@ function getCreateFieldPlaceholder(field: BusinessCreateField, action: 'input' |
   return action === 'select' ? `请选择${field.label}` : `请输入${field.label}`;
 }
 
-function renderBusinessCreateField(field: BusinessCreateField) {
+function renderBusinessCreateField(field: BusinessCreateField, editor?: RecordEditor) {
   const disabled = field.editable === false || (isCodeCreateField(field) && field.ui_config?.locked !== false);
   const rules = disabled ? [] : [{ required: field.required, message: `请输入${field.label}` }];
   const commonProps = {
@@ -855,6 +869,13 @@ function renderBusinessCreateField(field: BusinessCreateField) {
     rules,
   };
   const controlType = String(field.ui_config?.controlType || field.control_type || field.field_type || '').toLowerCase();
+  const detail = editor?.details.get(field.field_name);
+  if (detail) {
+    return <Form.Item {...commonProps}>
+      <FieldControl type="editable-table" disabled={disabled} settings={field.ui_config?.typeSettings as ControlSettings}
+        label={field.label} onRowOrderChange={detail.onOrderChange} />
+    </Form.Item>;
+  }
   if (controlType === 'upload' || controlType === 'attachment') {
     return (
       <Form.Item
@@ -922,13 +943,13 @@ function BusinessProgram({
 }: {
   program: ProgramDefinition;
   onSettings: () => void;
-  onReload: () => void;
+  onReload: (reason?: 'after-write') => void;
   loading?: boolean;
 }) {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const linkedRecordId = Number(searchParams.get('recordId') || searchParams.get('record_id'));
-  React.useEffect(() => {
+  React.useEffect(() => deferEffect(() => {
     if (!Number.isSafeInteger(linkedRecordId) || linkedRecordId <= 0) return;
 
     let cancelled = false;
@@ -942,7 +963,8 @@ function BusinessProgram({
         if (!cancelled && record) {
           setSelectedRow({ ...record.data, id: record.id, recordId: record.id, key: String(record.id),
             name: record.data?.title || record.data?.name || `${program.title} ${record.id}`,
-            _formData: record.data, _approval: record._approval, created_at: record.created_at, updated_at: record.updated_at });
+            _formData: record.data, _approval: record._approval, _rowVersion: record.row_version,
+            created_at: record.created_at, updated_at: record.updated_at });
         }
       } catch {
         if (!cancelled) message.error('无法打开来源记录，请确认记录和查看权限');
@@ -950,7 +972,7 @@ function BusinessProgram({
     };
     void loadLinkedRecord();
     return () => { cancelled = true; };
-  }, [linkedRecordId, program.id, program.rows]);
+  }), [linkedRecordId, program.id, program.rows]);
   const [editingRow, setEditingRow] = React.useState<ProgramRow | null>(null);
   const [approvalBusy, setApprovalBusy] = React.useState(false);
   const [createOpen, setCreateOpen] = React.useState(false);
@@ -1024,17 +1046,23 @@ function BusinessProgram({
       const response = await getPlatformDynamicRecord(runtimeForm.id, Number(row.recordId || row.id));
       const record = response.data?.data;
       if (record) setSelectedRow({ ...row, ...record.data, _formData: record.data, _approval: record._approval,
-        id: record.id, recordId: record.id });
+        id: record.id, recordId: record.id, _rowVersion: record.row_version });
     } catch (error: any) { message.error(error?.response?.data?.detail || '记录详情加载失败'); }
   };
   const openEditRecord = async () => {
     if (!selectedRow || !runtimeForm || (approval && !approval.can_edit)) return;
     try {
-      const response = await getPlatformFormByCode(program.id, { schema: 'published', scope: 'edit' });
+      const [response, source] = await Promise.all([
+        getPlatformFormByCode(program.id, { schema: 'published', scope: 'edit' }),
+        getPlatformDynamicRecord(runtimeForm.id, Number(selectedRow.recordId || selectedRow.id)),
+      ]);
+      const record = source.data?.data;
+      if (!record || record._approval?.can_edit === false) throw new Error('记录不可编辑');
+      const editor = beginRecordEdit(record, response.data?.data?.fields);
       setRuntimeForm(response.data?.data);
-      setEditingRow(selectedRow);
+      setEditingRow({ ...selectedRow, _approval: record._approval, _editor: editor });
       createForm.resetFields();
-      const values = { ...getRowFormData(selectedRow), ...selectedRow };
+      const values = editor?.visible(record.data) ?? { ...record.data };
       for (const field of runtimeCreateLayoutFields) {
         if (['date', 'datetime'].includes(field.field_type) && values[field.field_name])
           values[field.field_name] = dayjs(String(values[field.field_name]));
@@ -1050,9 +1078,9 @@ function BusinessProgram({
       onOk: async () => {
         setApprovalBusy(true);
         try {
-          await submitPlatformDynamicRecord(runtimeForm.id, Number(selectedRow.recordId || selectedRow.id), approval.status);
+          await submitPlatformDynamicRecord(runtimeForm.id, Number(selectedRow.recordId || selectedRow.id), approval.status, selectedRow._rowVersion);
           message.success('已提交审批，可在流程与待办 → 我发起的追踪');
-          await openRecordDetail(selectedRow); onReload();
+          await openRecordDetail(selectedRow); onReload('after-write');
         } catch (error: any) { message.error(error?.response?.data?.detail || '提交失败，请检查必填字段'); throw error; }
         finally { setApprovalBusy(false); }
       },
@@ -1103,7 +1131,7 @@ function BusinessProgram({
     createForm.resetFields();
   };
 
-  React.useEffect(() => {
+  React.useEffect(() => deferEffect(() => {
     let cancelled = false;
     const loadRuntimeForm = async () => {
       setRuntimeFormLoading(true);
@@ -1142,7 +1170,7 @@ function BusinessProgram({
     return () => {
       cancelled = true;
     };
-  }, [program.id]);
+  }), [program.id]);
 
   const refreshRuntimeForm = async () => {
     setRuntimeFormLoading(true);
@@ -1196,7 +1224,8 @@ function BusinessProgram({
   const submitCreateModal = async () => {
     const values = usesDraftLifecycle ? createForm.getFieldsValue() : await createForm.validateFields();
     const payload = Object.fromEntries(
-      Object.entries(values).map(([key, value]) => [key, normalizeBusinessCreateValue(value)]),
+      Object.entries(values).map(([key, value]) => [key,
+        editingRow?._editor?.details.has(key) ? value : normalizeBusinessCreateValue(value)]),
     );
     if (!runtimeForm) {
       message.warning('当前页面还没有绑定后台表单设计，不能写入业务记录');
@@ -1204,13 +1233,15 @@ function BusinessProgram({
     }
     setCreateSubmitting(true);
     try {
+      const changes = editingRow?._editor?.update(payload);
       const response = editingRow
-        ? await updatePlatformDynamicRecord(runtimeForm.id, Number(editingRow.recordId || editingRow.id), payload)
+        ? await updatePlatformDynamicRecord(runtimeForm.id, Number(editingRow.recordId || editingRow.id),
+          changes?.data ?? payload, undefined, changes?.revision)
         : await createPlatformDynamicRecord(runtimeForm.id, payload);
       const record = response.data?.data;
       message.success(record?._approval ? '草稿已保存，请从记录详情提交审批' : '已保存');
       if (record) {
-        setSelectedRow({ ...record.data, _formData: record.data, _approval: record._approval,
+        setSelectedRow({ ...record.data, _formData: record.data, _approval: record._approval, _rowVersion: record.row_version,
           name: record.data?.title || record.data?.name || `${program.title} ${record.id}`,
           id: record.id, recordId: record.id, key: String(record.id) });
         const params = new URLSearchParams(searchParams);
@@ -1218,7 +1249,7 @@ function BusinessProgram({
         setSearchParams(params, { replace: true });
       }
       closeCreateModal();
-      onReload();
+      onReload('after-write');
     } catch (error: any) {
       console.error('create dynamic record failed', error);
       message.error(error?.response?.data?.detail || '新增失败，请检查表单字段和权限配置');
@@ -1245,7 +1276,7 @@ function BusinessProgram({
           <Space size={8} wrap>
             <Button disabled={runtimeForm?.runtime_permissions?.create === false} type="primary" aria-label={program.id === 'material-application' ? '登记料号申请' : '新增记录'} icon={<PlusOutlined />} loading={runtimeFormLoading} onClick={openCreateModal}>{runtimeForm?.runtime_submission_available ? '填写申请' : '新增'}</Button>
 
-            <Button aria-label="刷新记录" icon={<ReloadOutlined />} loading={loading} onClick={onReload}>刷新</Button>
+            <Button aria-label="刷新记录" icon={<ReloadOutlined />} loading={loading} onClick={() => onReload()}>刷新</Button>
 
             <Button icon={<SettingOutlined />} onClick={onSettings}>表单配置</Button>
           </Space>
@@ -1300,9 +1331,9 @@ function BusinessProgram({
         <Form form={createForm} layout="vertical" className="app-business-create-form">
           {usesDraftLifecycle && <Typography.Paragraph type="secondary">先保存草稿，可继续填写；完成后从记录详情提交审批。驳回后可修改并重新提交。</Typography.Paragraph>}
           <Row gutter={12}>
-            {runtimeCreateLayoutFields.map((field) => (
+            {runtimeCreateLayoutFields.filter(field => !editingRow?._editor?.withheld.has(field.field_name)).map((field) => (
               <Col key={field.field_name} xs={24} md={getCreateFieldColSpan(field)}>
-                {renderBusinessCreateField(field)}
+                {renderBusinessCreateField(field, editingRow?._editor)}
               </Col>
             ))}
           </Row>

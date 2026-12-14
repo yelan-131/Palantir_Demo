@@ -1,0 +1,177 @@
+.ontology-analysis,
+.ontology-controls,
+.ontology-action,
+.ontology-path-builder {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+}
+
+.ontology-analysis {
+  gap: 20px;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.ontology-analysis h3,
+.ontology-analysis h4,
+.ontology-analysis p,
+.ontology-analysis dl,
+.ontology-analysis ul {
+  margin: 0;
+}
+
+.ontology-analysis h3 {
+  font-size: 18px;
+  line-height: 1.4;
+  font-weight: 600;
+  text-wrap: balance;
+}
+
+.ontology-analysis h4 {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.ontology-analysis .ant-segmented,
+.ontology-action > .ant-btn,
+.ontology-run {
+  justify-self: start;
+}
+
+.ontology-trace-controls,
+.ontology-pair {
+  display: grid;
+  grid-template-columns: minmax(160px, 1fr) minmax(0, 2fr);
+  align-items: start;
+  gap: 12px;
+}
+
+.ontology-analysis .ant-select,
+.ontology-controls .ant-select,
+.ontology-controls .ant-picker,
+.ontology-analysis .ant-picker,
+.ontology-path-builder .ant-select {
+  min-width: 0;
+  width: 100%;
+}
+
+.ontology-analysis .ontology-subhead .ant-select { width: 130px; }
+
+.ontology-control-label {
+  display: block;
+  margin-bottom: 6px;
+  font-weight: 500;
+}
+
+.ontology-inline,
+.ontology-subhead {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  align-items: center;
+  min-width: 0;
+}
+
+.ontology-subhead {
+  justify-content: space-between;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--mf-border);
+}
+
+.ontology-summary {
+  display: grid;
+  gap: 8px;
+  padding: 16px;
+  border-radius: 6px;
+  background: var(--mf-panel-soft);
+}
+
+.ontology-summary dl > div {
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr);
+  padding: 4px 0;
+}
+
+.ontology-summary dd { margin: 0; }
+.ontology-summary dt,
+.ontology-caption {
+  font-size: var(--ui-text-caption-size);
+  line-height: 1.6;
+  color: var(--mf-muted);
+}
+
+.ontology-result-row,
+.ontology-check {
+  padding: 14px 0;
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ontology-check {
+  grid-template-columns: 62px minmax(0, 1fr);
+  align-items: start;
+}
+
+.ontology-check p { margin-top: 4px; }
+.ontology-check .ant-tag { justify-self: start; margin: 0; }
+.ontology-result-row + .ontology-result-row,
+.ontology-check + .ontology-check,
+.ontology-other > details {
+  border-top: 1px solid var(--mf-border);
+}
+
+.ontology-analysis summary {
+  width: fit-content;
+  max-width: 100%;
+  cursor: pointer;
+  padding: 6px 0;
+  font-weight: 500;
+}
+
+.ontology-analysis summary:hover { text-decoration: underline; text-underline-offset: 3px; }
+.ontology-analysis summary:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.ontology-other > details > summary { padding-block: 12px; }
+.ontology-evidence ol {
+  margin: 4px 0 12px;
+  padding: 12px 12px 12px 36px;
+  background: var(--mf-panel-soft);
+  border-radius: 6px;
+}
+
+.ontology-evidence li + li { margin-top: 10px; }
+.ontology-evidence li span { display: block; }
+.ontology-action ul { list-style: none; padding: 0; }
+.ontology-action li { padding-block: 6px; }
+.ontology-action:empty { display: none; }
+.ontology-action .ant-input-textarea-show-count { margin-bottom: 12px; }
+.ontology-path-builder ol { margin: 0; padding-inline-start: 24px; }
+.ontology-path-builder li { padding: 2px 0; }
+.ontology-path-builder li .ant-btn { margin-inline-start: 6px; }
+.ontology-analysis .ontology-filter .ant-select { flex: 1; }
+.ontology-analysis .ontology-filter .ant-input { width: 35%; }
+
+.ontology-mappings { display: grid; gap: 8px; }
+.ontology-mappings > div {
+  display: grid;
+  grid-template-columns: 168px minmax(0, 1fr);
+  gap: 6px;
+  align-items: center;
+}
+.ontology-pair.ontology-roles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.ontology-set-name { display: flex; gap: 8px; align-items: center; }
+.ontology-mappings > div + div { padding-top: 8px; border-top: 1px solid var(--mf-border); }
+.ontology-analysis a, .ontology-analysis a:hover { color: var(--mf-primary-strong); text-decoration: underline; text-underline-offset: 3px; }
+
+@media (max-width: 600px) {
+  .ontology-drawer .ant-drawer-body,
+  .ontology-drawer .ant-drawer-header { padding: 16px; }
+  .ontology-trace-controls,
+  .ontology-mappings > div,
+  .ontology-pair.ontology-roles,
+  .ontology-pair { grid-template-columns: minmax(0, 1fr); }
+  .ontology-analysis { gap: 16px; }
+  .ontology-analysis .ontology-filter .ant-select:nth-child(2) { flex: 0 0 88px; }
+}

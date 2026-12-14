@@ -40,6 +40,7 @@ test('component audience editor mounts on HTTP for new and existing permission g
   '@/components/Icon/ant': {PlusOutlined: () => null, DeleteOutlined: () => null},
   '@/components/PropertyInspector': {PropertyHelp: renderChildren},
   '@/services/api': {},
+  '@/utils/deferEffect': load('utils/deferEffect.ts', httpCrypto),
   '@/utils/uuid': load('utils/uuid.ts', httpCrypto),
   './ConfigurationTabs': {},
   './PermissionTemplates': {default: () => null},

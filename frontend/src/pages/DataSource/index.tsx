@@ -1,10 +1,18 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useCallback, useEffect, useRef } from 'react';
+import { useListMemory } from '@/hooks/useListMemory';
+import { useFormChanges } from '@/hooks/useDiscardChanges';
+import { canKeepPreviousResult } from '@/utils/refresh';
+import RefreshButton from '@/components/RefreshButton';
+import PageLoader from '@/components/PageLoader';
+import { useSourcePreview } from './useSourcePreview';
+import { useConnectionDialog } from './useConnectionDialog';
+import { useRequestEffect } from '@/hooks/useRequestEffect';
 import {
   Alert,
   Card,
   Dropdown,
   Empty,
-  Spin,
+  Skeleton,
   Table,
   Button,
   Modal,
@@ -24,7 +32,6 @@ import {
 } from 'antd';
 import {
   PlusOutlined,
-  ReloadOutlined,
   LinkOutlined,
   SyncOutlined,
   EyeOutlined,
@@ -41,15 +48,15 @@ import {
   getDataSource,
   deleteDataSource,
   testConnection,
-  previewData,
 } from '@/services/api';
 import { useNavigate } from 'react-router-dom';
 import { useAuthStore } from '@/stores/authStore';
-import ConnectionWizard, { type ConnectionWizardActions } from './ConnectionWizard';
+import ConnectionWizard, { type ConnectionEdit } from './ConnectionWizard';
 import MappedFormSyncDialog from './MappedFormSyncDialog';
 import { formatServerDateTime } from '@/utils/dateTime';
 
 const { Option } = Select;
+const PAGE_SIZE = 10;
 
 interface DataSource {
   id: number;
@@ -90,56 +97,80 @@ const DS_TYPES = [
 export default function DataSourcePage() {
   const navigate = useNavigate();
   const isAdmin = Boolean(useAuthStore(state => state.user?.is_admin));
-  const connectionWizard = useRef<ConnectionWizardActions>(null);
   const [dataSources, setDataSources] = useState<DataSource[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
-  const [modalVisible, setModalVisible] = useState(false);
-  const [previewVisible, setPreviewVisible] = useState(false);
-  const [syncSource, setSyncSource] = useState<DataSource>();
-  const [previewDataState, setPreviewDataState] = useState<{ columns: string[]; rows: Record<string, unknown>[] }>({
-    columns: [],
-    rows: [],
-  });
-  const [previewLoading, setPreviewLoading] = useState(false);
-  const [previewName, setPreviewName] = useState('');
+  const [currentPage, setPage] = useListMemory('connections-page', 1);
   const [testingIds, setTestingIds] = useState<Set<number>>(new Set());
-  const [form] = Form.useForm();
-  const sourceType=Form.useWatch('type',form);
-  const [editingSourceId,setEditingSourceId]=useState<number|null>(null);
+  const [editor, setEditor] = useState<{ wizard: boolean; source?: ConnectionEdit }>();
+  const [syncSource, setSyncSource] = useState<DataSource>();
+  const [highlight, setHighlight] = useState<number>();
+  const { preview, show, close, afterClose } = useSourcePreview();
+  const request = useRef(0);
+  const editRequest = useRef(0);
 
-  const fetchDataSources = useCallback(async () => {
+  const fetchDataSources = useCallback(async (updatedId?: number) => {
+    const revision = ++request.current;
     setLoading(true);
     try {
-      const res = await listDataSources();
+      const { data } = await listDataSources();
+      if (revision !== request.current) return false;
+      const rows = Array.isArray(data) ? data : data?.data ?? data?.items;
+      if (!Array.isArray(rows)) throw new Error('连接列表格式无效');
+      const items: DataSource[] = rows.map((item: any) => ({
+        ...item,
+        type: ['api', 'rest_api'].includes(item.source_type || item.type) ? 'api' : item.source_type || item.type,
+        host: item.connection_address || item.host || '—',
+      }));
+      setDataSources(items);
+      setPage(page => Math.min(page, Math.max(1, Math.ceil(items.length / PAGE_SIZE))));
+      setHighlight(updatedId);
       setLoadFailed(false);
-      setDataSources((Array.isArray(res.data)?res.data:res.data?.data??res.data?.items??[]).map((item:any)=>({...item,type:['api','rest_api'].includes(item.source_type||item.type)?'api':item.source_type||item.type,host:item.connection_address||item.host||'—'})));
-    } catch {
+      return true;
+    } catch (cause) {
+      if (revision !== request.current) return false;
+      if (!canKeepPreviousResult(cause)) setDataSources([]);
       setLoadFailed(true);
-      message.error('加载数据源列表失败');
+      return false;
     } finally {
-      setLoading(false);
+      if (revision === request.current) setLoading(false);
     }
-  }, []);
+  }, [setPage]);
 
-  useEffect(() => {
-    fetchDataSources();
+  useRequestEffect(() => {
+    void fetchDataSources();
+    return () => {
+      request.current++;
+      editRequest.current++;
+    };
   }, [fetchDataSources]);
 
-  const handleCreate = async (values: Record<string, unknown>) => {
+  useEffect(() => {
+    if (highlight == null) return;
+    const timeout = window.setTimeout(() => setHighlight(undefined), 900);
+    return () => window.clearTimeout(timeout);
+  }, [highlight]);
+
+  const openEditor = async (wizard: boolean, record?: DataSource) => {
+    const revision = ++editRequest.current;
+    if (!record) {
+      setEditor({ wizard });
+      return;
+    }
     try {
-      let headers={};
-      try{headers=JSON.parse(String(values.headers||'{}'));}catch{message.error('认证请求头必须为 JSON 对象');return;}
-      const config=values.type==='api'?{url:values.url,method:'GET',headers,allow_private_network:values.allow_private_network===true}:{host:values.host,port:values.port?Number(values.port):undefined,database:values.database,username:values.username,password:values.password};
-      const payload={name:values.name,source_type:values.type,connection_config:JSON.stringify(config)};
-      const response=editingSourceId?await updateDataSource(editingSourceId,payload):await createDataSource(payload);
-      if(response.data?.source==='fallback')throw new Error('未保存到数据库');
-      message.success(editingSourceId?'数据源已保存':'数据源创建成功');
-      setModalVisible(false);
-      form.resetFields();
-      fetchDataSources();
-    } catch(error:any) {
-      message.error(error?.response?.data?.detail||error?.message||'保存数据源失败');
+      const { data } = await getDataSource(record.id);
+      if (revision !== editRequest.current) return;
+      // Never let create-mode defaults stand in for a missing or unrelated detail.
+      if (data?.source === 'fallback' || data?.id !== record.id || typeof data?.connection_config !== 'string') throw new Error();
+      const config = JSON.parse(data.connection_config);
+      if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error();
+      const required = wizard
+        ? [config.host, config.database, config.username]
+        : [config.url || config.endpoint || config.base_url];
+      if (required.some(value => typeof value !== 'string' || !value.trim())) throw new Error();
+      setEditor({ wizard, source: { id: record.id, name: data.name || record.name, config, schedule: data.schedule } });
+    } catch {
+      if (revision === editRequest.current) message.error('数据源配置加载失败');
     }
   };
 
@@ -159,7 +190,7 @@ export default function DataSourcePage() {
       const res = await testConnection(id);
       const success = res.data?.success ?? res.data?.connected;
       if (success) {
-        void fetchDataSources();
+        void fetchDataSources(id);
         message.success('连接测试成功');
       } else {
         message.error(`连接失败: ${res.data?.error ?? '未知错误'}`);
@@ -172,27 +203,6 @@ export default function DataSourcePage() {
         next.delete(id);
         return next;
       });
-    }
-  };
-
-  const handlePreview = async (record: DataSource) => {
-    setPreviewVisible(true);
-    setPreviewName(record.name);
-    setPreviewLoading(true);
-    try {
-      const res = await previewData(record.id, 50);
-      const data = res.data;
-      if (Array.isArray(data) && data.length > 0) {
-        setPreviewDataState({ columns: Object.keys(data[0]), rows: data });
-      } else if (data?.columns && data?.rows) {
-        setPreviewDataState({ columns: data.columns, rows: data.rows });
-      } else {
-        setPreviewDataState({ columns: [], rows: [] });
-      }
-    } catch {
-      message.error('预览数据加载失败');
-    } finally {
-      setPreviewLoading(false);
     }
   };
 
@@ -257,10 +267,9 @@ export default function DataSourcePage() {
       width: 365,
       render: (_: unknown, record: DataSource) => (
         <Space size="small" wrap>
-          {isAdmin && record.type === 'postgresql' && (
-            <Button type="link" size="small" onClick={() => void connectionWizard.current?.edit(record)}>编辑</Button>
+          {isAdmin && ['postgresql', 'api'].includes(record.type) && (
+            <Button type="link" size="small" onClick={() => void openEditor(record.type === 'postgresql', record)}>编辑</Button>
           )}
-          {isAdmin && record.type==='api'&&<Button type="link" size="small" onClick={async()=>{try{const response=await getDataSource(record.id);const config=JSON.parse(response.data.connection_config||'{}');setEditingSourceId(record.id);form.setFieldsValue({name:record.name,type:'api',url:config.url||config.endpoint||config.base_url,headers:JSON.stringify(config.headers||{},null,2),allow_private_network:config.allow_private_network===true});setModalVisible(true);}catch{message.error('数据源配置加载失败');}}}>编辑</Button>}
           <Button
             type="link"
             size="small"
@@ -271,7 +280,7 @@ export default function DataSourcePage() {
             测试
           </Button>
           {isAdmin && record.type === 'postgresql' && (
-            <Button type="link" size="small" icon={<SyncOutlined />} onClick={() => setSyncSource(record)}>
+            <Button type="link" size="small" icon={<SyncOutlined />} onClick={() => { editRequest.current++; setSyncSource(record); }}>
               同步绑定
             </Button>
           )}
@@ -289,7 +298,7 @@ export default function DataSourcePage() {
             type="link"
             size="small"
             icon={<EyeOutlined />}
-            onClick={() => handlePreview(record)}
+            onClick={() => { editRequest.current++; void show(record); }}
           >
             预览
           </Button>
@@ -308,16 +317,12 @@ export default function DataSourcePage() {
     },
   ];
 
-  const openCreate = () => {
-    setEditingSourceId(null);
-    form.resetFields();
-    setModalVisible(true);
-  };
+  const openCreate = () => void openEditor(false);
 
   const createButton = isAdmin ? (
     <Dropdown.Button
       type="primary"
-      onClick={() => connectionWizard.current?.create()}
+      onClick={() => void openEditor(true)}
       menu={{ items: [{ key: 'other', label: '其他数据源' }], onClick: openCreate }}
     >
       新建 PostgreSQL 连接
@@ -326,18 +331,23 @@ export default function DataSourcePage() {
 
   return (
     <div className="data-source-page">
-      {isAdmin && <ConnectionWizard ref={connectionWizard} onSaved={fetchDataSources} />}
+      {editor && (editor.wizard && isAdmin
+        ? <ConnectionWizard source={editor.source} onSaved={fetchDataSources} onClose={() => setEditor(undefined)} />
+        : <SourceEditor source={editor.source} onSaved={fetchDataSources} onClose={() => setEditor(undefined)} />
+      )}
       {isAdmin && syncSource && (
         <MappedFormSyncDialog
           sourceId={syncSource.id}
           sourceName={syncSource.name}
           onClose={() => setSyncSource(undefined)}
-          onSynced={fetchDataSources}
+          onSynced={() => void fetchDataSources(syncSource.id)}
         />
       )}
-      {loadFailed && <Alert type="error" message="无法读取数据源" action={<Button size="small" onClick={fetchDataSources}>重试</Button>} />}
+      {loadFailed && <Alert type="error" showIcon
+        message={dataSources.length ? '刷新失败，已保留上次读取的数据' : '无法读取数据源'}
+        action={<Button size="small" loading={loading} onClick={() => void fetchDataSources()}>重试</Button>} />}
       {dataSources.length === 0 ? (
-        loading ? <div className="data-center-empty"><Spin /></div> : !loadFailed && <section className="data-center-empty">
+        loading && !loadFailed ? <PageLoader /> : !loadFailed && <section className="data-center-empty">
           <h3>还没有数据源</h3>
           <p>连接数据库或 API 后，可以查看来源数据并配置同步。</p>
           {createButton}
@@ -385,9 +395,7 @@ export default function DataSourcePage() {
         title="数据源列表"
         extra={
           <Space>
-            <Button icon={<ReloadOutlined />} onClick={fetchDataSources}>
-              刷新
-            </Button>
+            <RefreshButton busy={loading} onRefresh={() => fetchDataSources()} />
             {createButton}
           </Space>
         }
@@ -397,81 +405,30 @@ export default function DataSourcePage() {
           scroll={{ x: 1180 }}
           columns={columns}
           dataSource={dataSources}
-          loading={loading}
+          rowClassName={record => record.id === highlight ? 'mf-row-updated' : ''}
           locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={loadFailed ? '暂时无法读取数据源' : '还没有数据源'}>
             {!loadFailed && isAdmin && <Typography.Text type="secondary">点击右上方“新建数据源”，连接业务数据。</Typography.Text>}
           </Empty> }}
-          pagination={{ pageSize: 10, showTotal: (total) => `共 ${total} 条` }}
+          pagination={{ current: currentPage, onChange: page => setPage(page), pageSize: PAGE_SIZE, showTotal: (total) => `共 ${total} 条` }}
         />
       </Card>
       </>}
 
-      <Modal
-        title={editingSourceId?'编辑数据源':'新建数据源'}
-        open={modalVisible}
-        onCancel={() => {
-          setModalVisible(false);
-          form.resetFields();
-        }}
-        onOk={() => form.submit()}
-        width={560}
-      >
-        <Form form={form} layout="vertical" onFinish={handleCreate}>
-          <Form.Item name="name" label="名称" rules={[{ required: true, message: '请输入数据源名称' }]}>
-            <Input placeholder="例如：MES 生产数据库" />
-          </Form.Item>
-          <Form.Item name="type" label="类型" rules={[{ required: true, message: '请选择数据源类型' }]}>
-            <Select placeholder="选择类型">
-              {DS_TYPES.filter(t => !isAdmin || t.value !== 'postgresql').map((t) => (
-                <Option key={t.value} value={t.value}>
-                  {t.label}
-                </Option>
-              ))}
-            </Select>
-          </Form.Item>
-          {sourceType==='api'?<><Form.Item name="url" label="API URL" rules={[{required:true,message:'请输入只读 GET 接口 URL'}]}><Input placeholder="https://example.com/api/options"/></Form.Item><Form.Item name="headers" label="认证请求头（JSON）"><Input.TextArea rows={3} placeholder={'{"Authorization":"Bearer …"}'}/></Form.Item><Form.Item name="allow_private_network" label="允许已登记的内网接口" valuePropName="checked"><Switch/></Form.Item><Typography.Text type="secondary">只读 GET；默认阻止内网。即使允许内网，也禁止本机、云元数据地址与重定向。认证信息保存在数据源配置中。</Typography.Text></>:<>
-          <Row gutter={16}>
-            <Col span={16}>
-              <Form.Item name="host" label="主机地址" rules={[{ required: true, message: '请输入主机地址' }]}>
-                <Input placeholder="192.168.1.100" />
-              </Form.Item>
-            </Col>
-            <Col span={8}>
-              <Form.Item name="port" label="端口">
-                <Input placeholder="3306" type="number" />
-              </Form.Item>
-            </Col>
-          </Row>
-          <Form.Item name="database" label="数据库/路径">
-            <Input placeholder="数据库名称或资源路径" />
-          </Form.Item>
-          <Row gutter={16}>
-            <Col span={12}>
-              <Form.Item name="username" label="用户名">
-                <Input placeholder="用户名" />
-              </Form.Item>
-            </Col>
-            <Col span={12}>
-              <Form.Item name="password" label="密码">
-                <Input.Password placeholder="密码" />
-              </Form.Item>
-            </Col>
-          </Row>
-          </>}
-          <Form.Item name="description" label="描述">
-            <Input.TextArea rows={2} placeholder="数据源用途说明" />
-          </Form.Item>
-        </Form>
-      </Modal>
-
-      <Modal
-        title={`数据预览 - ${previewName}`}
-        open={previewVisible}
-        onCancel={() => setPreviewVisible(false)}
+      <Modal centered
+        title={`数据预览 - ${preview?.name ?? ''}`}
+        open={Boolean(preview?.open)}
+        onCancel={close}
+        afterClose={afterClose}
         footer={null}
         width={900}
       >
-        <Tabs
+        {preview?.status === 'loading' && <div role="status" aria-busy="true">
+          <span>正在读取预览数据…</span>
+          <Skeleton title={false} paragraph={{ rows: 5 }} />
+        </div>}
+        {preview?.status === 'failed' && <Alert showIcon type="error" message="预览数据加载失败"
+          action={<Button size="small" onClick={() => void show(preview)}>重试</Button>} />}
+        {preview?.status === 'ready' && <Tabs
           items={[
             {
               key: 'table',
@@ -480,15 +437,15 @@ export default function DataSourcePage() {
                 <Table
                   size="small"
                   scroll={{ x: 'max-content' }}
-                  loading={previewLoading}
-                  columns={previewDataState.columns.map((col) => ({
+                  columns={preview.columns.map((col) => ({
                     title: col,
                     dataIndex: col,
                     key: col,
                     ellipsis: true,
                     width: 150,
+                    render: (value: unknown) => value == null ? '—' : typeof value === 'object' ? JSON.stringify(value) : String(value),
                   }))}
-                  dataSource={previewDataState.rows.map((row, i) => ({ ...row, _key: i }))}
+                  dataSource={preview.rows.map((row, i) => ({ ...row, _key: i }))}
                   rowKey="_key"
                   pagination={{ pageSize: 10 }}
                 />
@@ -499,13 +456,122 @@ export default function DataSourcePage() {
               label: 'JSON 视图',
               children: (
                 <pre style={{ maxHeight: 500, overflow: 'auto', background: 'var(--mf-panel-soft)', padding: 12, borderRadius: 6 }}>
-                  {JSON.stringify(previewDataState.rows, null, 2)}
+                  {JSON.stringify(preview.rows, null, 2)}
                 </pre>
               ),
             },
           ]}
-        />
+        />}
       </Modal>
     </div>
   );
+}
+
+function SourceEditor({ source, onSaved, onClose }: {
+  source?: ConnectionEdit;
+  onSaved: (id: number) => void;
+  onClose: () => void;
+}) {
+  const [form] = Form.useForm();
+  const sourceType = Form.useWatch('type', form) ?? (source ? 'api' : undefined);
+  const isAdmin = Boolean(useAuthStore(state => state.user?.is_admin));
+  const [saving, setSaving] = useState(false);
+  const { capture, track, dirty } = useFormChanges();
+  const editingSourceId = source?.id;
+  const { modalProps, close, discardDialog, confirming } = useConnectionDialog(dirty, saving, onClose);
+  const [initial] = useState(() => {
+    const config = source?.config;
+    return source && config ? {
+      name: source.name, type: 'api', url: config.url || config.endpoint || config.base_url,
+      headers: JSON.stringify(config.headers || {}, null, 2), allow_private_network: config.allow_private_network === true,
+    } : { allow_private_network: false };
+  });
+  useEffect(() => capture(initial), [capture, initial]);
+
+  const handleCreate = async (values: Record<string, unknown>) => {
+    if (saving || confirming || !modalProps.open) return;
+    let headers = {};
+    try {
+      if (values.type === 'api') headers = JSON.parse(String(values.headers || '{}'));
+    } catch {
+      message.error('认证请求头必须为 JSON 对象');
+      return;
+    }
+    const config = values.type === 'api'
+      ? { url: values.url, method: 'GET', headers, allow_private_network: values.allow_private_network === true }
+      : { host: values.host, port: values.port ? Number(values.port) : undefined, database: values.database, username: values.username, password: values.password };
+    const payload = { name: values.name, source_type: values.type, connection_config: JSON.stringify(config) };
+    setSaving(true);
+    try {
+      const response = editingSourceId ? await updateDataSource(editingSourceId, payload) : await createDataSource(payload);
+      if (response.data?.source === 'fallback') throw new Error('未保存到数据库');
+      message.success(editingSourceId ? '数据源已保存' : '数据源创建成功');
+      close();
+      onSaved(response.data.id);
+    } catch (error: any) {
+      setSaving(false);
+      message.error(error?.response?.data?.detail || error?.message || '保存数据源失败');
+    }
+  };
+
+  return <>
+    <Modal
+      {...modalProps}
+      title={editingSourceId ? '编辑数据源' : '新建数据源'}
+      onOk={() => form.submit()}
+      confirmLoading={saving}
+      cancelButtonProps={{ disabled: saving }}
+      width={560}
+      afterOpenChange={visible => { if (visible) form.focusField('name'); }}
+    >
+      <Form form={form} layout="vertical" disabled={saving} initialValues={initial}
+        onValuesChange={() => track(form.getFieldsValue(true))} onFinish={handleCreate}>
+        <Form.Item name="name" label="名称" rules={[{ required: true, message: '请输入数据源名称' }]}>
+          <Input placeholder="例如：MES 生产数据库" />
+        </Form.Item>
+        <Form.Item name="type" label="类型" rules={[{ required: true, message: '请选择数据源类型' }]}>
+          <Select placeholder="选择类型">
+            {DS_TYPES.filter(t => !isAdmin || t.value !== 'postgresql').map((t) => (
+              <Option key={t.value} value={t.value}>
+                {t.label}
+              </Option>
+            ))}
+          </Select>
+        </Form.Item>
+        {sourceType==='api'?<><Form.Item name="url" label="API URL" rules={[{required:true,message:'请输入只读 GET 接口 URL'}]}><Input placeholder="https://example.com/api/options"/></Form.Item><Form.Item name="headers" label="认证请求头（JSON）"><Input.TextArea rows={3} placeholder={'{"Authorization":"Bearer …"}'}/></Form.Item><Form.Item name="allow_private_network" label="允许已登记的内网接口" valuePropName="checked"><Switch/></Form.Item><Typography.Text type="secondary">只读 GET；默认阻止内网。即使允许内网，也禁止本机、云元数据地址与重定向。认证信息保存在数据源配置中。</Typography.Text></>:<>
+        <Row gutter={16}>
+          <Col span={16}>
+            <Form.Item name="host" label="主机地址" rules={[{ required: true, message: '请输入主机地址' }]}>
+              <Input placeholder="192.168.1.100" />
+            </Form.Item>
+          </Col>
+          <Col span={8}>
+            <Form.Item name="port" label="端口">
+              <Input placeholder="3306" type="number" />
+            </Form.Item>
+          </Col>
+        </Row>
+        <Form.Item name="database" label="数据库/路径">
+          <Input placeholder="数据库名称或资源路径" />
+        </Form.Item>
+        <Row gutter={16}>
+          <Col span={12}>
+            <Form.Item name="username" label="用户名">
+              <Input placeholder="用户名" />
+            </Form.Item>
+          </Col>
+          <Col span={12}>
+            <Form.Item name="password" label="密码">
+              <Input.Password placeholder="密码" />
+            </Form.Item>
+          </Col>
+        </Row>
+        </>}
+        <Form.Item name="description" label="描述">
+          <Input.TextArea rows={2} placeholder="数据源用途说明" />
+        </Form.Item>
+      </Form>
+    </Modal>
+    {discardDialog}
+  </>;
 }

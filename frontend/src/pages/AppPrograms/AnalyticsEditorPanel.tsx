@@ -3,6 +3,7 @@ import {widgetInfoText} from './analyticsWidgetDescription';
 import OptionPicker from '@/components/OptionPicker';
 import {PropertyInspectorHeader, PropertyGroup, PropertyRow, PropertyAdvanced} from '@/components/PropertyInspector';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { deferEffect } from '@/utils/deferEffect';
 import { Alert, Button, Collapse, ConfigProvider, Empty, Input, InputNumber, Modal, Select, Space, Spin, Switch, Tabs, Tag, Typography } from 'antd';
 import { SettingOutlined, BarChartOutlined, CloseOutlined, CopyOutlined, DatabaseOutlined, DeleteOutlined, LineChartOutlined, NumberOutlined, PieChartOutlined, PlusOutlined, SafetyCertificateOutlined, TableOutlined, TrophyOutlined } from '@/components/Icon/ant';
 import { Link } from 'react-router-dom';
@@ -149,7 +150,7 @@ export default function AnalyticsEditorPanel({ panel, design, selectedWidgetId, 
   const fieldRequests = useRef(new Map<string, Promise<PlatformFormField[]>>());
   currentDesign.current = design;
 
-  useEffect(() => {
+  useEffect(() => deferEffect(() => {
     let cancelled = false;
     setFormsLoading(true);
     listPlatformForms().then(response => {
@@ -158,7 +159,7 @@ export default function AnalyticsEditorPanel({ panel, design, selectedWidgetId, 
       if (!cancelled) setFormsError('来源表单列表读取失败，请关闭配置后重试。');
     }).finally(() => { if (!cancelled) setFormsLoading(false); });
     return () => { cancelled = true; };
-  }, [programId]);
+  }), [programId]);
 
   const sourceCode = useCallback((source: string) => forms.find(form => form.code === source || String(form.id) === String(source))?.code || source, [forms]);
   const loadFields = useCallback((source: string) => {

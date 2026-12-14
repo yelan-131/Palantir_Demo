@@ -24,7 +24,7 @@ export interface CanvasScope {
   selectedControlId: string;
   containerTabs: Record<string, string>;
   draggedControlId: string;
-  dropHint: { controlId: string; position: DropPosition } | null;
+  dropHint: { controlId: string; position: DropPosition } | { controlId: string; position: 'inside'; slotId: string } | null;
   previewStates: Record<string, { visible: boolean; required: boolean; readonly: boolean; masked?: boolean; copyMode?: 'normal' | 'maskedCopy' | 'disabled'; copyText?: string }>;
   previewValues: Record<string, unknown>;
   previewForm: FormInstance;
@@ -37,6 +37,7 @@ export interface CanvasActions {
   duplicateControl: (control?: LayoutControl | null) => void;
   removeControl: (controlId?: string) => void;
   getCanvasControlDragProps: (control: LayoutControl) => React.HTMLAttributes<HTMLDivElement>;
+  setDropHint: React.Dispatch<React.SetStateAction<CanvasScope['dropHint']>>;
   handleContainerDrop: (event: React.DragEvent, parentId: string, slotId: string) => void;
   updateSelectedControl: (patch: Partial<LayoutControl>) => void;
   commitLayoutChange: (updater: (current: LayoutControl[]) => LayoutControl[]) => void;
@@ -81,6 +82,7 @@ function createCanvasRenderers(scope: CanvasScope, actions: CanvasActions) {
     duplicateControl,
     removeControl,
     getCanvasControlDragProps,
+    setDropHint,
     handleContainerDrop,
     updateSelectedControl,
     commitLayoutChange,
@@ -149,7 +151,8 @@ function createCanvasRenderers(scope: CanvasScope, actions: CanvasActions) {
           : <FieldControl preview masked={state?.masked} copyMode={state?.copyMode} copyText={state?.copyText} type={effectiveControlType} label={control.name} settings={control.typeSettings} options={parseStaticOptions(control.optionSource, field?.enumValues)} placeholder={placeholder} disabled={readonly} />}
       </Form.Item>;
     };
-    const dragClass = `${presentation.startNewRow ? 'is-start-new-row' : ''} ${!trial && draggedControlId === control.id ? 'canvas-control-dragging' : ''} ${!trial && dropHint?.controlId === control.id ? `canvas-drop-${dropHint.position}` : ''}`;
+    const target = !trial && dropHint?.controlId === control.id ? dropHint : null;
+    const dragClass = `${presentation.startNewRow ? 'is-start-new-row' : ''} ${!trial && draggedControlId === control.id ? 'canvas-control-dragging' : ''} ${target && target.position !== 'inside' ? `canvas-drop-${target.position}` : ''}`;
     const ruleClass = `${!trial && !control.rules.visible.enabled ? 'canvas-control-hidden-preview' : ''} ${(trial ? readonly : control.rules.readonly.enabled) ? 'canvas-control-readonly-preview' : ''}`;
     if (control.source === 'field' && field) {
       return (
@@ -207,7 +210,15 @@ function createCanvasRenderers(scope: CanvasScope, actions: CanvasActions) {
           {renderedSlots.map(slot => {
             const children = layoutControls.filter(child => child.parentId === control.id && child.slotId === slot.id);
             return <div className="designer-container-slot" key={slot.id} data-container-id={control.id} data-slot-id={slot.id}
-              onDragOver={event => { event.preventDefault(); event.stopPropagation(); if (trial) return; event.dataTransfer.dropEffect = 'move'; }}
+              data-drop-target={target?.position === 'inside' && target.slotId === slot.id || undefined}
+              onDragOver={event => {
+                event.preventDefault();
+                event.stopPropagation();
+                if (trial) return;
+                event.dataTransfer.dropEffect = 'move';
+                setDropHint(current => current?.position === 'inside' && current.controlId === control.id && current.slotId === slot.id
+                  ? current : { position: 'inside', controlId: control.id, slotId: slot.id });
+              }}
               onDrop={trial ? undefined : event => handleContainerDrop(event, control.id, slot.id)}>
               {control.controlType === 'two-columns' && <small className="designer-slot-title">{slot.label}</small>}
               <div className="create-form-grid">{children.map(child => renderCanvasControl(child, trial, readonly))}</div>

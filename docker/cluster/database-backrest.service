@@ -1,0 +1,9 @@
+[Unit]
+Description=Schedule PostgreSQL physical backup on the active Patroni primary
+After=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/mf-cluster
+ExecStart=/usr/bin/docker compose -f compose.yml -f compose.voter.yml exec -T -u postgres db python /opt/cluster/archive.py scheduled
+TimeoutStartSec=infinity

@@ -1,0 +1,68 @@
+.scheduler-page {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  container: scheduler / inline-size;
+}
+.scheduler-page .ant-table {
+  border: 1px solid var(--canon-border-soft);
+  border-radius: var(--canon-radius-panel);
+  overflow: hidden;
+}
+.scheduler-page .ant-table-cell { overflow-wrap: anywhere; }
+.scheduler-page .scheduler-last-run .ant-typography > span { display: none; }
+.scheduler-page .scheduler-status .ant-tag { margin: 0; }
+.scheduler-save-error { flex-basis: 100%; max-height: 24dvh; overflow: auto; text-align: left; overflow-wrap: anywhere; }
+.scheduler-advanced-toggle.ant-btn { padding-inline: 4px; }
+.scheduler-advanced-toggle .ui-icon { transition: transform var(--ui-motion-standard) var(--ui-motion-ease); }
+.scheduler-advanced-toggle[aria-expanded="true"] .ui-icon { transform: rotate(180deg); }
+#scheduler-advanced .ant-form-item { margin: 12px 0 0; }
+@media (prefers-reduced-motion: no-preference) {
+  #scheduler-advanced:not([hidden]) { animation: mf-reveal-options var(--ui-motion-standard) var(--ui-motion-ease); }
+}
+
+/* Keep the same buttons mounted when the sidebar changes the space available to the table. */
+@container scheduler (max-width: 955px) {
+  .tech-white-shell .app-content .scheduler-page .ant-table:not(.ant-table-fixed-header) table { display: block; min-width: 0; }
+  .scheduler-page :is(colgroup, .ant-table-thead) { display: none; }
+  .scheduler-page :is(.ant-table-tbody, .ant-table-placeholder, .ant-table-placeholder td) { display: block; }
+  .scheduler-page .ant-table-row {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas: "name name status" "type cron last" "actions actions actions";
+    align-items: center;
+    gap: 6px 12px;
+    padding: 12px 16px;
+  }
+  .scheduler-page .ant-table-row + .ant-table-row { border-top: 1px solid var(--canon-border-soft); }
+  .tech-white-shell .app-content .scheduler-page .ant-table-row > td.ant-table-cell {
+    min-width: 0;
+    padding: 0;
+    border: none;
+    background: transparent;
+  }
+  .scheduler-page .scheduler-name { grid-area: name; }
+  .scheduler-page .scheduler-type { grid-area: type; color: var(--canon-muted); }
+  .scheduler-page .scheduler-cron { grid-area: cron; }
+  .scheduler-page .scheduler-status { grid-area: status; justify-self: end; }
+  .scheduler-page .scheduler-last-run { grid-area: last; }
+  .scheduler-page .scheduler-last-run .ant-typography > span { display: inline; }
+  .scheduler-page .scheduler-actions { grid-area: actions; }
+  .scheduler-page .scheduler-actions .ant-btn { height: 32px; }
+}
+@container scheduler (min-width: 700px) and (max-width: 955px) {
+  .scheduler-page .ant-table-row {
+    grid-template-columns: auto auto minmax(0, 1fr) auto;
+    grid-template-areas: "name name status actions" "type cron last actions";
+  }
+  .scheduler-page .scheduler-status { justify-self: start; }
+}
+@container scheduler (max-width: 510px) {
+  .scheduler-page .ant-table-row {
+    grid-template-areas: "name name status" "type cron cron" "last last last" "actions actions actions";
+    padding: 12px;
+  }
+  .scheduler-page .scheduler-actions .ant-flex { justify-content: space-between; }
+  .scheduler-page .scheduler-actions .ant-btn { height: 40px; padding-inline: 6px; }
+  .scheduler-page .scheduler-actions .ant-btn-icon { display: none; }
+}

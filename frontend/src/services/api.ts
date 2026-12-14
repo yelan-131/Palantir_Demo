@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { reportApiFailure, streamHttpError } from './errorDiagnostics';
 import type { UserInfo } from '../stores/authStore';
+import type { RecordRevision } from '@/utils/recordEdit';
 
 const apiBaseURL = import.meta.env.VITE_API_BASE_URL || '/api/v1';
 
@@ -1413,7 +1414,8 @@ export const updatePlatformDynamicRecord = (
   recordId: number | string,
   data: Record<string, unknown>,
   expectedValues?: Record<string, unknown>,
-) => api.put(`/forms/${formId}/records/${recordId}`, { data, expected_values: expectedValues });
+  revision?: RecordRevision,
+) => api.put(`/forms/${formId}/records/${recordId}`, { data, expected_values: expectedValues, ...revision });
 export interface RecordApproval {
   status: 'draft' | 'pending' | 'approved' | 'rejected';
   can_edit: boolean;
@@ -1422,14 +1424,18 @@ export interface RecordApproval {
   history?: Array<Record<string, unknown>>;
 }
 export const approvalStatusLabels: Record<string, string> = { draft: '草稿', pending: '审批中', approved: '已通过', rejected: '已驳回' };
-export const submitPlatformDynamicRecord = (formId: number | string, recordId: number | string, expectedStatus: string) =>
-  api.post(`/forms/${formId}/records/${recordId}/submit`, { expected_status: expectedStatus }).then(response => {
+export const submitPlatformDynamicRecord = (formId: number | string, recordId: number | string, expectedStatus: string, expectedRowVersion?: number) =>
+  api.post(`/forms/${formId}/records/${recordId}/submit`, {
+    expected_status: expectedStatus,
+    ...(expectedRowVersion != null && { expected_row_version: expectedRowVersion }),
+  }).then(response => {
     window.dispatchEvent(new CustomEvent('approval-notifications-changed'));
     return response;
   });
 
-export const deletePlatformDynamicRecord = (formId: number | string, recordId: number | string) =>
-  api.delete(`/forms/${formId}/records/${recordId}`);
+export const deletePlatformDynamicRecord = (formId: number | string, recordId: number | string, expectedRowVersion?: number) =>
+  api.delete(`/forms/${formId}/records/${recordId}`, expectedRowVersion == null ? undefined
+    : { params: { expected_row_version: expectedRowVersion } });
 
 export const listPlatformMenuNodes = (applicationId: number | string) =>
   api.get(`/forms/applications/${applicationId}/menu-nodes`);

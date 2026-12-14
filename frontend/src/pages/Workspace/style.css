@@ -11,9 +11,9 @@
 .wh-continuation{display:grid;grid-template-columns:minmax(0,1.85fr) minmax(260px,1fr);gap:20px;align-items:start}
 .wh-icon{width:31px;height:32px;border-radius:6px;background:var(--mf-hover);color:var(--mf-muted);display:grid;place-items:center;flex:0 0 31px;font-size:16px}
 .wh-status{font-size:12px;padding:2px 6px;line-height:1.7;border-radius:4px;background:var(--mf-info-bg);color:var(--mf-info);white-space:nowrap}
-.wh-status.draft{background:var(--mf-neutral-bg);color:var(--mf-neutral)}
-.wh-status.returned,.wh-status.rejected{background:var(--mf-warning-bg);color:var(--mf-warning)}
-.wh-status.done{background:var(--mf-success-bg);color:var(--mf-success)}
+.wh-status[data-tone="neutral"]{background:var(--mf-neutral-bg);color:var(--mf-neutral)}
+.wh-status[data-tone="danger"]{background:var(--mf-danger-bg);color:var(--mf-danger)}
+.wh-status[data-tone="success"]{background:var(--mf-success-bg);color:var(--mf-success)}
 .wh-section-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}
 .wh-section-head h2{font-size:13px;font-weight:600;line-height:1.6;display:flex;align-items:center;gap:8px}
 .wh-section-head h2>small{font-size:12px;color:var(--wh-muted);font-weight:400;margin-left:4px}
@@ -124,8 +124,6 @@
 .wh-side-item strong{font-size:13px}.wh-side-item small,.wh-waiting>p{font-size:12px}
 .wh-processed{padding:14px 20px}.wh-processed>span{font-size:12px}
 .wh-count{background:var(--mf-hover);color:var(--mf-muted);border-color:var(--mf-border);font-variant-numeric:tabular-nums;font-size:12px}
-.wh-status{font-size:12px}.wh-status.draft{background:var(--mf-neutral-bg);color:var(--mf-neutral)}
-.wh-status.done{background:var(--mf-success-bg);color:var(--mf-success)}
 .wh-bottom-grid{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:20px;align-items:start}
 .wh-bottom-grid>.wh-panel{min-width:0;padding:22px;border-radius:10px}
 .wh-section-head h2{font-size:15px}.wh-section-head h2>.anticon{font-size:16px;color:var(--mf-muted)}
@@ -313,3 +311,23 @@ button.wh-entry-metric:focus-visible { outline: 2px solid var(--mf-primary); out
 .wh-intro { padding-block: 8px 0; }
 .wh-intro h1 { margin: 0; font-size: var(--ui-text-title-size); line-height: var(--ui-text-title-line); font-weight: 600; letter-spacing: var(--ui-text-title-tracking); }
 .wh-feature-footer { justify-content: flex-end; }
+.wh-waiting > .wh-waiting-count { color: var(--mf-info); font-variant-numeric: tabular-nums; }
+.wh-waiting .wh-dot { background: var(--mf-info); }
+.wh-recent-panel .wh-section-head, .wh-support .wh-section-head, .wh-feature-head { flex-wrap: wrap; }
+.wh-recent-panel .ant-segmented { max-width: 100%; }
+.wh-recent-panel .ant-segmented-group { flex-wrap: wrap; }
+.wh-recent-panel .ant-segmented-item-label { min-height: 28px; line-height: 28px; }
+.wh-recent-panel .wh-panel-footer .ant-btn, .wh-support .ant-btn-link { min-height: 32px; }
+.wh-recent-info small, .wh-side-item small { overflow-wrap: anywhere; }
+.workspace-home :is(.wh-side-item, .wh-processed, .wh-recent-item):focus-visible,
+.wh-activity-drawer .wh-recent-item:focus-visible {
+  outline: 2px solid var(--mf-focus);
+  outline-offset: -2px;
+}
+.wh-recent-panel .ant-segmented-item:has(:focus-visible), .workspace-home .wh-feature h2:focus-visible {
+  outline: 2px solid var(--mf-focus);
+  outline-offset: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  .wh-recent-panel :is(.ant-segmented-item, .ant-segmented-thumb) { transition-duration: 1ms; }
+}

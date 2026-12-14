@@ -111,7 +111,7 @@ flowchart TB
 - 表单复制（`form_admin.copy_form`）：目标表单固定为 `physical_table`。
 - AI 创建表单（`low_code_tools`）：固定为物理表，表名由服务端根据编码和当前租户生成，忽略 AI 载荷中的表名。
 
-仍在使用 JSON 存储的是历史表单和种子表单。`scripts/materialize_business_forms.py` 可以把 JSON 存储的正式表单迁移到物理表。
+仍在使用 JSON 存储的是历史表单和种子表单。[物理化脚本](../../../scripts/materialize_business_forms.py)可迁移未绑定物理表的动态表单，要求 `--tenant-id`，默认预览，追加 `--apply` 后才写入。参见[旧库与租户升级](../../design/database/tenant-upgrade.md)。
 
 ### 4.2 命名规则
 

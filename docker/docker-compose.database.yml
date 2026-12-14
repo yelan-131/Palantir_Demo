@@ -1,0 +1,119 @@
+# Optional overlay for docker-compose.release.yml. Each project uses its own volumes.
+x-utility: &utility
+  image: ${DB_UTILITY_IMAGE:?Set the tested Dockerfile.backup image}
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  backend:
+    environment:
+      DATABASE_SLOW_MS: ${DATABASE_SLOW_MS:-1000}
+      DATABASE_BACKUP_DIR: /backup-control
+      DATABASE_DISK_DIR: /disk-metrics
+      DATABASE_MONITOR_DIR: /monitor/private
+      DATABASE_EXPECTED_STANDBYS: ${DATABASE_EXPECTED_STANDBYS:-0}
+      DATABASE_REPLAY_LIMIT_MIB: ${DATABASE_REPLAY_LIMIT_MIB:-64}
+      DATABASE_WECOM_KEY: ${DATABASE_WECOM_KEY:-}
+      DATABASE_DINGTALK_TOKEN: ${DATABASE_DINGTALK_TOKEN:-}
+      DATABASE_DINGTALK_SECRET: ${DATABASE_DINGTALK_SECRET:-}
+    volumes:
+      - backup_control:/backup-control
+      - disk_metrics:/disk-metrics:ro
+      - database_monitor:/monitor
+    depends_on:
+      database-init:
+        condition: service_completed_successfully
+
+  database-init:
+    <<: *utility
+    network_mode: none
+    user: "0:0"
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, FSETID]
+    command: ["init"]
+    volumes:
+      - backup_control:/exchange
+      - backup_vault:/vault
+      - disk_metrics:/metrics
+
+  database-disk:
+    <<: *utility
+    network_mode: none
+    user: "65534:65534"
+    restart: unless-stopped
+    entrypoint: ["python3", "-m", "scripts.database_disk"]
+    depends_on:
+      database-init:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    volumes:
+      - disk_metrics:/metrics
+      - type: volume
+        source: postgres_data
+        target: /pgdata
+        read_only: true
+        volume:
+          nocopy: true
+
+  database-backup:
+    <<: *utility
+    user: "65534:65534"
+    restart: unless-stopped
+    depends_on:
+      database-init:
+        condition: service_completed_successfully
+    networks: [default, recovery]
+    environment:
+      PGHOST: postgres
+      PGPORT: "5432"
+      PGDATABASE: ${POSTGRES_DB:-manufoundry}
+      PGUSER: ${BACKUP_DB_USER:?Set the read-only dump role}
+      PGPASSWORD: ${BACKUP_DB_PASSWORD:?Set the backup credential}
+      BACKUP_KEY_FILE: /run/secrets/backup_key
+      BACKUP_S3_ENDPOINT: ${BACKUP_S3_ENDPOINT:-}
+      BACKUP_S3_BUCKET: ${BACKUP_S3_BUCKET:-}
+      BACKUP_S3_ACCESS_KEY: ${BACKUP_S3_ACCESS_KEY:-}
+      BACKUP_S3_SECRET_KEY: ${BACKUP_S3_SECRET_KEY:-}
+      BACKUP_S3_REGION: ${BACKUP_S3_REGION:-us-east-1}
+      BACKUP_S3_PREFIX: ${BACKUP_S3_PREFIX:-database}
+      RESTORE_HOST: database-recovery
+      RESTORE_PORT: "5432"
+      RESTORE_USER: recovery_admin
+      RESTORE_PASSWORD: ${RECOVERY_PASSWORD:?Set a separate recovery credential}
+    secrets: [backup_key]
+    volumes:
+      - backup_control:/exchange
+      - backup_vault:/vault
+
+  database-recovery:
+    image: postgres:16-alpine
+    networks: [recovery]
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: recovery_admin
+      POSTGRES_DB: postgres
+      POSTGRES_PASSWORD: ${RECOVERY_PASSWORD:?Set a separate recovery credential}
+    command: ["postgres", "-c", "manufoundry.recovery_target=on", "-c", "log_statement=none", "-c", "log_min_error_statement=panic"]
+    volumes:
+      - recovery_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U recovery_admin -d postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 8
+
+networks:
+  recovery:
+    internal: true
+
+volumes:
+  disk_metrics:
+  database_monitor:
+  backup_control:
+  backup_vault:
+  recovery_data:
+
+secrets:
+  backup_key:
+    file: ${BACKUP_KEY_PATH:?Set the private path to a 32-byte binary key readable by UID 65534}

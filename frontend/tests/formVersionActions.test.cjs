@@ -32,7 +32,8 @@ function harness({analysis = false, sourceFormOnly = false, workflowMeta = {draf
     saveWorkflowDefinition: async (status, received, id) => { calls.push(['workflow', status, received, id]); return { id: 9 }; },
     updateFormWorkflowMeta: async (_form, nextMeta) => { workflowMeta = nextMeta; calls.push(['workflow-meta']); return savedWorkflow; },
     updateFormAnalyticsDesign: async received => { calls.push(['analytics', received]); return savedView; },
-    setHasUnsavedChanges: value => { calls.push(['unsaved', value]); },
+    setLayout: update => { ctx.layout = update(ctx.layout ?? {}); },
+    setOtherChanges: value => { calls.push(['unsaved', value]); },
     setPersistingFlow: value => { ctx.isPersistingFlow = value; },
     publishPlatformForm: async (id, workflowId, options) => { calls.push(['publish', id, workflowId, {...options}]); return { data: { data: { version: 2 } } }; },
     getPlatformForm: async () => ({ data: { data: { ...savedWorkflow, status: 'published' } } }),
@@ -55,6 +56,7 @@ test('publish saves the full draft and submits its workflow directly', async () 
   assert.equal(workflow[3], undefined, 'editing a published workflow must create a separate draft');
   assert.equal(ctx.isPersistingFlow, false);
   assert.equal(ctx.lastSavedForm.current.config.workflow, true);
+  assert.equal(ctx.layout.saved, ctx.layoutControls);
 });
 test('analytics save uses the updated form so saving charts cannot overwrite saved form layout', async () => {
   const { ctx, calls, savedView } = harness({analysis: true});

@@ -27,10 +27,6 @@
   min-height: 360px;
 }
 
-.dynamic-business-modal .ant-modal-body {
-  background: var(--mf-panel-soft);
-}
-
 .dynamic-business-create-form .ant-form-item {
   margin-bottom: 14px;
 }

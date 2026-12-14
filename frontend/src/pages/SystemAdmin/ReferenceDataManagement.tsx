@@ -1,5 +1,12 @@
 import SettingsTabs from '@/components/SettingsTabs';
-import { useEffect, useMemo, useState } from 'react';
+import RefreshButton from '@/components/RefreshButton';
+import ShortFormDrawer from '@/components/ShortFormDrawer';
+import { StateBlock } from '@/components/StateBlock';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useFormChanges } from '@/hooks/useDiscardChanges';
+import { useListMemory } from '@/hooks/useListMemory';
+import { useRequestEffect } from '@/hooks/useRequestEffect';
+import { canKeepPreviousResult } from '@/utils/refresh';
 import {
   ApartmentOutlined,
   DatabaseOutlined,
@@ -7,7 +14,7 @@ import {
   ProfileOutlined,
   TagsOutlined,
 } from '@/components/Icon/ant';
-import { Button, Card, Col, Empty, Form, Input, Modal, Row, Segmented, Space, Table, Tag, Typography, message } from 'antd';
+import { Alert, Button, Card, Col, Empty, Form, Grid, Input, Row, Segmented, Select, Space, Table, Tag, Typography, message } from 'antd';
 import { getReferenceData, saveReferenceData } from '@/services/api';
 
 type DictionaryItem = {
@@ -29,14 +36,7 @@ type MasterDataType = {
   records: Array<Record<string, string>>;
 };
 
-const emptyReferenceData = { dictionaries: [] as DictionaryItem[], masterData: [] as MasterDataType[] };
-
-function normalizeReferencePayload(payload: any) {
-  return {
-    dictionaries: Array.isArray(payload?.dictionaries) ? payload.dictionaries as DictionaryItem[] : [],
-    masterData: Array.isArray(payload?.masterData) ? payload.masterData as MasterDataType[] : [],
-  };
-}
+type ReferenceData = { dictionaries: DictionaryItem[]; masterData: MasterDataType[] };
 
 function splitOptions(value: unknown) {
   return String(value || '')
@@ -47,16 +47,25 @@ function splitOptions(value: unknown) {
 }
 
 export default function ReferenceDataManagement() {
-  const [mode, setMode] = useState<'dictionary' | 'master'>('dictionary');
-  const [dictionaries, setDictionaries] = useState<DictionaryItem[]>([]);
-  const [masterData, setMasterData] = useState<MasterDataType[]>([]);
-  const [selectedMasterId, setSelectedMasterId] = useState<string>();
-  const [loading, setLoading] = useState(false);
+  const screens = Grid.useBreakpoint();
+  const [mode, setMode] = useListMemory<'dictionary' | 'master'>('reference-mode', 'dictionary');
+  const [data, setData] = useState<ReferenceData>();
+  const { dictionaries = [], masterData = [] } = data ?? {};
+  const [selectedMasterId, setSelectedMasterId] = useListMemory<string | undefined>('reference-master', undefined);
+  const [masterTab, setMasterTab] = useListMemory('reference-tab', 'fields');
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
+  const request = useRef(0);
   const [saving, setSaving] = useState(false);
-  const [dictionaryOpen, setDictionaryOpen] = useState(false);
-  const [masterOpen, setMasterOpen] = useState(false);
-  const [dictionaryForm] = Form.useForm();
-  const [masterForm] = Form.useForm();
+  const [open, setOpen] = useState(false);
+  const [form] = Form.useForm();
+  const changes = useFormChanges();
+  const [updatedId, setUpdatedId] = useState<string>();
+  const canCreate = !!data && !loading && !loadError && !saving;
+  const openForm = () => {
+    changes.capture({});
+    setOpen(true);
+  };
 
   const selectedMaster = masterData.find((item) => item.id === selectedMasterId) || masterData[0];
   const recordColumns = useMemo(() => selectedMaster?.fields.map((field) => ({
@@ -66,84 +75,79 @@ export default function ReferenceDataManagement() {
   })) || [], [selectedMaster]);
 
   const loadReferenceData = async () => {
+    const id = ++request.current;
     setLoading(true);
+    setLoadError(false);
     try {
       const response = await getReferenceData();
-      const next = normalizeReferencePayload(response.data?.data ?? emptyReferenceData);
-      setDictionaries(next.dictionaries);
-      setMasterData(next.masterData);
+      if (id !== request.current) return false;
+      const next: ReferenceData = response.data?.data;
+      // Saving replaces the full collection. Never create from a partial or failed read.
+      if (response.data?.source === 'unavailable' || !Array.isArray(next?.dictionaries) || !Array.isArray(next?.masterData)) {
+        throw new Error('参考数据不完整');
+      }
+      setData(next);
       setSelectedMasterId((prev) => (
         next.masterData.some((item) => item.id === prev)
           ? prev
           : next.masterData[0]?.id
       ));
-    } catch (error: any) {
-      setDictionaries([]);
-      setMasterData([]);
-      setSelectedMasterId(undefined);
-      message.warning(error?.response?.data?.detail ?? '参考数据接口暂不可用');
+      return true;
+    } catch (error) {
+      if (id !== request.current) return false;
+      if (!canKeepPreviousResult(error)) setData(undefined);
+      setLoadError(true);
+      return false;
     } finally {
-      setLoading(false);
+      if (id === request.current) setLoading(false);
     }
   };
 
-  useEffect(() => {
+  useRequestEffect(() => {
     void loadReferenceData();
+    return () => { request.current++; };
   }, []);
 
-  const persistReferenceData = async (next: { dictionaries: DictionaryItem[]; masterData: MasterDataType[] }) => {
+  useEffect(() => {
+    if (!updatedId) return;
+    const timer = window.setTimeout(() => setUpdatedId(undefined), 900);
+    return () => window.clearTimeout(timer);
+  }, [updatedId]);
+
+  const addEntry = async (values: Record<string, string>) => {
+    if (!canCreate || !open) return;
+    const id = String(Date.now());
+    const owner = values.owner || '系统管理';
+    const next: ReferenceData = mode === 'dictionary' ? {
+      dictionaries: [...dictionaries, {
+        id, dictCode: values.dictCode, dictName: values.dictName,
+        scope: values.scope || '通用', owner, options: splitOptions(values.options),
+      }],
+      masterData,
+    } : {
+      dictionaries,
+      masterData: [...masterData, {
+        id, name: values.name, code: values.code, owner,
+        description: values.description || '', fields: [], records: [],
+      }],
+    };
     setSaving(true);
     try {
-      await saveReferenceData(next);
-      setDictionaries(next.dictionaries);
-      setMasterData(next.masterData);
-      setSelectedMasterId((prev) => (
-        next.masterData.some((item) => item.id === prev)
-          ? prev
-          : next.masterData[0]?.id
-      ));
+      const response = await saveReferenceData(next);
+      if (response.data?.source === 'unavailable') throw new Error('保存失败');
+      setData(next);
+      if (mode === 'master') {
+        setSelectedMasterId(id);
+        setMasterTab('fields');
+      } else setUpdatedId(id);
+      setOpen(false);
       message.success('参考数据已保存到数据库');
     } catch (error: any) {
-      message.error(error?.response?.data?.detail ?? '保存失败');
-      throw error;
+      const detail = error?.response?.data?.detail;
+      message.error(typeof detail === 'string' ? detail : '保存失败，请检查填写内容后重试。');
     } finally {
       setSaving(false);
     }
-  };
-
-  const addDictionary = async () => {
-    const values = await dictionaryForm.validateFields();
-    const nextDictionaries = [
-      ...dictionaries,
-      {
-        id: String(Date.now()),
-        dictCode: values.dictCode,
-        dictName: values.dictName,
-        scope: values.scope || '通用',
-        owner: values.owner || '系统管理',
-        options: splitOptions(values.options),
-      },
-    ];
-    await persistReferenceData({ dictionaries: nextDictionaries, masterData });
-    dictionaryForm.resetFields();
-    setDictionaryOpen(false);
-  };
-
-  const addMaster = async () => {
-    const values = await masterForm.validateFields();
-    const nextMaster: MasterDataType = {
-      id: String(Date.now()),
-      name: values.name,
-      code: values.code,
-      owner: values.owner || '系统管理',
-      description: values.description || '',
-      fields: [],
-      records: [],
-    };
-    await persistReferenceData({ dictionaries, masterData: [...masterData, nextMaster] });
-    setSelectedMasterId(nextMaster.id);
-    masterForm.resetFields();
-    setMasterOpen(false);
   };
 
   const dictionaryColumns = [
@@ -170,37 +174,56 @@ export default function ReferenceDataManagement() {
   ];
 
   return (
-    <div style={{ display: 'grid', gap: 16 }}>
-      <Card loading={loading}>
-        <Segmented
-          value={mode}
-          onChange={(value) => setMode(value as 'dictionary' | 'master')}
-          options={[
-            { label: '数据字典', value: 'dictionary', icon: <TagsOutlined /> },
-            { label: '基础档案', value: 'master', icon: <ProfileOutlined /> },
-          ]}
-        />
+    <div style={{ display: 'grid', gap: 16, gridTemplateColumns: 'minmax(0, 1fr)' }}>
+      <Card>
+        <Row align="middle" justify="space-between" gutter={[8, 8]}>
+          <Col>
+            <Segmented
+              value={mode}
+              disabled={open}
+              onChange={(value) => setMode(value as 'dictionary' | 'master')}
+              options={[
+                { label: '数据字典', value: 'dictionary', icon: <TagsOutlined /> },
+                { label: '基础档案', value: 'master', icon: <ProfileOutlined /> },
+              ]}
+            />
+          </Col>
+          <Col><RefreshButton iconOnly busy={loading} disabled={open || saving} onRefresh={loadReferenceData} /></Col>
+        </Row>
       </Card>
 
-      {mode === 'dictionary' ? (
+      {loadError && data && <Alert type="warning" showIcon message="刷新失败，仍显示上次读取的数据。请刷新成功后再新建。"
+        action={<Button size="small" onClick={() => void loadReferenceData()}>重试</Button>} />}
+      {!data ? (
+        <Card loading={loading}>
+          {loadError && <StateBlock kind="error" title="参考数据加载失败"
+            action={<Button onClick={() => void loadReferenceData()}>重试</Button>} />}
+        </Card>
+      ) : mode === 'dictionary' ? (
         <Card
           title={<Space><TagsOutlined />数据字典</Space>}
-          extra={<Button type="primary" icon={<PlusOutlined />} loading={saving} onClick={() => setDictionaryOpen(true)}>新建字典</Button>}
+          extra={<Button type="primary" icon={<PlusOutlined />} disabled={!canCreate} onClick={openForm}>新建字典</Button>}
         >
-          <Table
+          <Table<DictionaryItem>
             rowKey="id"
+            rowClassName={record => record.id === updatedId ? 'mf-row-updated' : ''}
+            scroll={{ x: 800 }}
             columns={dictionaryColumns}
             dataSource={dictionaries}
-            loading={loading}
             pagination={false}
             locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="数据库中暂无数据字典" /> }}
           />
         </Card>
       ) : (
-        <Row gutter={16}>
-          <Col span={7}>
-            <Card title={<Space><DatabaseOutlined />档案类型</Space>} extra={<Button size="small" icon={<PlusOutlined />} loading={saving} onClick={() => setMasterOpen(true)}>新建</Button>}>
-              {masterData.length ? (
+        <Row gutter={[16, 16]}>
+          <Col xs={24} lg={7}>
+            <Card title={<Space><DatabaseOutlined />档案类型</Space>} extra={<Button type="primary" icon={<PlusOutlined />} disabled={!canCreate} onClick={openForm}>新建</Button>}>
+              {!masterData.length ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="数据库中暂无基础档案" />
+              : screens.lg === false ? (
+                <Select aria-label="选择档案类型" showSearch optionFilterProp="label" style={{ width: '100%' }}
+                  value={selectedMasterId} onChange={setSelectedMasterId}
+                  options={masterData.map(item => ({ label: item.name, value: item.id }))} />
+              ) : (
                 <Space direction="vertical" style={{ width: '100%' }}>
                   {masterData.map((item) => (
                     <Button
@@ -215,10 +238,10 @@ export default function ReferenceDataManagement() {
                     </Button>
                   ))}
                 </Space>
-              ) : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="数据库中暂无基础档案" />}
+              )}
             </Card>
           </Col>
-          <Col span={17}>
+          <Col xs={24} lg={17}>
             <Card
               title={selectedMaster?.name || '基础档案'}
               extra={selectedMaster?.code ? <Tag color="blue">{selectedMaster.code}</Tag> : null}
@@ -227,16 +250,18 @@ export default function ReferenceDataManagement() {
                 <>
                   <Typography.Paragraph type="secondary">{selectedMaster.description}</Typography.Paragraph>
                   <SettingsTabs
+                    activeKey={masterTab}
+                    onChange={setMasterTab}
                     items={[
                       {
                         key: 'fields',
                         label: '字段定义',
-                        children: <Table rowKey="name" columns={fieldColumns} dataSource={selectedMaster.fields || []} pagination={false} />,
+                        children: <Table rowKey="name" scroll={{ x: 560 }} columns={fieldColumns} dataSource={selectedMaster.fields || []} pagination={false} />,
                       },
                       {
                         key: 'records',
                         label: '档案数据',
-                        children: <Table rowKey={(row) => Object.values(row).join('-')} columns={recordColumns} dataSource={selectedMaster.records || []} pagination={false} />,
+                        children: <Table rowKey={(row) => Object.values(row).join('-')} scroll={{ x: 'max-content' }} columns={recordColumns} dataSource={selectedMaster.records || []} pagination={false} />,
                       },
                       {
                         key: 'usage',
@@ -258,42 +283,42 @@ export default function ReferenceDataManagement() {
         </Row>
       )}
 
-      <Modal title="新建数据字典" open={dictionaryOpen} onCancel={() => setDictionaryOpen(false)} onOk={addDictionary} okText="保存" confirmLoading={saving}>
-        <Form layout="vertical" form={dictionaryForm}>
-          <Form.Item label="字典名称" name="dictName" rules={[{ required: true, message: '请输入字典名称' }]}>
-            <Input placeholder="例如：告警等级" />
-          </Form.Item>
-          <Form.Item label="字典编码" name="dictCode" rules={[{ required: true, message: '请输入字典编码' }]}>
-            <Input placeholder="例如：alert_level" />
-          </Form.Item>
-          <Form.Item label="适用范围" name="scope">
-            <Input placeholder="例如：告警中心 / 通用" />
-          </Form.Item>
-          <Form.Item label="维护方" name="owner">
-            <Input placeholder="例如：系统管理" />
-          </Form.Item>
-          <Form.Item label="选项值" name="options" rules={[{ required: true, message: '请输入选项' }]}>
-            <Input.TextArea rows={3} placeholder="用顿号、逗号或换行分隔，例如：严重、一般、提醒" />
-          </Form.Item>
+      <ShortFormDrawer title={mode === 'dictionary' ? '新建数据字典' : '新建基础档案类型'}
+        open={open} dirty={changes.dirty} busy={saving} onClose={() => setOpen(false)} onSubmit={() => form.submit()}>
+        <Form layout="vertical" form={form} disabled={saving} onFinish={addEntry} clearOnDestroy
+          scrollToFirstError={{ focus: true }} onValuesChange={(_, values) => changes.track(values)}>
+          {mode === 'dictionary' ? <>
+            <Form.Item label="字典名称" name="dictName" rules={[{ required: true, message: '请输入字典名称' }]}>
+              <Input placeholder="例如：告警等级" />
+            </Form.Item>
+            <Form.Item label="字典编码" name="dictCode" rules={[{ required: true, message: '请输入字典编码' }]}>
+              <Input placeholder="例如：alert_level" />
+            </Form.Item>
+            <Form.Item label="适用范围" name="scope">
+              <Input placeholder="例如：告警中心 / 通用" />
+            </Form.Item>
+            <Form.Item label="维护方" name="owner">
+              <Input placeholder="例如：系统管理" />
+            </Form.Item>
+            <Form.Item label="选项值" name="options" rules={[{ required: true, message: '请输入选项' }]}>
+              <Input.TextArea rows={3} placeholder="用顿号、逗号或换行分隔，例如：严重、一般、提醒" />
+            </Form.Item>
+          </> : <>
+            <Form.Item label="档案名称" name="name" rules={[{ required: true, message: '请输入档案名称' }]}>
+              <Input placeholder="例如：设备档案" />
+            </Form.Item>
+            <Form.Item label="档案编码" name="code" rules={[{ required: true, message: '请输入档案编码' }]}>
+              <Input placeholder="例如：equipment_master" />
+            </Form.Item>
+            <Form.Item label="维护方" name="owner">
+              <Input placeholder="例如：设备管理" />
+            </Form.Item>
+            <Form.Item label="说明" name="description">
+              <Input.TextArea rows={3} placeholder="说明这个档案给哪些表单复用" />
+            </Form.Item>
+          </>}
         </Form>
-      </Modal>
-
-      <Modal title="新建基础档案类型" open={masterOpen} onCancel={() => setMasterOpen(false)} onOk={addMaster} okText="保存" confirmLoading={saving}>
-        <Form layout="vertical" form={masterForm}>
-          <Form.Item label="档案名称" name="name" rules={[{ required: true, message: '请输入档案名称' }]}>
-            <Input placeholder="例如：设备档案" />
-          </Form.Item>
-          <Form.Item label="档案编码" name="code" rules={[{ required: true, message: '请输入档案编码' }]}>
-            <Input placeholder="例如：equipment_master" />
-          </Form.Item>
-          <Form.Item label="维护方" name="owner">
-            <Input placeholder="例如：设备管理" />
-          </Form.Item>
-          <Form.Item label="说明" name="description">
-            <Input.TextArea rows={3} placeholder="说明这个档案给哪些表单复用" />
-          </Form.Item>
-        </Form>
-      </Modal>
+      </ShortFormDrawer>
     </div>
   );
 }

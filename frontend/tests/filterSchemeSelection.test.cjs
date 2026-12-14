@@ -101,16 +101,19 @@ test('the inspector and canvas use one active scheme and stop applying the previ
   };
 
   let { tabBar, form, list } = render();
+  assert.equal(list.props.listQueryPending, true);
   assert.equal(tabBar.props.activeKey, 'default');
   assert.deepEqual(plain(form.props.filterFields), ['code', 'name', 'category', 'status']);
   form.props.onFilterChange({ search: 'own', filters: firstFilters, ready: true });
   ({ list } = render());
+  assert.equal(list.props.listQueryPending, false);
   assert.equal(list.props.externalSearch, 'shared own');
   assert.deepEqual(plain(list.props.externalFilters), [...globalFilters, ...firstFilters]);
 
   select('second');
   ({ tabBar, form, list } = render());
   assert.equal(tabBar.props.activeKey, 'second');
+  assert.equal(list.props.listQueryPending, true);
   assert.deepEqual(plain(form.props.filterFields), ['price', 'weight']);
   assert.deepEqual(plain(form.props.fieldControls), { price: 'radio' });
   assert.deepEqual(plain(form.props.filterLayout), { rows: 1, columns: 2 });
@@ -125,11 +128,13 @@ test('the inspector and canvas use one active scheme and stop applying the previ
   ({ form } = render());
   form.props.onFilterChange({ search: '', filters: secondFilters, ready: true });
   ({ tabBar, list } = render());
+  assert.equal(list.props.listQueryPending, false);
   assert.deepEqual(plain(list.props.externalFilters), [...globalFilters, ...secondFilters]);
   tabBar.props.onChange('default');
   assert.equal(selected, 'default');
   ({ tabBar, form, list } = render());
   assert.equal(tabBar.props.activeKey, 'default');
+  assert.equal(list.props.listQueryPending, true);
   assert.equal(form.props.filterSettings.showKeyword, true);
   assert.deepEqual(plain(list.props.externalFilters), globalFilters);
 });
@@ -143,6 +148,7 @@ test('a standalone filter widget still supports switching schemes without an ins
   const [selected, form] = render().props.children;
   assert.equal(selected.props.activeKey, 'second');
   assert.deepEqual(plain(form.props.filterFields), ['price', 'weight']);
+  assert.deepEqual(contributions, [null], 'switching schemes must not run an unfiltered query');
   form.props.onFilterChange({ search: '', filters: [], ready: true });
   assert.equal(contributions.at(-1).schemeId, 'second');
 });
@@ -156,7 +162,7 @@ test('a standalone filter shares the scheme selected in its inspector', () => {
   assert.deepEqual(plain(form.props.filterLayout), {rows:1,columns:2});
   tabBar.props.onChange('default');
   assert.equal(selected, 'default');
-  assert.deepEqual(contributions, [{schemeId:'default',search:'',filters:[],ready:true}]);
+  assert.deepEqual(contributions, [null]);
 });
 
 test('inline filters receive inherited layout defaults and keep explicit automatic rows', () => {
@@ -255,6 +261,7 @@ function loadBusinessConfigurationEditor() {
   const configurationTabs = load('ConfigurationTabs.tsx', imports);
   const editorImports = { ...imports, './ConfigurationTabs': configurationTabs };
   const toolbar = load('ToolbarGroups.tsx', { ...editorImports,
+    '@/utils/deferEffect': load('../../utils/deferEffect.ts'),
     react: { Fragment, useEffect() {}, useRef: initial => ({ current: initial }), useState: initial => [initial, () => {}] },
     './PermissionTemplates': () => null, './toolbar-groups.css': {}, '@/services/api': {}, '@/utils/uuid': {},
   });

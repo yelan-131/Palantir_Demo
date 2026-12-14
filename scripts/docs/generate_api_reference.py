@@ -43,7 +43,7 @@ def _access_level(source: str) -> str:
         return "platform_admin_writes"
     if "require_platform_admin" in source:
         return "platform_admin"
-    if "require_admin" in source:
+    if "require_admin" in source or re.search(r"\buser: Admin\b", source):
         return "admin"
     if "require_form_permission" in source:
         return "form"
@@ -63,6 +63,8 @@ def _mount_prefixes() -> dict[str, list[str]]:
     # model_driven.py aggregates sibling routers and guards writes for all of them.
     for module, router in re.findall(r"router\.include_router\((\w+)\.(\w+)\)", (API_DIR / "model_driven.py").read_text(encoding="utf-8")):
         prefixes[f"{module}.{router}"] = prefixes.get("model_driven.router", [])
+    # The semantic asset endpoints share their router mount with the object runtime.
+    prefixes["ontology_operations.router"] = prefixes.get("semantic_assets.router", [])
     return prefixes
 
 

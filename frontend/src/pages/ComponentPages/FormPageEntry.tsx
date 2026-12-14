@@ -1,7 +1,9 @@
 import React, {lazy, Suspense, useEffect, useState} from 'react';
-import {Alert, Empty, Spin} from 'antd';
+import {Alert, Empty} from 'antd';
+import PageLoader from '@/components/PageLoader';
 import {useLocation, useParams, useSearchParams} from 'react-router-dom';
 import api from '@/services/api';
+import {deferEffect} from '@/utils/deferEffect';
 import {useAuthStore} from '@/stores/authStore';
 
 const ComponentPages = lazy(() => import('./index'));
@@ -25,12 +27,13 @@ function BoundFormPage({kind, slug, businessDataDesign}: {kind: 'business' | 'pr
   const designTab = openEditor && businessDataDesign && (tab === 'form' || tab === 'flow' || tab === 'data' || tab === 'style') ? tab : undefined;
   const [binding, setBinding] = useState<{enabled: boolean; code?: string; form?: {id: number}}>();
   const [error, setError] = useState('');
-  useEffect(() => {
+  useEffect(() => deferEffect(() => {
     let current = true;
     setBinding(undefined); setError('');
     (async () => {
       try {
         const response = await api.get(`/pages/forms/${encodeURIComponent(slug)}/binding`);
+        if (!current) return;
         let value = response.data;
         if (value.enabled && !value.code && admin) {
           const created = await api.post(`/pages/forms/${value.form.id}/binding`, {blank: !businessDataDesign, populate: true});
@@ -42,11 +45,11 @@ function BoundFormPage({kind, slug, businessDataDesign}: {kind: 'business' | 'pr
       }
     })();
     return () => {current = false;};
-  }, [slug, admin, businessDataDesign]);
+  }), [slug, admin, businessDataDesign]);
   if (error) return <Alert type="error" showIcon message={error} />;
-  if (!binding) return <div style={{padding: 80, textAlign: 'center'}}><Spin /></div>;
+  if (!binding) return <PageLoader />;
   if (businessDataDesign && (!binding.code || !binding.form)) return <Empty description="找不到此业务数据对应的页面" />;
-  return <Suspense fallback={<Spin />}>
+  return <Suspense fallback={<PageLoader />}>
     {binding.enabled ? binding.code ? <ComponentPages pageCode={binding.code} openEditor={openEditor} recordFormId={binding.form?.id} businessDataFormId={businessDataDesign ? binding.form?.id : undefined} designTab={designTab} designNavigationKey={navigationKey} /> : <Empty description="此表单的页面尚未发布" />
       : slug === 'alert-center' ? <AlertCenter /> : kind === 'business' ? <DynamicPage /> : <AppProgramPage />}
   </Suspense>;

@@ -27,9 +27,9 @@ export default function IdentityAccessManagement({ activeKey, onTabChange }: Ide
   const items = [
     { key: 'overview', label: <span><AuditOutlined /> 访问控制总览</span>, children: <IdentityOverview canEditPolicy={canManageTenants} /> },
     ...(canManageTenants ? [{ key: 'tenants', label: <span><BankOutlined /> 租户管理</span>, children: <TenantManagement active={requestedKey === 'tenants'} /> }] : []),
-    { key: 'users', label: <span><TeamOutlined /> 用户管理</span>, children: <UserManagement active={requestedKey === 'users'} /> },
-    { key: 'roles', label: <span><SafetyCertificateOutlined /> 角色管理</span>, children: <RoleManagement active={requestedKey === 'roles'} /> },
-    { key: 'orgs', label: <span><UserSwitchOutlined /> 组织管理</span>, children: <OrganizationManagement active={requestedKey === 'orgs'} /> },
+    { key: 'users', label: <span><TeamOutlined /> 用户管理</span>, children: requestedKey === 'users' && <UserManagement active /> },
+    { key: 'roles', label: <span><SafetyCertificateOutlined /> 角色管理</span>, children: requestedKey === 'roles' && <RoleManagement active /> },
+    { key: 'orgs', label: <span><UserSwitchOutlined /> 组织管理</span>, children: requestedKey === 'orgs' && <OrganizationManagement active /> },
   ];
 
   return (

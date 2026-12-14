@@ -108,28 +108,8 @@
   cursor: pointer;
 }
 .ai-registry-link:is(:hover, :focus-visible) { text-decoration: underline; }
-body:has(.tech-white-shell) .ant-modal.ai-registry-dialog .ant-modal-content {
-  display: flex;
-  flex-direction: column;
-  max-height: calc(100dvh - 32px);
-  padding: 0;
-  overflow: hidden;
-  background: var(--mf-panel);
-}
-body:has(.tech-white-shell) .ant-modal.ai-registry-dialog .ant-modal-header,
-body:has(.tech-white-shell) .ant-modal.ai-registry-dialog .ant-modal-footer {
-  flex: none;
-  margin: 0;
-  background: var(--mf-panel);
-  border-color: var(--mf-border);
-}
-body:has(.tech-white-shell) .ant-modal.ai-registry-dialog .ant-modal-header { padding: 16px 48px 16px 24px; }
-body:has(.tech-white-shell) .ant-modal.ai-registry-dialog .ant-modal-footer { padding: 12px 24px; }
-.ai-registry-dialog .ant-modal-body {
-  min-height: 0;
-  padding: 0 24px;
-  overflow: auto;
-  overscroll-behavior: contain;
+body:has(.tech-white-shell) .ai-registry-dialog .ant-modal-body {
+  padding-block: 0;
   overflow-wrap: anywhere;
 }
 .ai-registry-dialog code { color: var(--mf-muted); font-size: 12px; }
@@ -144,12 +124,6 @@ body:has(.tech-white-shell) .ant-modal.ai-registry-dialog .ant-modal-footer { pa
 .ai-registry-dialog-section .ant-row { margin-inline: 0 !important; column-gap: 16px; }
 .ai-registry-dialog-section .ant-row > .ant-col { padding-inline: 0 !important; }
 .ai-registry-dialog-section .ant-row > .ant-col-sm-12 { min-width: 0; }
-body:has(.tech-white-shell) .ant-modal.ai-skill-dialog .ant-modal-content { border-radius: 10px; }
-body:has(.tech-white-shell) .ant-modal.ai-skill-dialog .ant-modal-header { padding: 20px 48px 20px 24px; }
-body:has(.tech-white-shell) .ant-modal.ai-skill-dialog .ant-modal-footer {
-  padding: 12px 24px;
-  border-top: 1px solid var(--mf-border);
-}
 .ai-skill-document { display: grid; gap: 24px; padding: 20px 0 24px; }
 .ai-skill-frontmatter {
   padding: 0 4px 16px;
@@ -177,9 +151,6 @@ body:has(.tech-white-shell) .ant-modal.ai-skill-dialog .ant-modal-footer {
 }
 @media (min-width: 576px) {
   .ai-registry-dialog-section .ant-row > .ant-col-sm-12 { flex-basis: calc(50% - 8px); max-width: calc(50% - 8px); }
-}
-@media (max-width: 575px) {
-  .ai-registry-dialog .ant-modal-body { padding-inline: 16px; }
 }
 .ai-settings-test-feedback { margin-bottom: 22px; }
 .ai-active-connection-line { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 12px 14px; background: var(--ai-soft); border-radius: 10px; font-size: 12px; color: var(--ai-muted); }

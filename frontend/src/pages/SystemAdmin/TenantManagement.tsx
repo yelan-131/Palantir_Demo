@@ -1,6 +1,9 @@
+import ShortFormDrawer from '@/components/ShortFormDrawer';
+import { useDiscardChanges, useFormChanges } from '@/hooks/useDiscardChanges';
 import { PropertyGroup, PropertyInspectorHeader } from '@/components/PropertyInspector';
 import InspectorTabs from '@/components/PropertyInspector/InspectorTabs';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useRequestEffect } from '@/hooks/useRequestEffect';
 import {
   Alert,
   Button,
@@ -340,7 +343,7 @@ export default function TenantManagement({ active }: { active: boolean }) {
     }
   }, []);
 
-  useEffect(() => {
+  useRequestEffect(() => {
     void loadTenants();
   }, [loadTenants]);
 
@@ -357,14 +360,15 @@ export default function TenantManagement({ active }: { active: boolean }) {
     if (dockDetail && selectedTenantId !== null && detailTrigger.current) dockedDetail.current?.focus();
   }, [dockDetail, selectedTenantId]);
 
-  const leaveDetail = (action: () => void, content: string) => {
-    if (saving) return;
-    if (!editDirty) {
-      action();
-      return;
-    }
-    Modal.confirm({ title: '放弃未保存的修改？', content, okText: '放弃修改', cancelText: '继续编辑', onOk: action });
-  };
+  const editGuard = useDiscardChanges({
+    open: active && Boolean(editBaseline), dirty: editDirty, busy: saving, onDiscard: () => closeEdit(),
+  });
+  const leaveDetail = editGuard.requestDiscard;
+  const createChanges = useFormChanges();
+  const createGuard = useDiscardChanges({
+    open: active && createOpen, dirty: createChanges.dirty, busy: saving, onDiscard: () => setCreateOpen(false),
+  });
+  const inviteChanges = useFormChanges();
 
   const changeDetailTab = (tab: TenantDetailTab) => {
     detailInspector.current?.querySelector('.ant-tabs-content-holder')?.scrollTo({ top: 0 });
@@ -440,6 +444,7 @@ export default function TenantManagement({ active }: { active: boolean }) {
       config_brandName: 'ManuFoundry',
       config_defaultLanguage: 'zh-CN',
     });
+    createChanges.capture(createForm.getFieldsValue(true));
     setCreateOpen(true);
   };
 
@@ -455,6 +460,7 @@ export default function TenantManagement({ active }: { active: boolean }) {
     const initialValues = tenantEditValues(tenant);
     editForm.resetFields();
     editForm.setFieldsValue(initialValues);
+    setEditDirty(false);
     setEditBaseline(initialValues);
     changeDetailTab('configuration');
     requestAnimationFrame(() => detailInspector.current?.querySelector<HTMLElement>('.ant-tabs-tabpane-active .ant-form-item input')?.focus());
@@ -563,6 +569,7 @@ export default function TenantManagement({ active }: { active: boolean }) {
     if (selectedTenantId !== target.id) return;
     inviteForm.resetFields();
     inviteForm.setFieldsValue({ role: target.onboardingStatus === 'ready' ? 'member' : 'admin' });
+    inviteChanges.capture(inviteForm.getFieldsValue(true));
     setInviteOpen(true);
   };
 
@@ -642,7 +649,7 @@ export default function TenantManagement({ active }: { active: boolean }) {
       {editBaseline ? (
         <>
           <Button size="small" type="primary" icon={<SaveOutlined />} aria-label="保存租户属性" loading={saving} onClick={() => editForm.submit()}>保存</Button>
-          <Button size="small" icon={<CloseOutlined />} aria-label="取消更改" disabled={saving} onClick={closeEdit}>取消</Button>
+          <Button size="small" icon={<CloseOutlined />} aria-label="取消更改" disabled={saving} onClick={editGuard.requestClose}>取消</Button>
         </>
       ) : (
         <>
@@ -861,13 +868,16 @@ export default function TenantManagement({ active }: { active: boolean }) {
           open={active && selectedTenantId !== null}
           width="min(400px, 100vw)"
           onClose={closeDetail}
-          maskClosable={!editBaseline}
+          keyboard={!saving && !editGuard.confirming}
+          maskClosable={!saving && !editGuard.confirming}
           extra={<div className="property-inspector-header-actions">{detailActions}</div>}
         >
           {detailContent}
         </Drawer>
       )}
 
+      {editGuard.discardDialog}
+      {createGuard.discardDialog}
       <Modal
         className="tenant-form-dialog"
         title="新建租户"
@@ -881,13 +891,19 @@ export default function TenantManagement({ active }: { active: boolean }) {
         okButtonProps={{ icon: <SendOutlined /> }}
         onOk={() => createForm.submit()}
         confirmLoading={saving}
-        onCancel={() => { if (!saving) setCreateOpen(false); }}
+        onCancel={createGuard.requestClose} keyboard={!saving && !createGuard.confirming}
+        maskClosable={!saving && !createGuard.confirming}
       >
-        <TenantCreateForm form={createForm} onFinish={createTenant} onValuesChange={suggestSlug} />
+        <TenantCreateForm form={createForm} onFinish={createTenant} onValuesChange={changes => {
+          suggestSlug(changes);
+          createChanges.track(createForm.getFieldsValue(true));
+        }} />
       </Modal>
 
-      <Modal title="邀请租户用户" open={active && inviteOpen} okText="发送邀请" onOk={() => inviteForm.submit()} confirmLoading={saving} onCancel={() => { if (!saving) setInviteOpen(false); }} destroyOnClose>
-        <Form form={inviteForm} layout="vertical" onFinish={sendInvite}>
+      <ShortFormDrawer title="邀请租户用户" open={active && inviteOpen} submitText="发送邀请" onSubmit={() => inviteForm.submit()}
+        dirty={inviteChanges.dirty} busy={saving} onClose={() => setInviteOpen(false)}>
+        <Form form={inviteForm} disabled={saving} layout="vertical" onFinish={sendInvite}
+          onValuesChange={() => inviteChanges.track(inviteForm.getFieldsValue(true))}>
           <Form.Item label="租户">{selectedTenant?.name}</Form.Item>
           <Form.Item label="邮箱" name="email" rules={[{ required: true, type: 'email', message: '请输入有效邮箱' }]}>
             <Input placeholder="user@example.com" />
@@ -901,7 +917,7 @@ export default function TenantManagement({ active }: { active: boolean }) {
             />
           </Form.Item>
         </Form>
-      </Modal>
+      </ShortFormDrawer>
 
       <Modal
         title={lifecycleTitle}
