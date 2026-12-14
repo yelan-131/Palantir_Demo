@@ -81,7 +81,8 @@ async def test_assembly_save_publish_reload_and_copy_preserve_field_names(tmp_pa
         roots = ['Tenant', 'User', 'Role', 'UserRole', 'Form', 'FormField', 'FormLayout',
                  'FormAction', 'FormPermission', 'FormVersion', 'FormCodeSequence', 'DynamicRecord',
                  'Application', 'ApplicationForm', 'ApplicationRole', 'ApplicationMenuNode', 'ApplicationMenu', 'MenuItem',
-                 'WorkflowBinding', 'WorkflowDef', 'WorkflowDefVersion', 'RolePermission', 'AuditLog']
+                 'WorkflowBinding', 'WorkflowDef', 'WorkflowDefVersion', 'RolePermission', 'AuditLog',
+                 'OntologyObjectSource']
         selected = {getattr(relational, name).__table__ for name in roots}
         pending = list(selected)
         while pending:
