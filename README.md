@@ -1,12 +1,10 @@
 # ManuFoundry
 
-最近一次生产部署对应 [0.3.28](docs/releases/release-0.3.28.md)，日期为 2026-12-06。
-
-当前开发草稿为 [0.3.29](docs/releases/release-0.3.29.md)。
+最近一次生产部署对应 [0.3.29](docs/releases/release-0.3.29.md)，日期为 2026-12-14。
 
 0.3.27 增加空间关系探索、看板指标试算与租户开通记录。0.3.28 支持对象多来源表单，并完善身份管理和 AI 模型目录查询。
 
-0.3.29 草稿包含[审批来源索引及兼容迁移](docs/design/database/workflow.md)。现有 PostgreSQL 库升级至 `0058` 后先对照新旧来源，核对历史数据后再启用按单据查询。[旧库结构与表单租户升级](docs/design/database/tenant-upgrade.md)涵盖 `0059` 和 `0060`，支持不同租户使用相同表单编码。
+0.3.29 包含[审批来源索引及兼容迁移](docs/design/database/workflow.md)。现有 PostgreSQL 库升级至 `0058` 后先对照新旧来源，核对历史数据后再启用按单据查询。[旧库结构与表单租户升级](docs/design/database/tenant-upgrade.md)涵盖 `0059` 和 `0060`，支持不同租户使用相同表单编码。
 
 [PostgreSQL 分域迁移与回退](docs/design/database/schema-migration.md)提供 11 个功能域的可选布局和独立建表账号。日常更新默认保留 `public`，停在 `0060`。切换到 `0061` 需要单独停写和授权。
 

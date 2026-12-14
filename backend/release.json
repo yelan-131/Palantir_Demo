@@ -1,6 +1,6 @@
 {
   "version": "0.3.29",
-  "released_at": null,
+  "released_at": "2026-12-14",
   "title": "数据库运维、表单审批与工作台体验",
   "summary": "新增数据库运维与备份监测能力，升级审批来源索引和表单租户约束，支持审计归档、独立明细与对象存储。完善对象追溯、材料适配、看板和窄屏表单体验。",
   "highlights": [
@@ -12,8 +12,8 @@
   "records": [
     {
       "version": "0.3.29",
-      "released_at": null,
-      "status": "draft",
+      "released_at": "2026-12-14",
+      "status": "published",
       "updated_at": "2026-12-14",
       "title": "数据库运维、表单审批与工作台体验",
       "categories": {
@@ -746,6 +746,6 @@
     }
   ],
   "show_popup": true,
-  "status": "draft",
+  "status": "published",
   "updated_at": "2026-12-14"
 }
